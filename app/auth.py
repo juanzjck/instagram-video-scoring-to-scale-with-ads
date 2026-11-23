@@ -12,6 +12,7 @@ import hmac
 import json
 import os
 import time
+import uuid
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
@@ -32,6 +33,7 @@ DEFAULT_EXPIRATION_SECONDS = 86400 * 7  # 7 days
 class Role(str, Enum):
     ADMIN = "admin"
     BRAND = "brand"
+    TESTER = "tester"
 
 
 class User(BaseModel):
@@ -149,6 +151,39 @@ def decode_access_token(token: str) -> Dict[str, Any]:
     if exp is not None and time.time() > exp:
         raise ValueError("Token has expired")
 
+    return payload
+
+
+def create_review_token(
+    session_id: str,
+    reviewer_name: str = "guest_tester",
+    expires_in_seconds: int = 86400 * 7,
+) -> str:
+    """Create a signed JWT review token for external testers doing blind manual review."""
+    now = int(time.time())
+    header = {"alg": JWT_ALGORITHM, "typ": "JWT"}
+    payload = {
+        "sub": f"tester_{uuid.uuid4().hex[:8]}",
+        "email": f"{reviewer_name.lower().replace(' ', '_')}@tester.partgram.ai",
+        "role": Role.TESTER.value,
+        "name": reviewer_name,
+        "session_id": session_id,
+        "mode": "blind",
+        "iat": now,
+        "exp": now + expires_in_seconds,
+    }
+    header_bytes = json.dumps(header, separators=(",", ":")).encode("utf-8")
+    payload_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    signing_input = f"{_b64url_encode(header_bytes)}.{_b64url_encode(payload_bytes)}".encode("utf-8")
+    signature = hmac.new(JWT_SECRET, signing_input, hashlib.sha256).digest()
+    return f"{signing_input.decode('utf-8')}.{_b64url_encode(signature)}"
+
+
+def decode_review_token(token: str) -> Dict[str, Any]:
+    """Decode and verify a review token. Validates expiration and role."""
+    payload = decode_access_token(token)
+    if payload.get("role") != Role.TESTER.value or not payload.get("session_id"):
+        raise ValueError("Invalid review token")
     return payload
 
 
