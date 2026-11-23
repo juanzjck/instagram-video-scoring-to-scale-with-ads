@@ -203,3 +203,46 @@ def test_cli_nonexistent_session_exits_nonzero(capsys):
         assert exc.value.code != 0
     captured = capsys.readouterr()
     assert "Error generating evaluation report" in captured.err
+
+
+def test_generate_sessions_report():
+    out = report_runs.generate_sessions_report(
+        session_ids=["20261114-185729-965972", "20261114-185727-947748"],
+        format_type="markdown",
+    )
+    assert "# Cross-Session Evaluation Report" in out
+    assert "20261114-185729-965972" in out
+    assert "20261114-185727-947748" in out
+    assert "MEAN / TOTAL" in out
+    assert "P6 Mean Accuracy" in out
+
+
+def test_cli_by_sessions_flag(capsys):
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr("sys.argv", ["report_runs.py", "--by-sessions", "--limit", "2"])
+        report_runs.main()
+    captured = capsys.readouterr()
+    assert "# Cross-Session Evaluation Report" in captured.out
+    assert "Coverage" in captured.out
+
+
+def test_cli_multiple_sessions_positional(capsys):
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr("sys.argv", ["report_runs.py", "20261114-185729-965972", "20261114-185727-947748"])
+        report_runs.main()
+    captured = capsys.readouterr()
+    assert "# Cross-Session Evaluation Report" in captured.out
+    assert "20261114-185729-965972" in captured.out
+    assert "20261114-185727-947748" in captured.out
+    assert "Beats P5?" in captured.out
+
+
+def test_cli_multi_sessions_json(capsys):
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr("sys.argv", ["report_runs.py", "20261114-185729-965972", "--format", "json", "-s"])
+        report_runs.main()
+    captured = capsys.readouterr()
+    data = json.loads(captured.out)
+    assert isinstance(data, list)
+    assert data[0]["session_id"] == "20261114-185729-965972"
+    assert "evaluation" in data[0]
