@@ -320,6 +320,7 @@ function sessionItem(x) {
         <dt>Saved in</dt><dd><code>uploads/${esc(x.id)}/session.json</code></dd>
       </dl>
       <div class="row"><button class="btn small" data-open-session="${esc(x.id)}" data-scored="${+x.scored || 0}">${current ? "Go to this session" : "Open this session"}</button>
+        <button class="btn ghost small" data-review-link="${esc(x.id)}" title="Generate shareable link for blind manual review">Create review link</button>
         ${current ? `<a class="btn small" href="/api/sessions/${encodeURIComponent(x.id)}/prompt-pack" download
           title="One Markdown file to give another AI for improving the P6 prompt: brief, current P6, evaluation, each video's input, answer, human decisions and real outcome">Prompt pack for AI</a>`
           : '<span class="hint" title="The pack rebuilds each video\'s exact P6 input, which needs the session open">Open to get the prompt pack</span>'}
@@ -1031,6 +1032,7 @@ async function renderPromptLibrary() {
         <button class="btn ghost small" data-pv="view" data-id="${esc(v.id)}">View</button>
         ${v.parent ? `<button class="btn ghost small" data-pv="diff" data-id="${esc(v.id)}">Diff vs ${esc(v.parent)}</button>` : ""}
         ${v.id !== pl.baseline ? `<button class="btn ghost small" data-pv="new" data-id="${esc(v.id)}">New version from this</button>` : ""}
+        ${v.is_production ? '<span class="chip success">PRODUCTION</span>' : v.id !== pl.baseline ? `<button class="btn ghost small" data-pv="set-production" data-id="${esc(v.id)}">Set Production</button>` : ""}
         ${!v.builtin ? `<button class="btn danger small" data-pv="delete" data-id="${esc(v.id)}">Delete</button>` : ""}
       </td></tr>`).join("");
   main.innerHTML = `<section class="panel"><h3>Prompts</h3>
@@ -1098,6 +1100,10 @@ async function promptAction(action, id, btn) {
       loadList();
     }
     else if (action === "library") return openPromptLibrary();
+    else if (action === "set-production") {
+      btn.disabled = true;
+      await api("/api/prompts/production", json("POST", { id }));
+    }
     else if (action === "delete") {
       btn.disabled = true; await api(`/api/prompts/${encodeURIComponent(id)}`, { method: "DELETE" });
       if (state.runPrompt === id) state.runPrompt = "";
@@ -2110,6 +2116,23 @@ main.addEventListener("click", async (ev) => {
   if (t.dataset.openCollection) return openCollection(t.dataset.openCollection);
   if (t.dataset.collTab) return openCollection(t.dataset.cid, t.dataset.collTab);
   if (t.dataset.rvall != null) { state.rvFilter = null; return renderResults(); }
+  if (t.dataset.reviewLink) {
+    const sid = t.dataset.reviewLink;
+    const name = prompt("Enter tester name (or leave empty):", "Guest Tester");
+    if (name !== null) {
+      try {
+        const res = await api(`/api/sessions/${encodeURIComponent(sid)}/review-links`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reviewer_name: name || "Guest Tester", expires_in_days: 7 })
+        });
+        prompt("Copy the shareable blind review link below:", `${window.location.origin}${res.review_url}`);
+      } catch (e) {
+        alert("Error creating review link: " + e.message);
+      }
+    }
+    return;
+  }
   if (t.id === "th-save" || t.id === "th-reset") return saveThresholds(t.id === "th-reset");
   if (t.id === "llm-save") return saveLlm();
   if (t.dataset.evaltab) { state.evalTab = t.dataset.evaltab; return renderEval(); }

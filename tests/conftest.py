@@ -79,10 +79,15 @@ def brand_nike_client(brand_nike_headers: dict[str, str]) -> TestClient:
     return TestClient(app, headers=brand_nike_headers)
 
 
+@pytest.fixture
+def brand_adidas_client(brand_adidas_headers: dict[str, str]) -> TestClient:
+    return TestClient(app, headers=brand_adidas_headers)
+
+
 @pytest.fixture(autouse=True)
 def auto_auth_for_legacy_tests(request: pytest.FixtureRequest):
     """Automatically authenticate legacy tests as Admin, while preserving strict auth in test_auth_rbac_offline."""
-    if "test_auth_rbac" in request.module.__name__:
+    if any(k in request.module.__name__ for k in ("test_auth_rbac", "test_mandated_prompt", "test_normal_user_pipeline", "test_blind_review", "test_admin_session_parity")):
         yield
         return
 

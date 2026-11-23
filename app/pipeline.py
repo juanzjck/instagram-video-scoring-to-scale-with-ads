@@ -310,6 +310,18 @@ def card(video_id, prompt_id=None):
     }
 
 
+def blind_card(video_id):
+    """Sanitized review card for blind manual review: strictly omits AI scores, verdicts, and prompt metadata."""
+    c = card(video_id)
+    c["score"] = None
+    c["prompt_id"] = None
+    c["active_prompt"] = None
+    c["spoken_summary"] = None
+    c["features"] = None
+    c["mode"] = "blind"
+    return c
+
+
 def captions_vtt(video_id):
     """The transcript as WebVTT, for the player's captions track."""
     def ts(t):

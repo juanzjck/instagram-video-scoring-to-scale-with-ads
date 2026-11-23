@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PartGram — Blind Manual Review</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <style>
+    .blind-banner { background: #fef3c7; color: #92400e; border: 1px solid #fde68a; border-radius: 8px; padding: 10px 16px; margin-bottom: 16px; font-size: 13px; font-weight: 500; display: flex; align-items: center; justify-content: space-between; }
+    .timer-badge { background: #e0f2fe; color: #0369a1; padding: 4px 10px; border-radius: 6px; font-weight: 600; font-size: 13px; }
+    .verdict-actions { display: flex; gap: 12px; margin-top: 14px; }
+    .verdict-actions button { flex: 1; padding: 10px 16px; font-size: 14px; font-weight: 600; border-radius: 8px; cursor: pointer; border: none; }
+    .btn-scale { background: #16a34a; color: white; }
+    .btn-scale:hover { background: #15803d; }
+    .btn-dscale { background: #dc2626; color: white; }
+    .btn-dscale:hover { background: #b91c1c; }
+    .btn-defer { background: #f59e0b; color: white; }
+    .btn-defer:hover { background: #d97706; }
+    .video-item { padding: 10px 14px; border-radius: 8px; border: 1px solid var(--border); margin-bottom: 8px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; }
+    .video-item.active { background: #eff6ff; border-color: #3b82f6; font-weight: 600; }
+    .video-item.decided { border-left: 4px solid #16a34a; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div style="font-size: 18px; font-weight: 700; color: var(--heading);">PartGram <span style="font-size: 12px; font-weight: 500; color: var(--body); margin-left: 8px;">Blind Review Portal</span></div>
+    <div style="display: flex; gap: 12px; align-items: center;">
+      <span class="timer-badge" id="timer-display">Deciding: 0s</span>
+      <span id="reviewer-badge" class="badge">Reviewer</span>
+    </div>
+  </div>
+
+  <div class="layout" style="display: flex; gap: 20px; padding: 20px; max-width: 1400px; margin: 0 auto;">
+    <div class="sidebar" style="width: 300px; flex-shrink: 0;">
+      <h3 style="margin-top: 0; font-size: 15px; color: var(--heading);">Videos Queue</h3>
+      <div id="video-list">Loading queue...</div>
+    </div>
+
+    <div class="main-content" style="flex: 1; min-width: 0;">
+      <div class="blind-banner">
+        <span>🛡️ <b>Strict Blind Review:</b> AI verdicts, prompt versions, and model scores are withheld to preserve unbiased human judgment.</span>
+        <span id="session-tag" style="font-size: 12px; color: #78350f;"></span>
+      </div>
+
+      <div id="card-panel" class="panel">
+        <p style="color: var(--body);">Select a video from the queue to review.</p>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const token = window.location.pathname.split("/").pop();
+    let state = { videos: [], currentVideoId: null, card: null, startTime: null, timerId: null };
+
+    function esc(s) { return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+
+    async function init() {
+      try {
+        const res = await fetch(`/api/blind-review/${token}/videos`);
+        if (!res.ok) throw new Error("Invalid or expired review link");
+        const data = await res.json();
+        state.videos = data.videos || [];
+        document.getElementById("reviewer-badge").textContent = data.reviewer;
+        document.getElementById("session-tag").textContent = `Session: ${data.session_id}`;
+        renderList();
+        const firstUndecided = state.videos.find(v => !v.decided) || state.videos[0];
+        if (firstUndecided) selectVideo(firstUndecided.video_id);
+      } catch (err) {
+        document.getElementById("video-list").innerHTML = `<p style="color: red;">${esc(err.message)}</p>`;
+      }
+    }
+
+    function renderList() {
+      const container = document.getElementById("video-list");
+      container.innerHTML = state.videos.map(v => `
+        <div class="video-item ${v.video_id === state.currentVideoId ? 'active' : ''} ${v.decided ? 'decided' : ''}" onclick="selectVideo('${v.video_id}')">
+          <span>${esc(v.video_id)}</span>
+          <span>${v.decided ? '✓' : ''}</span>
+        </div>
+      `).join("");
+    }
+
+    async function selectVideo(videoId) {
+      state.currentVideoId = videoId;
+      renderList();
+      resetTimer();
+      const panel = document.getElementById("card-panel");
+      panel.innerHTML = "<p>Loading signals...</p>";
+      try {
+        const res = await fetch(`/api/blind-review/${token}/videos/${videoId}/card`);
+        if (!res.ok) throw new Error("Failed to load video signals");
+        state.card = await res.json();
+        renderCard(state.card);
+        startTimer();
+      } catch (err) {
+        panel.innerHTML = `<p style="color: red;">${esc(err.message)}</p>`;
+      }
+    }
+
+    function startTimer() {
+      state.startTime = Date.now();
+      clearInterval(state.timerId);
+      state.timerId = setInterval(() => {
+        const s = Math.floor((Date.now() - state.startTime) / 1000);
+        document.getElementById("timer-display").textContent = `Deciding: ${s}s`;
+      }, 1000);
+    }
+
+    function resetTimer() {
+      clearInterval(state.timerId);
+      document.getElementById("timer-display").textContent = "Deciding: 0s";
+    }
+
+    function renderCard(c) {
+      const panel = document.getElementById("card-panel");
+      const m = (c.metrics && c.metrics.raw) || {};
+      panel.innerHTML = `
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+          <h2 style="margin: 0; font-size: 20px;">${esc(c.video_id)} — ${esc(c.brand || 'Campaign')}</h2>
+          <span style="font-size: 13px; color: var(--body);">Creator: <b>${esc(c.creator || 'unknown')}</b> (${esc(c.hours_since_post ?? '—')}h since post)</span>
+        </div>
+
+        ${c.video_url ? `<video controls style="width: 100%; max-height: 420px; border-radius: 8px; background: #000; margin-bottom: 16px;">
+          <source src="${esc(c.video_url)}" type="video/mp4">
+          ${c.captions_url ? `<track default kind="captions" src="${esc(c.captions_url)}">` : ''}
+        </video>` : '<p style="color: var(--body); font-style: italic;">No video clip available.</p>'}
+
+        <div style="margin-bottom: 16px;">
+          <b>Caption:</b> <p style="margin-top: 4px; color: var(--body);">${esc(c.caption || 'None')}</p>
+        </div>
+
+        <div style="margin-bottom: 16px;">
+          <b>Metrics:</b>
+          <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 8px;">
+            <div style="background: var(--bg-card); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border);">
+              <small style="color: var(--body);">Reach</small><br><b>${m.reach != null ? m.reach.toLocaleString() : 'not available'}</b>
+            </div>
+            <div style="background: var(--bg-card); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border);">
+              <small style="color: var(--body);">Views</small><br><b>${m.views != null ? m.views.toLocaleString() : 'not available'}</b>
+            </div>
+            <div style="background: var(--bg-card); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border);">
+              <small style="color: var(--body);">Likes</small><br><b>${m.likes != null ? m.likes.toLocaleString() : 'not available'}</b>
+            </div>
+            <div style="background: var(--bg-card); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border);">
+              <small style="color: var(--body);">Comments</small><br><b>${m.comments != null ? m.comments.toLocaleString() : 'not available'}</b>
+            </div>
+          </div>
+        </div>
+
+        <div style="margin-top: 20px; border-top: 1px solid var(--border); padding-top: 16px;">
+          <label style="font-weight: 600; display: block; margin-bottom: 6px;">Reviewer Notes (Rationale):</label>
+          <textarea id="review-note" rows="3" style="width: 100%; border-radius: 6px; border: 1px solid var(--border); padding: 8px; font-family: inherit;" placeholder="Why did you make this scale decision?"></textarea>
+
+          <div class="verdict-actions">
+            <button class="btn-scale" onclick="submitDecision('SCALE')">SCALE</button>
+            <button class="btn-dscale" onclick="submitDecision('DO_NOT_SCALE')">DO NOT SCALE</button>
+            <button class="btn-defer" onclick="submitDecision('DEFER_TO_HUMAN')">DEFER</button>
+          </div>
+        </div>
+      `;
+    }
+
+    async function submitDecision(verdict) {
+      if (!state.currentVideoId) return;
+      const note = document.getElementById("review-note").value.trim();
+      const elapsed_ms = Date.now() - state.startTime;
+
+      try {
+        const res = await fetch(`/api/blind-review/${token}/videos/${state.currentVideoId}/decision`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ verdict, note, elapsed_ms })
+        });
+        if (!res.ok) {
+          const err = await res.json();
+          throw new Error(err.detail || "Submission failed");
+        }
+        const vObj = state.videos.find(v => v.video_id === state.currentVideoId);
+        if (vObj) vObj.decided = true;
+        renderList();
+
+        const next = state.videos.find(v => !v.decided);
+        if (next) {
+          selectVideo(next.video_id);
+        } else {
+          document.getElementById("card-panel").innerHTML = `
+            <div style="text-align: center; padding: 40px 20px;">
+              <h2 style="color: #16a34a; margin-top: 0;">🎉 All Reviews Complete!</h2>
+              <p style="color: var(--body);">Thank you. Your independent decisions have been recorded into the evaluation pipeline.</p>
+            </div>
+          `;
+          resetTimer();
+        }
+      } catch (err) {
+        alert("Error submitting decision: " + err.message);
+      }
+    }
+
+    window.onload = init;
+  </script>
+</body>
+</html>

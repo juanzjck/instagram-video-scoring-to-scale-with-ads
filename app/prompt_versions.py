@@ -95,7 +95,7 @@ def _lib_read():
             return json.loads(p.read_text(encoding="utf-8"))
         except ValueError:
             raise ValueError(f"{p} is not valid JSON; fix or remove it") from None
-    return {"next": 2, "versions": [], "migrated": False}
+    return {"next": 2, "versions": [], "migrated": False, "system_default_prompt": DEFAULT_ACTIVE}
 
 
 def _lib_write(lib):
@@ -196,16 +196,41 @@ def _all():
         dict(v, builtin=False, multimodal=True) for v in _lib()["versions"]]
 
 
+def system_default():
+    """The system-wide production prompt designated by admin; falls back to DEFAULT_ACTIVE (P6)."""
+    lib = _lib_read()
+    val = lib.get("system_default_prompt")
+    return val if val and any(v["id"] == val for v in _all()) else DEFAULT_ACTIVE
+
+
+def set_system_default(pid):
+    """Designate `pid` as the system-wide production prompt.
+    BASELINE (P5) is forbidden as a production prompt.
+    """
+    if pid == BASELINE:
+        raise ValueError("P5 is the baseline and cannot be set as the production prompt")
+    try:
+        get(pid)
+    except KeyError:
+        raise ValueError(f"unknown prompt {pid!r}") from None
+
+    with _lock:
+        lib = _lib()
+        lib["system_default_prompt"] = pid
+        _lib_write(lib)
+    return {"system_default_prompt": pid}
+
+
 def active_in(session):
     """The prompt id a session's review card uses (a session.json dict, open or not)."""
     a = (session.get("prompts") or {}).get("active")
-    return a if a and any(v["id"] == a for v in _all()) else DEFAULT_ACTIVE
+    return a if a and any(v["id"] == a for v in _all()) else system_default()
 
 
 def active():
-    """The open session's active prompt id; P6 when no campaign is open."""
+    """The open session's active prompt id; system_default() when no campaign is open."""
     if config.DATA is None:
-        return DEFAULT_ACTIVE
+        return system_default()
     return active_in(_load())
 
 
@@ -230,8 +255,10 @@ def listing():
     session's (null when no campaign is open)."""
     s = _load() if config.DATA is not None else None
     act = active_in(s) if s is not None else None
-    return {"active": act, "baseline": BASELINE,
+    sys_def = system_default()
+    return {"active": act, "baseline": BASELINE, "system_default": sys_def,
             "versions": [dict({k: v for k, v in x.items() if k != "text"}, active=x["id"] == act,
+                              is_production=x["id"] == sys_def,
                               chars=len(x["text"])) for x in _all()],
             "adoptions": (s.get("prompts") or {}).get("adoptions", []) if s is not None else None}
 

@@ -423,9 +423,12 @@ def _new_session(name=None, owner_id=None):
     config.UPLOADS.mkdir(exist_ok=True)
     session_id = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     (config.UPLOADS / session_id).mkdir()
+    from . import prompt_versions as pv
+    prod_prompt = pv.system_default()
     session = {"id": session_id, "name": name or "New campaign",
                "created_at": _now(), "updated_at": None, "generated_at": None, "form": {},
-               "owner_id": owner_id}
+               "owner_id": owner_id,
+               "prompts": {"active": prod_prompt, "adoptions": []}}
     _save_session(session)
     _activate(session_id)
     return session
@@ -441,6 +444,9 @@ def save_draft(tables, name=None, owner_id=None):
     session = current_session() or _new_session(name, owner_id=owner_id)
     if owner_id and not session.get("owner_id"):
         session["owner_id"] = owner_id
+    if not (session.get("prompts") or {}).get("active"):
+        from . import prompt_versions as pv
+        session.setdefault("prompts", {})["active"] = pv.system_default()
     session["form"] = _sanitize_form(tables)
     auto = campaign_name(session["form"])
     if session.get("collection"):                # a collection's runs keep their "<collection> · run 001" name
@@ -1058,6 +1064,27 @@ def save_video_file(upload, filename):
     stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", PurePath(filename or "video").stem).strip("._")[:60] or "video"
     name = f"{datetime.now():%Y%m%d-%H%M%S}-{stem}{PurePath(filename or '').suffix.lower() or '.mp4'}"
     return _store_video(upload, folder / "videos" / name).resolve().as_uri()
+
+
+def parse_csv_files(files_dict: dict[str, bytes]) -> dict[str, list[dict]]:
+    """Parse CSV contents {filename: bytes} into tables dict {filename: [row_dict]}."""
+    import csv
+    import io
+    tables = {}
+    for filename, content in files_dict.items():
+        base = filename.split("/")[-1].lower()
+        if not base.endswith(".csv"):
+            continue
+        try:
+            text = content.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = content.decode("latin-1")
+        reader = csv.DictReader(io.StringIO(text))
+        rows = []
+        for r in reader:
+            rows.append({(k.strip() if k else ""): (v.strip() if v is not None else None) for k, v in r.items() if k})
+        tables[base] = rows
+    return tables
 
 
 def describe():

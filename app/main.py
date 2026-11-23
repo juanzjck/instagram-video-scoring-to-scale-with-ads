@@ -3,11 +3,13 @@
 Run:  uvicorn app.main:app --reload   (from full-workflow-api/)
 """
 
+import io
 import json
+import zipfile
 from datetime import datetime, timezone
 from typing import Literal, Optional
 
-from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse
 from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
@@ -60,6 +62,23 @@ class PromptVersion(BaseModel):
 class Adopt(BaseModel):
     id: str
     override_reason: str = ""                       # required when the version has not beaten P5
+
+
+class SetProductionPrompt(BaseModel):
+    id: str
+
+
+class CreateReviewLink(BaseModel):
+    reviewer_name: str = "guest_tester"
+    expires_in_days: int = 7
+
+
+class BlindDecision(BaseModel):
+    verdict: Verdict
+    note: str = ""
+    elapsed_ms: Optional[int] = None
+
+
 
 
 class StartIteration(BaseModel):
@@ -120,6 +139,18 @@ def _check_session_access(session_id: str, current_user: Optional[auth.User]):
             raise
         except Exception:
             pass
+
+
+def _check_current_session_access(current_user: Optional[auth.User]):
+    """Ensure Brand users cannot access or run pipeline on active session owned by another brand."""
+    if not current_user or current_user.role == auth.Role.ADMIN:
+        return
+    cur = dataset.current_session()
+    if cur:
+        owner = cur.get("owner_id")
+        if owner and owner != current_user.id:
+            raise HTTPException(403, "Forbidden: active session belongs to another brand")
+
 
 
 # --- Authentication & User Management Endpoints -----------------------------
@@ -187,6 +218,55 @@ def create_dataset(body: DatasetForm, current_user: Optional[auth.User] = Depend
     owner_id = current_user.id if current_user else None
     try:
         return dataset.create(body.tables, body.name, owner_id=owner_id)
+    except dataset.DatasetError as e:
+        raise HTTPException(422, {"message": str(e), "errors": e.errors}) from e
+
+
+@app.post("/api/sessions/upload")
+@app.post("/api/dataset/upload")
+def upload_dataset(
+    files: list[UploadFile] = File(...),
+    name: Optional[str] = Form(None),
+    brand_owner_id: Optional[str] = Form(None),
+    current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)
+):
+    """Upload CSV files or a ZIP archive containing dataset CSVs (videos.csv, campaigns.csv, creators.csv, comments.csv).
+    Validates schemas, auto-binds the Admin production prompt, and creates a new session."""
+    _not_while_running()
+    owner_id = current_user.id if current_user else None
+    if current_user and current_user.role == auth.Role.ADMIN and brand_owner_id:
+        owner_id = brand_owner_id
+
+    files_dict = {}
+    for f in files:
+        fname = (f.filename or "").lower()
+        content = f.file.read()
+        if fname.endswith(".zip"):
+            try:
+                with zipfile.ZipFile(io.BytesIO(content)) as zf:
+                    for zname in zf.namelist():
+                        if zname.lower().endswith(".csv") and not zname.startswith("__MACOSX"):
+                            files_dict[zname.split("/")[-1].lower()] = zf.read(zname)
+            except zipfile.BadZipFile:
+                raise HTTPException(422, "Malformed ZIP archive")
+        elif fname.endswith(".csv"):
+            files_dict[fname.split("/")[-1]] = content
+
+    if not files_dict:
+        raise HTTPException(422, "No CSV files found in upload")
+
+    dataset.reset()
+    tables = dataset.parse_csv_files(files_dict)
+    try:
+        desc = dataset.create(tables, name=name, owner_id=owner_id)
+        cur = dataset.current_session() or {}
+        return {
+            "session_id": desc.get("id"),
+            "name": cur.get("name"),
+            "owner_id": cur.get("owner_id"),
+            "prompts": cur.get("prompts"),
+            "describe": desc,
+        }
     except dataset.DatasetError as e:
         raise HTTPException(422, {"message": str(e), "errors": e.errors}) from e
 
@@ -313,6 +393,153 @@ def export_session(session_id: str, media: bool = False, current_user: Optional[
         raise HTTPException(404, str(e)) from e
     return FileResponse(path, media_type="application/zip", filename=name,
                         background=BackgroundTask(path.unlink, missing_ok=True))
+
+
+@app.post("/api/sessions/{session_id}/review-links")
+def create_session_review_link(
+    session_id: str,
+    body: CreateReviewLink,
+    _user: auth.User = Depends(auth.require_admin),
+):
+    """Admin-only: Generate a signed shareable review link for blind tester evaluation."""
+    sess_folder = config.UPLOADS / session_id
+    if not sess_folder.is_dir():
+        raise HTTPException(404, f"Session {session_id} not found")
+
+    token = auth.create_review_token(
+        session_id=session_id,
+        reviewer_name=body.reviewer_name,
+        expires_in_seconds=body.expires_in_days * 86400,
+    )
+    rec = {
+        "token": token,
+        "session_id": session_id,
+        "reviewer_name": body.reviewer_name,
+        "expires_in_days": body.expires_in_days,
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "review_url": f"/review/blind/{token}",
+    }
+    links_file = sess_folder / "review_links.json"
+    links = []
+    if links_file.is_file():
+        try:
+            links = json.loads(links_file.read_text(encoding="utf-8"))
+        except Exception:
+            links = []
+    links.append(rec)
+    links_file.write_text(json.dumps(links, indent=2), encoding="utf-8")
+    return rec
+
+
+@app.get("/api/sessions/{session_id}/review-links")
+def list_session_review_links(
+    session_id: str,
+    _user: auth.User = Depends(auth.require_admin),
+):
+    """Admin-only: List all generated review links for a session with completion counts."""
+    sess_folder = config.UPLOADS / session_id
+    if not sess_folder.is_dir():
+        raise HTTPException(404, f"Session {session_id} not found")
+
+    links_file = sess_folder / "review_links.json"
+    links = []
+    if links_file.is_file():
+        try:
+            links = json.loads(links_file.read_text(encoding="utf-8"))
+        except Exception:
+            links = []
+
+    dec_log = sess_folder / "runs" / "decisions.jsonl"
+    decisions = []
+    if dec_log.is_file():
+        for l in dec_log.read_text(encoding="utf-8").splitlines():
+            if l.strip():
+                try:
+                    decisions.append(json.loads(l))
+                except Exception:
+                    pass
+
+    for lk in links:
+        rev = lk.get("reviewer_name")
+        lk["completed_decisions"] = sum(1 for d in decisions if d.get("reviewer") == rev)
+    return links
+
+
+def _get_tester_session(token: str) -> dict:
+    try:
+        payload = auth.decode_review_token(token)
+    except Exception as e:
+        raise HTTPException(401, f"Invalid or expired review token: {e}") from e
+
+    session_id = payload.get("session_id")
+    sess_folder = config.UPLOADS / session_id
+    if not sess_folder.is_dir() or not (sess_folder / "session.json").is_file():
+        raise HTTPException(404, f"Session {session_id} not found")
+
+    if config.DATASET_ID != session_id:
+        dataset.open_session(session_id)
+    return payload
+
+
+@app.get("/api/blind-review/{token}/videos")
+def get_blind_review_videos(token: str):
+    """Public / Tester: List videos for blind manual review without any AI scoring outputs."""
+    token_data = _get_tester_session(token)
+    rev_name = token_data.get("name") or "guest_tester"
+    decided = {d["video_id"] for d in evaluate.read_decisions() if d.get("reviewer") == rev_name}
+    out = []
+    for vid, row in ingest.load_inputs()[0].items():
+        out.append({
+            "video_id": vid,
+            "brand": row.get("brand"),
+            "creator": row.get("handle"),
+            "caption": row.get("caption"),
+            "decided": vid in decided,
+            "hours_since_post": pipeline.num(row.get("hours_since_post")),
+            "duration_s": pipeline.num(row.get("duration_s")),
+        })
+    return {"session_id": token_data.get("session_id"), "reviewer": rev_name, "videos": out}
+
+
+@app.get("/api/blind-review/{token}/videos/{video_id}/card")
+def get_blind_review_card(token: str, video_id: str):
+    """Public / Tester: View video review card stripped of all AI outputs."""
+    _get_tester_session(token)
+    _check(video_id)
+    return pipeline.blind_card(video_id)
+
+
+@app.post("/api/blind-review/{token}/videos/{video_id}/decision")
+def submit_blind_decision(token: str, video_id: str, body: BlindDecision):
+    """Public / Tester: Submit independent human decision without exposure to AI results."""
+    token_data = _get_tester_session(token)
+    _check(video_id)
+
+    if body.note:
+        from . import guard
+        if guard.scan(body.note):
+            raise HTTPException(422, "Review note contains blocked injection patterns")
+
+    s = pipeline.load(video_id, pipeline.active_stage()) or {}
+    record = {
+        "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "video_id": video_id,
+        "reviewer": token_data.get("name") or "guest_tester",
+        "action": body.verdict.lower(),
+        "human_verdict": body.verdict,
+        "ai_verdict": s.get("verdict"),
+        "ai_model_verdict": s.get("model_verdict"),
+        "ai_score": s.get("score"),
+        "ai_prompt": s.get("prompt_id"),
+        "agrees_with_ai": body.verdict == s.get("verdict") if s.get("verdict") else None,
+        "note": body.note.strip(),
+        "mode": "blind_card",
+        "elapsed_ms": body.elapsed_ms,
+    }
+    with config.DECISIONS_LOG.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    return {"status": "ok", "video_id": video_id, "verdict": body.verdict, "reviewer": record["reviewer"]}
 
 
 @app.get("/api/sessions/{session_id}/prompt-pack", response_class=PlainTextResponse)
@@ -501,10 +728,15 @@ def health():
 
 
 @app.get("/api/videos")
-def list_videos(prompt: Optional[str] = None):
+def list_videos(prompt: Optional[str] = None,
+                current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """Step 1 - what was ingested, and how far each video is through the pipeline. `prompt` lists the
     answers of that version (as chosen for a run); default: the active one. Unknown id or P5: 422."""
-    prompt = _run_prompt(prompt) or runs.view_prompt()
+    _check_current_session_access(current_user)
+    if current_user and current_user.role != auth.Role.ADMIN:
+        prompt = pipeline.pv.active()
+    else:
+        prompt = _run_prompt(prompt) or runs.view_prompt()
     decided = {d["video_id"] for d in evaluate.read_decisions()}
     stage = pipeline.pv.stage(prompt) if prompt else pipeline.active_stage()
     out = []
@@ -519,10 +751,20 @@ def list_videos(prompt: Optional[str] = None):
 
 
 @app.post("/api/videos/{video_id}/process")
-def process(video_id: str, force: bool = False, prompt: Optional[str] = None):
+def process(video_id: str, force: bool = False, prompt: Optional[str] = None,
+            current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """Steps 2-7 for one video: preprocess, visual analysis, merge, P6 (or the chosen version), rule guard."""
     _check(video_id)
-    prompt = _run_prompt(prompt) or runs.view_prompt()
+    _check_current_session_access(current_user)
+    if prompt is not None and current_user and current_user.role != auth.Role.ADMIN:
+        active_p = pipeline.pv.active()
+        if prompt != active_p:
+            raise HTTPException(403, "Forbidden: Non-admin users cannot override the prompt version")
+
+    if current_user and current_user.role != auth.Role.ADMIN:
+        prompt = pipeline.pv.active()
+    else:
+        prompt = _run_prompt(prompt) or runs.view_prompt()
     try:
         return pipeline.process(video_id, force=force, prompt_id=prompt)
     except Exception as e:                                   # surface the cause to the UI
@@ -530,21 +772,35 @@ def process(video_id: str, force: bool = False, prompt: Optional[str] = None):
 
 
 @app.post("/api/process-all")
-def process_all(force: bool = False):
+def process_all(force: bool = False, prompt: Optional[str] = None,
+                current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
+    _check_current_session_access(current_user)
+    if prompt is not None and current_user and current_user.role != auth.Role.ADMIN:
+        active_p = pipeline.pv.active()
+        if prompt != active_p:
+            raise HTTPException(403, "Forbidden: Non-admin users cannot override the prompt version")
+
+    prompt_id = pipeline.pv.active() if (current_user and current_user.role != auth.Role.ADMIN) else (_run_prompt(prompt) or runs.view_prompt())
     results = {}
     for vid in ingest.load_inputs()[0]:
         try:
-            results[vid] = pipeline.process(vid, force=force)["score"]["verdict"]
+            results[vid] = pipeline.process(vid, force=force, prompt_id=prompt_id)["score"]["verdict"]
         except Exception as e:
             results[vid] = f"error: {type(e).__name__}: {e}"
     return results
 
 
 @app.get("/api/videos/{video_id}/card")
-def get_card(video_id: str, prompt: Optional[str] = None):
+def get_card(video_id: str, prompt: Optional[str] = None,
+             current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """Step 8 - the review card payload (the answer of `prompt`, default the active version)."""
     _check(video_id)
-    return pipeline.card(video_id, _run_prompt(prompt) or runs.view_prompt())
+    _check_current_session_access(current_user)
+    if current_user and current_user.role != auth.Role.ADMIN:
+        prompt = pipeline.pv.active()
+    else:
+        prompt = _run_prompt(prompt) or runs.view_prompt()
+    return pipeline.card(video_id, prompt)
 
 
 @app.get("/api/videos/{video_id}/summary", response_class=PlainTextResponse)
@@ -627,9 +883,11 @@ def captions(video_id: str):
 
 
 @app.post("/api/videos/{video_id}/decision")
-def decide(video_id: str, body: Decision):
+def decide(video_id: str, body: Decision,
+           current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """Step 9 - the human decision, appended to runs/decisions.jsonl."""
     _check(video_id)
+    _check_current_session_access(current_user)
     if body.action == "override" and not body.override_verdict:
         raise HTTPException(422, "override needs override_verdict")
     if body.action == "override" and not body.note.strip():
@@ -734,6 +992,20 @@ def _pv(call):
 def list_prompts(_user: auth.User = Depends(auth.require_admin)):
     """Every prompt version (P5 baseline, built-in P6, P6.2, ...), the active one and the adoption log."""
     return _pv(pv.listing)
+
+
+@app.post("/api/prompts/production")
+@app.post("/api/prompt-versions/set-production")
+def set_production_prompt(body: SetProductionPrompt, _user: auth.User = Depends(auth.require_admin)):
+    """Set the system-wide production prompt version that non-admins will strictly use."""
+    return _pv(lambda: pv.set_system_default(body.id))
+
+
+@app.get("/api/prompts/production")
+@app.get("/api/prompt-versions/production")
+def get_production_prompt(_user: auth.User = Depends(auth.get_current_user)):
+    """Get the current system-wide production prompt version."""
+    return {"system_default_prompt": pv.system_default()}
 
 
 @app.get("/api/prompts/{prompt_id}")
@@ -851,3 +1123,10 @@ app.mount("/static", _RevalidatedStatic(directory=STATIC), name="static")
 @app.get("/")
 def index():
     return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/review/blind/{token}")
+def blind_review_page(token: str):
+    """Serve the standalone blind review web interface."""
+    _get_tester_session(token)
+    return FileResponse(STATIC / "blind_review.html", headers={"Cache-Control": "no-cache"})
