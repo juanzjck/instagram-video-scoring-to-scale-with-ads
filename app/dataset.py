@@ -396,7 +396,7 @@ def campaign_name(form):
 
 def _summary(session, details=False):
     form = session.get("form", {})
-    out = {k: session.get(k) for k in ("id", "name", "created_at", "updated_at", "generated_at", "collection")} | {
+    out = {k: session.get(k) for k in ("id", "name", "created_at", "updated_at", "generated_at", "collection", "owner_id")} | {
         "generated": bool(session.get("generated_at") or session.get("generated")),
         "videos_in_form": _filled(form.get("videos.csv"))}
     if details:                              # what the session list shows when a row is expanded
@@ -419,12 +419,13 @@ def _summary(session, details=False):
     return out
 
 
-def _new_session(name=None):
+def _new_session(name=None, owner_id=None):
     config.UPLOADS.mkdir(exist_ok=True)
     session_id = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     (config.UPLOADS / session_id).mkdir()
     session = {"id": session_id, "name": name or "New campaign",
-               "created_at": _now(), "updated_at": None, "generated_at": None, "form": {}}
+               "created_at": _now(), "updated_at": None, "generated_at": None, "form": {},
+               "owner_id": owner_id}
     _save_session(session)
     _activate(session_id)
     return session
@@ -435,9 +436,11 @@ def current_session():
     return None if config.DATA is None else _load_session(config.DATA)
 
 
-def save_draft(tables, name=None):
+def save_draft(tables, name=None, owner_id=None):
     """Remember the form as typed. Opens a new session when none is open yet."""
-    session = current_session() or _new_session(name)
+    session = current_session() or _new_session(name, owner_id=owner_id)
+    if owner_id and not session.get("owner_id"):
+        session["owner_id"] = owner_id
     session["form"] = _sanitize_form(tables)
     auto = campaign_name(session["form"])
     if session.get("collection"):                # a collection's runs keep their "<collection> · run 001" name
@@ -508,11 +511,13 @@ def set_llm(values):
     return get_llm()
 
 
-def list_sessions():
+def list_sessions(owner_id=None):
     if not config.UPLOADS.is_dir():
         return []
     out = [_summary(_load_session(f), details=True) for f in config.UPLOADS.iterdir()
            if f.is_dir() and config.DATASET_ID_RE.match(f.name)]
+    if owner_id:
+        out = [s for s in out if s.get("owner_id") == owner_id]
     return sorted(out, key=lambda s: s["updated_at"] or s["id"], reverse=True)
 
 
@@ -521,14 +526,14 @@ def open_session(session_id):
     return current_session()
 
 
-def create(tables, name=None):
+def create(tables, name=None, owner_id=None):
     """Validate the form and write the dataset CSVs into the open session (a new one if none).
 
     Regenerating replaces the CSVs and drops every cached pipeline result, since scores were
     computed from the old rows. Downloaded or uploaded clips and the decision log are kept.
     """
     cleaned = clean(tables)                  # nothing is saved as a dataset unless it is valid
-    session = save_draft(tables, name)
+    session = save_draft(tables, name, owner_id=owner_id)
     folder = config.DATA
     old_videos = list(ingest.load_inputs()[0])
     backup = {n: (folder / n).read_bytes() for n in SCHEMA if (folder / n).exists()}

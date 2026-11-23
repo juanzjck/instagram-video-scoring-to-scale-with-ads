@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-11-23T04:11:52.849527+00:00",
+  "updated_at": "2026-11-23T04:40:35.797042+00:00",
   "features": [
     {
       "id": "FEAT-001",
@@ -32,6 +32,38 @@
       ],
       "open_questions": [],
       "sprint_id": "sprint-1"
+    },
+    {
+      "id": "FEAT-002",
+      "title": "Admin Session Execution Parity & Superuser Lifecycle Management",
+      "description": "Ensure Admin users maintain 100% operational parity to execute and manage the end-to-end session lifecycle (dataset creation/upload, media ingestion, Whisper transcription, vision calls, LLM scoring, review card decisions, recap generation, and ground truth evaluation) across all sessions with unrestricted superuser access.",
+      "status": "ready_for_sprint",
+      "created_at": "2026-11-23T04:40:35.796878+00:00",
+      "updated_at": "2026-11-23T04:40:35.796878+00:00",
+      "deliberation": {
+        "dev1_perspective": "Senior Dev 1 (Architecture & Pipeline): Admin users must retain unrestricted superuser execution rights across the entire session lifecycle. Architecture ensures Admin privileges strictly subsume all Brand capabilities: creating sessions (via synthetic generation, CSV upload, or zip file), running pipeline stages in app/pipeline.py (media processing, Whisper transcripts, vision calls, scoring, rule guards, recap generation), and recording decisions in app/main.py. In uploads/<session_id>/session.json, Admin can manage and execute sessions regardless of owner_id, and sessions created by Admin can optionally be attributed to a target brand or default to global admin ownership. Caching in runs/<video_id>/ respects force=true re-runs initiated by Admin without breaking existing review cards. UI in app/static/ must provide Admin with the complete operational execution workbench (dataset loader, stage runners, review cards, recap generator) alongside administrative tools.",
+        "dev2_perspective": "Senior Dev 2 (Invariants & Guardrails): All system invariants must remain inviolable during Admin-initiated session runs. The post-model rule guard (< 48h, reach < 1,000, missing core metric -> DEFER_TO_HUMAN) runs deterministically in code for Admin runs exactly as for Brand runs. The blank-is-not-zero rule holds strictly: missing metrics remain None end-to-end. Untrusted inputs (such as Admin review notes or dataset custom text) must continue to pass through the injection defense in app/guard.py. Ground truth answer keys remain cryptographically locked (SHA-256) and strictly isolated from the scoring pipeline so scoring code never has access to answers. Multi-provider execution via app/llm.py must allow Admin to switch providers/models (Claude, OpenAI, Gemini, Ollama) while maintaining clean provider abstraction and zero sampling parameter leakage.",
+        "qa_perspective": "QA Lead (Quality & Testability): Test strategy requires validating that Admin role can execute every single endpoint and pipeline step without encountering 403 Forbidden or missing functionality. Offline test matrix in tests/test_admin_session_parity_offline.py will verify: Admin session creation, media ingestion, offline scoring execution via fake Anthropic client, manual decision submission, recap video generation, and ground truth evaluation across both Admin-owned and Brand-owned sessions. Verify cross-tenant superuser access: Admin can execute and inspect sessions created by any Brand user. Ensure zero regression on existing offline test suite (tests/test_integration_offline.py). Live verification will test full session execution via curl on localhost using an Admin JWT token.",
+        "agreed_strategy": "1. Ensure all session lifecycle endpoints in app/main.py (/api/sessions, /api/sessions/create, /api/sessions/{id}/upload, /api/sessions/{id}/run, /card/{id}/{vid}, /decide/{id}/{vid}, /recap/{id}, /export/{id}) permit unrestricted access for Role.ADMIN regardless of session owner_id. 2. Support Admin session creation with optional brand attribution (defaults to admin owner if omitted). 3. Preserve complete session execution controls in app/static/ UI when authenticated as Admin, ensuring dataset ingestion, pipeline execution progress, review card deck, and recap video viewer are fully accessible alongside admin panels. 4. Maintain strict invariant enforcement (blank-is-not-zero, post-model rule guard, prompt injection screening, ground truth cryptographic locking). 5. Implement comprehensive offline test coverage in tests/test_admin_session_parity_offline.py and regression test suite."
+      },
+      "acceptance_criteria": [
+        "Admin users can create new sessions via synthetic dataset generation, CSV upload, and zip archive with full ingestion support",
+        "Admin users can trigger and monitor end-to-end pipeline execution (keyframes, Whisper transcription, vision analysis, LLM scoring, and rule guards)",
+        "Admin users can access review cards and submit manual decisions with review notes validated through injection guard",
+        "Admin users can generate, stream, and export recap videos for any session",
+        "Admin users possess unrestricted superuser access to view, execute, re-run (force=true), and manage sessions owned by any brand account",
+        "The Admin UI presents full session operational controls (dataset ingestion, pipeline execution, review cards, decision forms) alongside admin tooling",
+        "All repo invariants (blank-is-not-zero, post-model rule guards, P5 baseline immutability, ground truth cryptographic isolation) are strictly preserved during Admin session runs",
+        "All offline tests pass with fake providers and zero external network or paid API dependencies"
+      ],
+      "test_plan": [
+        "tests/test_admin_session_parity_offline.py: Comprehensive offline tests verifying Admin execution of every pipeline stage (ingest, score, review, recap, evaluate)",
+        "tests/test_admin_session_parity_offline.py: Verify Admin superuser cross-tenant execution on brand-owned sessions",
+        "tests/test_integration_offline.py: Offline regression test suite execution to ensure zero regressions across baseline pipeline",
+        "scripts/start.sh + curl: Live endpoint verification on localhost testing Admin JWT token against all session execution endpoints"
+      ],
+      "open_questions": [],
+      "sprint_id": null
     }
   ]
 }

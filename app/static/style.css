@@ -67,7 +67,12 @@ button { font: inherit; cursor: pointer; }
 .chip.DO_NOT_SCALE { background: var(--danger-bg); color: var(--danger); }
 .chip.DEFER_TO_HUMAN { background: var(--warn-bg); color: var(--warn); }
 .chip.FLAG_AUTHENTICITY, .chip.FLAG_FRAUD { background: var(--flag-bg); color: var(--flag); }
+.chip.admin { background: #E8F4FD; color: #1976D2; }
+.chip.brand { background: #EBF7EE; color: #2E7D32; }
 .chip.muted { background: #EEE; color: #777; }
+
+.user-role-control { display: inline-flex; align-items: center; gap: 6px; }
+.user-switcher { padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border); font-size: 12px; background: var(--bg-card); color: var(--heading); font-weight: 500; cursor: pointer; }
 
 .panel { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 18px;
   box-shadow: 0 2px 8px var(--shadow); margin-bottom: 16px; }

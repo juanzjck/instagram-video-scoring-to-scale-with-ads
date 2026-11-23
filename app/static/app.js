@@ -15,8 +15,16 @@ const int = (x) => (x == null ? "not available" : Math.round(x).toLocaleString("
 const label = (v) => (v ? v.replaceAll("_", " ") : "—");
 const chip = (v) => `<span class="chip ${v ? esc(v) : "muted"}">${esc(v ? label(v) : "not scored")}</span>`;
 
-async function api(path, opts) {
-  const r = await fetch(path, opts);
+let currentAuthToken = (() => { try { return localStorage.getItem("partgram_token") || ""; } catch (_) { return ""; } })();
+let currentUser = (() => { try { return JSON.parse(localStorage.getItem("partgram_user") || "null"); } catch (_) { return null; } })();
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({}, opts.headers || {});
+  if (currentAuthToken && !headers["Authorization"]) {
+    headers["Authorization"] = `Bearer ${currentAuthToken}`;
+  }
+  const mergedOpts = Object.assign({}, opts, { headers });
+  const r = await fetch(path, mergedOpts);
   if (!r.ok) {
     let msg = r.statusText;
     try { msg = (await r.json()).detail || msg; } catch (_) { /* not json */ }
@@ -2310,3 +2318,65 @@ async function createCollection(btn) {
     await renderHome();
   } catch (e) { btn.disabled = false; msg.textContent = `Not created: ${e.message}`; }
 }
+
+async function initAuth() {
+  const switcher = $("#user-switcher");
+  const badge = $("#role-badge");
+  if (!switcher) return;
+
+  try {
+    const users = await api("/api/auth/users");
+    if (Array.isArray(users) && users.length) {
+      switcher.innerHTML = users.map((u) =>
+        `<option value="${esc(u.id)}" data-email="${esc(u.email)}" data-role="${esc(u.role)}">${esc(u.role.toUpperCase())}: ${esc(u.name || u.email)}</option>`
+      ).join("");
+    }
+  } catch (_) {}
+
+  const savedUserId = (() => { try { return localStorage.getItem("partgram_user_id") || "user_admin"; } catch (_) { return "user_admin"; } })();
+  if (switcher.querySelector(`option[value="${savedUserId}"]`)) {
+    switcher.value = savedUserId;
+  }
+
+  async function switchUser(userId) {
+    try {
+      const opt = switcher.querySelector(`option[value="${userId}"]`);
+      const email = opt ? opt.dataset.email : (userId === "user_admin" ? "admin@partgram.ai" : "brand@nike.la");
+      const res = await api("/api/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email: email || "admin@partgram.ai", password: "partgram123" }),
+      });
+      currentAuthToken = res.access_token;
+      currentUser = res.user;
+      try {
+        localStorage.setItem("partgram_token", currentAuthToken);
+        localStorage.setItem("partgram_user", JSON.stringify(currentUser));
+        localStorage.setItem("partgram_user_id", userId);
+      } catch (_) {}
+      updateRoleUI();
+      if (state.view === "home") renderHome();
+      else if (state.view === "prompts" && currentUser.role !== "admin") renderHome();
+    } catch (e) {
+      console.warn("Auth switch failed:", e);
+    }
+  }
+
+  function updateRoleUI() {
+    if (!currentUser) return;
+    if (badge) {
+      badge.textContent = currentUser.role.toUpperCase();
+      badge.className = `chip ${currentUser.role}`;
+    }
+    const isAdmin = currentUser.role === "admin";
+    const tabPrompts = $("#tab-prompts");
+    if (tabPrompts) tabPrompts.hidden = !isAdmin;
+    const tabEval = $("#tab-eval");
+    if (tabEval) tabEval.hidden = !isAdmin;
+  }
+
+  switcher.addEventListener("change", (e) => switchUser(e.target.value));
+  await switchUser(switcher.value || "user_admin");
+}
+
+initAuth();
