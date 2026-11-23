@@ -1,6 +1,6 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-11-23T20:32:24.229149+00:00*
+*Last updated: 2026-11-23T20:43:38.177455+00:00*
 
 ## Summary
 
@@ -12,7 +12,7 @@
 | **FEAT-004** | Admin-Mandated Production Pipeline Prompt Configuration | `completed` | sprint-2 | 8 criteria |
 | **FEAT-005** | Normal User Dataset Upload & Admin-Prompt Pipeline Execution | `completed` | sprint-2 | 9 criteria |
 | **FEAT-006** | Brand Minimalist Execution UI & Admin-Controlled Model Infrastructure | `ready_for_sprint` | - | 7 criteria |
-| **FEAT-007** | CLI Evaluation Report Command with Tabular Run Performance Metrics | `ready_for_sprint` | - | 6 criteria |
+| **FEAT-007** | CLI Evaluation Report Command with Tabular Run Performance Metrics | `completed` | - | 6 criteria |
 | **FEAT-008** | Interactive Username & Password Authentication Gateway and Session Logout | `ready_for_sprint` | - | 7 criteria |
 
 ## Feature Details
@@ -201,7 +201,7 @@
 ---
 
 ### FEAT-007: CLI Evaluation Report Command with Tabular Run Performance Metrics
-- **Status:** `ready_for_sprint`
+- **Status:** `completed`
 - **Sprint:** Unassigned
 - **Description:** Provide a command-line tool (scripts/report_runs.py) that reads session run outputs and cached scores, computes comprehensive classification performance metrics (Accuracy, Recall, Precision, F1-score, TP, FP, FN, TN) against ground truth expected verdicts and real CAC outcomes, and renders structured, readable tables in ASCII and Markdown formats.
 
