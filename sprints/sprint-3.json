@@ -2,10 +2,10 @@
   "sprint_id": "sprint-3",
   "title": "Interactive Authentication Gateway and Admin User Management Suite",
   "goal": "Deliver a production-ready authentication gateway modal with username/email & password login, session persistence, top navigation user status with logout, full admin user management suite (CRUD operations for accounts, role assignment, and self-lockout safeguards), and complete offline test coverage.",
-  "status": "qa_review",
+  "status": "completed",
   "branch": "sprint/sprint-3",
   "created_at": "2026-11-23T23:02:28.585835+00:00",
-  "updated_at": "2026-11-23T23:13:11.745162+00:00",
+  "updated_at": "2026-11-23T23:14:30.403954+00:00",
   "features": [
     "FEAT-008",
     "FEAT-009"
@@ -17,7 +17,7 @@
       "title": "Flexible User Identifier Resolution and User Management Backend Repository",
       "description": "Update app/auth.py with resolve_user(identifier) matching handle, user ID, or email. Define CreateUserRequest, UpdateUserRequest, and AdminUserResponse models. Implement atomic persistence helpers save_users, create_user, update_user, and delete_user with self-lockout check blocking active admin self-demotion or self-deletion.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/auth.py",
         "data/users.json",
@@ -42,7 +42,7 @@
       "title": "Administrative User Management REST Endpoints and RBAC Protection",
       "description": "In app/main.py, implement /api/admin/users endpoints (GET, POST, PUT, DELETE) guarded by Depends(auth.require_admin). Exclude password hashes from response models. Update /api/auth/login and /api/auth/token to authenticate via resolve_user. Reject unauthorized requests with 401/403 and self-deletion with 400.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/main.py",
         "app/auth.py",
@@ -71,7 +71,7 @@
       "title": "Interactive Login Gateway Modal and Session Logout UI",
       "description": "In app/static/index.html and app/static/style.css, replace the prototype switcher with top navigation user status display and Log Out button. Build #login-modal with username/email input, password input, error banner, and quick-fill demo chips. In app/static/app.js, implement checkAuthOnLoad, showLoginModal, handleLoginSubmit, and handleLogout.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/static/index.html",
         "app/static/style.css",
@@ -100,7 +100,7 @@
       "title": "Admin Users Management Frontend Panel and Role Controls",
       "description": "Add #tab-users to top navigation bar visible exclusively to Admin users. In app/static/index.html, build #view-users with user data table and user creation modal dialog. In app/static/app.js, implement renderUsers, handleCreateUser, handleEditUserRole, and handleDeleteUser. Ensure Brand users never see Users tab or access panel.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/static/index.html",
         "app/static/style.css",
@@ -129,7 +129,7 @@
       "title": "QA Conftest Isolation, Integration Suite, and Invariant Verification",
       "description": "Update tests/conftest.py with temporary users.json isolation so test mutations do not corrupt seed users. Write comprehensive tests in tests/test_auth_login_ui_offline.py and tests/test_user_management_offline.py. Verify all 323+ offline tests pass with zero failures and all repository invariants remain strictly preserved.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "tests/conftest.py",
         "tests/test_auth_login_ui_offline.py",
@@ -154,15 +154,22 @@
     }
   ],
   "qa_results": {
-    "verdict": null,
-    "pytest_summary": "",
-    "invariants_checked": [],
+    "verdict": "PASS",
+    "pytest_summary": "All 348 offline tests passed in 34.6s. Live API verified on port 8765 for login, RBAC gating, user creation, authentication, and deletion. Invariants intact.",
+    "invariants_checked": [
+      "P5 baseline unchanged (app/p5_template.txt)",
+      "Blank is not zero (None values preserved)",
+      "Rule guard active (< 48h, reach < 1k)",
+      "Ground truth locked (SHA-256)",
+      "All LLM calls via app/llm.py"
+    ],
     "bugs": []
   },
   "deployment": {
-    "needed": false,
-    "deployed": false,
-    "endpoint_checked": "",
-    "status": "pending"
+    "needed": true,
+    "deployed": true,
+    "endpoint_checked": "http://localhost:8000",
+    "status": "healthy (HTTP 200)",
+    "timestamp": "2026-11-23T23:14:30.403719+00:00"
   }
 }

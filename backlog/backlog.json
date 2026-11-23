@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-11-23T23:02:28.616670+00:00",
+  "updated_at": "2026-11-23T23:14:13.297345+00:00",
   "features": [
     {
       "id": "FEAT-001",
@@ -237,9 +237,9 @@
       "id": "FEAT-008",
       "title": "Interactive Username & Password Authentication Gateway and Session Logout",
       "description": "Replace the prototype auto-login dropdown with a dedicated login gateway modal requiring valid username/email and password credentials to access PartGram. Introduce session lifecycle management, persistent JWT authentication, topbar user profile display with role badge, and a secure Logout capability that returns users to the login gateway.",
-      "status": "in_sprint",
+      "status": "completed",
       "created_at": "2026-11-23T20:32:24.228973+00:00",
-      "updated_at": "2026-11-23T23:02:28.595866+00:00",
+      "updated_at": "2026-11-23T23:14:13.283690+00:00",
       "deliberation": {
         "dev1_perspective": "Senior Dev 1 (Architecture & UI Lead): Enhance app/auth.py to support lookup by either username/handle (e.g. 'admin', 'nike') or email ('admin@partgram.ai'). Build a dedicated login modal overlay in app/static/index.html and app/static/app.js. When unauthenticated, lock the dashboard view and prompt for credentials. On successful POST /api/auth/login, persist token/user in localStorage, close modal, and render the role-appropriate dashboard view. In the top navigation bar, replace the prototype switcher with the authenticated user profile (Name, Role Chip, and 'Log Out' button). On logout, clear storage, revoke UI state, and reopen login modal.",
         "dev2_perspective": "Senior Dev 2 (Invariants & Guardrails Lead): Security & Invariant verification: 1. Keep password hashing strictly offline and secure using PBKDF2-HMAC-SHA256 with salt in data/users.json; no plain passwords in logs or storage. 2. Ground truth isolation: Unauthenticated users or Brand users cannot access ground truth files or evaluation routes (401/403 enforced by FastAPI dependencies). 3. Injection defense: Sanitize username/password inputs using app/guard.py before authentication lookups. 4. Blank-is-not-zero: User models preserve None fields without coercion. 5. Automated test safety: Preserve auto_auth_for_legacy_tests in tests/conftest.py so offline automated pytest suites run without interactive login gates.",
@@ -268,9 +268,9 @@
       "id": "FEAT-009",
       "title": "Admin User Management and Role Assignment",
       "description": "Provide an administrative interface and REST API endpoints enabling Admin users to create new user accounts, assign and reassign roles (admin, brand, tester), configure brand affiliations, and manage user lifecycles with self-lockout prevention.",
-      "status": "in_sprint",
+      "status": "completed",
       "created_at": "2026-11-23T22:13:13.141500+00:00",
-      "updated_at": "2026-11-23T23:02:28.616590+00:00",
+      "updated_at": "2026-11-23T23:14:13.297284+00:00",
       "deliberation": {
         "dev1_perspective": "Senior Dev 1 (Architecture & API Lead): Implement user management repository in app/auth.py (save_users, create_user, update_user, delete_user). Add admin endpoints in app/main.py: GET /api/admin/users, POST /api/admin/users, PUT /api/admin/users/{user_id}, DELETE /api/admin/users/{user_id}, guarded by require_admin. In the frontend, introduce a dedicated 'Users' tab in app/static/index.html (visible only to Admin) with a user list table, user creation modal, and role reassignment controls in app/static/app.js.",
         "dev2_perspective": "Senior Dev 2 (Invariants & Security Lead): 1. Gating & RBAC: Strictly enforce require_admin on all user management routes (401 unauth, 403 brand). 2. Self-lockout prevention: Block admin users from deleting or demoting their own active account. 3. Password safety: Passwords hashed strictly via PBKDF2-HMAC-SHA256; password hashes are never returned in API payloads. 4. Untrusted input protection: Sanitize name, email, and brand_name inputs using guard.sanitize_plain. 5. Blank is not zero: Missing brand_name remains None. 6. Test isolation: Tests must isolate data/users.json using tmp_path to prevent persistent file contamination.",

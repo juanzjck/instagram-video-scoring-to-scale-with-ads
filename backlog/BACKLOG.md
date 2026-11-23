@@ -1,6 +1,6 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-11-23T23:02:28.616670+00:00*
+*Last updated: 2026-11-23T23:14:13.297345+00:00*
 
 ## Summary
 
@@ -13,8 +13,8 @@
 | **FEAT-005** | Normal User Dataset Upload & Admin-Prompt Pipeline Execution | `completed` | sprint-2 | 9 criteria |
 | **FEAT-006** | Brand Minimalist Execution UI & Admin-Controlled Model Infrastructure | `ready_for_sprint` | - | 7 criteria |
 | **FEAT-007** | CLI Evaluation Report Command with Tabular Run Performance Metrics | `completed` | - | 6 criteria |
-| **FEAT-008** | Interactive Username & Password Authentication Gateway and Session Logout | `in_sprint` | sprint-3 | 7 criteria |
-| **FEAT-009** | Admin User Management and Role Assignment | `in_sprint` | sprint-3 | 8 criteria |
+| **FEAT-008** | Interactive Username & Password Authentication Gateway and Session Logout | `completed` | sprint-3 | 7 criteria |
+| **FEAT-009** | Admin User Management and Role Assignment | `completed` | sprint-3 | 8 criteria |
 
 ## Feature Details
 
@@ -229,7 +229,7 @@
 ---
 
 ### FEAT-008: Interactive Username & Password Authentication Gateway and Session Logout
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-3
 - **Description:** Replace the prototype auto-login dropdown with a dedicated login gateway modal requiring valid username/email and password credentials to access PartGram. Introduce session lifecycle management, persistent JWT authentication, topbar user profile display with role badge, and a secure Logout capability that returns users to the login gateway.
 
@@ -257,7 +257,7 @@
 ---
 
 ### FEAT-009: Admin User Management and Role Assignment
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-3
 - **Description:** Provide an administrative interface and REST API endpoints enabling Admin users to create new user accounts, assign and reassign roles (admin, brand, tester), configure brand affiliations, and manage user lifecycles with self-lockout prevention.
 
