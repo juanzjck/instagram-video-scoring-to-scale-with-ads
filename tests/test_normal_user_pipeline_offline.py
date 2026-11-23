@@ -14,6 +14,7 @@ c_001,@runner_jane,50000,4.2,Fitness,women,25-34,US,motivational
 
 VALID_VIDEOS_CSV = b"""video_id,campaign_id,creator_id,post_url,posted_at,duration_s,hours_since_post,views,reach,likes,comments,shares,saved,total_interactions,avg_watch_time_ms,skip_rate_pct,caption
 vid_test_01,nike_fall_2026,c_001,https://instagram.com/p/123,2026-09-05T12:00:00,30,72,10000,8000,500,50,30,20,600,15000,10.5,Running in the new Nike kicks!
+vid_test_02,nike_fall_2026,c_001,https://instagram.com/p/124,2026-09-05T12:00:00,30,72,12000,8500,600,60,35,25,720,14000,11.0,Another great run in Nike kicks!
 """
 
 INVALID_VIDEOS_CSV = b"""video_id,campaign_id,creator_id,caption,skip_rate_pct
@@ -54,6 +55,7 @@ def test_blank_is_not_zero_in_uploaded_dataset(brand_nike_client):
     # CSV with missing/empty numeric columns (reach, views, likes blank)
     videos_with_blanks = b"""video_id,campaign_id,creator_id,post_url,posted_at,duration_s,hours_since_post,views,reach,likes,comments,shares,saved,total_interactions,avg_watch_time_ms,skip_rate_pct,caption
 vid_blank_01,nike_fall_2026,c_001,https://instagram.com/p/456,2026-09-05T12:00:00,30,72,,,,,20,,20,15000,10.5,Great shoes
+vid_blank_02,nike_fall_2026,c_001,https://instagram.com/p/457,2026-09-05T12:00:00,30,72,12000,8500,600,60,35,25,720,14000,11.0,More shoes
 """
     files = [
         ("files", ("campaigns.csv", io.BytesIO(VALID_CAMPAIGN_CSV), "text/csv")),
@@ -71,6 +73,22 @@ vid_blank_01,nike_fall_2026,c_001,https://instagram.com/p/456,2026-09-05T12:00:0
     assert v0.get("reach") in ("", None)
     assert v0.get("views") in ("", None)
     assert v0.get("likes") in ("", None)
+
+
+def test_single_video_session_rejected_422(brand_nike_client):
+    """Verify upload with fewer than 2 videos is rejected with 422 error."""
+    single_video_csv = b"""video_id,campaign_id,creator_id,post_url,posted_at,duration_s,hours_since_post,views,reach,likes,comments,shares,saved,total_interactions,avg_watch_time_ms,skip_rate_pct,caption
+vid_solo_01,nike_fall_2026,c_001,https://instagram.com/p/123,2026-09-05T12:00:00,30,72,10000,8000,500,50,30,20,600,15000,10.5,Solo video
+"""
+    files = [
+        ("files", ("campaigns.csv", io.BytesIO(VALID_CAMPAIGN_CSV), "text/csv")),
+        ("files", ("creators.csv", io.BytesIO(VALID_CREATORS_CSV), "text/csv")),
+        ("files", ("videos.csv", io.BytesIO(single_video_csv), "text/csv")),
+    ]
+    res = brand_nike_client.post("/api/sessions/upload", files=files, data={"name": "Solo Test"})
+    assert res.status_code == 422
+    err_text = str(res.json())
+    assert "at least 2 videos" in err_text
 
 
 def test_normal_user_executes_pipeline_with_admin_prompt(brand_nike_client, admin_client):

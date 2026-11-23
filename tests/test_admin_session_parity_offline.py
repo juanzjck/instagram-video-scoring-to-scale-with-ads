@@ -14,6 +14,7 @@ c_001,@runner_jane,50000,4.2,Fitness,women,25-34,US,motivational
 
 VALID_VIDEOS_CSV = b"""video_id,campaign_id,creator_id,post_url,posted_at,duration_s,hours_since_post,views,reach,likes,comments,shares,saved,total_interactions,avg_watch_time_ms,skip_rate_pct,caption
 vid_parity_01,nike_parity_2026,c_001,https://instagram.com/p/123,2026-09-05T12:00:00,30,72,10000,8000,500,50,30,20,600,15000,10.5,Running in the new Nike kicks!
+vid_parity_02,nike_parity_2026,c_001,https://instagram.com/p/124,2026-09-05T12:00:00,30,72,12000,8500,600,60,35,25,720,14000,11.0,Another run in Nike kicks!
 """
 
 
@@ -66,6 +67,7 @@ adidas_attr_2026,Adidas,Sportswear,30.0,Promote soccer boots,2026-09-01T00:00:00
         ("files", ("creators.csv", io.BytesIO(VALID_CREATORS_CSV), "text/csv")),
         ("files", ("videos.csv", io.BytesIO(b"""video_id,campaign_id,creator_id,post_url,posted_at,duration_s,hours_since_post,views,reach,likes,comments,shares,saved,total_interactions,avg_watch_time_ms,skip_rate_pct,caption
 vid_attr_01,adidas_attr_2026,c_001,https://instagram.com/p/999,2026-09-05T12:00:00,30,72,12000,9000,600,60,40,25,725,16000,8.5,Adidas kicks!
+vid_attr_02,adidas_attr_2026,c_001,https://instagram.com/p/998,2026-09-05T12:00:00,30,72,13000,9500,650,65,45,30,790,15000,9.0,More Adidas kicks!
 """), "text/csv")),
     ]
     res = admin_client.post("/api/sessions/upload", files=files, data={
