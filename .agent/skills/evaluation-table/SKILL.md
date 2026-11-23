@@ -1,19 +1,23 @@
 ---
 name: evaluation-table
-description: Get evaluation results in formatted tables (Markdown/ASCII) for a session, prompt version, or collection, comparing P5 vs P6 verdicts against ground truth and CAC business outcomes.
+description: Get evaluation results in formatted tables (Markdown/ASCII) for a session, across multiple sessions, prompt versions, or collections, comparing P5 vs P6 verdicts against ground truth and CAC business outcomes.
 ---
 
 # Evaluation Results in Tabular Format
 
-Use this skill when the user asks to get, display, inspect, or summarize evaluation results in a table for a PartGram dataset session, prompt iteration, or multi-run collection.
+Use this skill when the user asks to get, display, inspect, or summarize evaluation results in a table for a single PartGram session, **across multiple sessions (by sessions)**, prompt iterations, or multi-run collections.
 
 ## Execution Syntax
 
 ```
-User Prompt: /evaluation-table [session_id | collection_id] [--format markdown|table|json] [--type all|summary|videos|features|timing] [--prompt PROMPT_ID]
+User Prompt: /evaluation-table [session_id... | collection_id] [--by-sessions] [--limit N] [--format markdown|table|json] [--type all|summary|videos|features|timing] [--prompt PROMPT_ID]
 ```
 
-If no session or collection ID is provided:
+- **Single session:** `/evaluation-table <session_id>`
+- **By sessions (comparative leaderboard):** `/evaluation-table --by-sessions` or `/evaluation-table <session_1> <session_2> ...`
+- **Collection:** `/evaluation-table --collection <collection_id>`
+
+If no session or collection ID is provided and `--by-sessions` is not specified:
 1. Automatically check if there is an active session or collection.
 2. If none is active, list available scored sessions and collections:
    ```bash
@@ -29,21 +33,38 @@ If no session or collection ID is provided:
 
 Run the offline evaluation reporting tool from the repository root:
 
-- **For a single session (Markdown output):**
+#### A. By Sessions (Cross-Session Comparison Table)
+- **Compare recent scored sessions (default top 10):**
+  ```bash
+  .venv/bin/python scripts/report_runs.py --by-sessions
+  ```
+
+- **Compare specific sessions side-by-side:**
+  ```bash
+  .venv/bin/python scripts/report_runs.py <session_1> <session_2> <session_3>
+  ```
+
+- **Compare all scored sessions (or increase limit):**
+  ```bash
+  .venv/bin/python scripts/report_runs.py --by-sessions --limit 20
+  ```
+
+- **Cross-session comparison in terminal ASCII table:**
+  ```bash
+  .venv/bin/python scripts/report_runs.py --by-sessions --format table
+  ```
+
+#### B. Single Session Detailed Tables
+- **Full report for a single session (Markdown output):**
   ```bash
   .venv/bin/python scripts/report_runs.py <session_id> --format markdown
   ```
 
-- **For a single session with specific section filter:**
+- **Filter to specific sections:**
   ```bash
   .venv/bin/python scripts/report_runs.py <session_id> --type summary   # Classification metrics only
   .venv/bin/python scripts/report_runs.py <session_id> --type videos    # Per-video breakdown only
   .venv/bin/python scripts/report_runs.py <session_id> --type features  # Content features only
-  ```
-
-- **For a collection of multiple runs:**
-  ```bash
-  .venv/bin/python scripts/report_runs.py --collection <collection_id> --format markdown
   ```
 
 - **For a specific P6 prompt candidate:**
@@ -51,9 +72,16 @@ Run the offline evaluation reporting tool from the repository root:
   .venv/bin/python scripts/report_runs.py <session_id> --prompt P6.2 --format markdown
   ```
 
-- **To save output to an artifact or markdown file:**
+#### C. Multi-Run Collections
+- **For a collection of multiple runs:**
   ```bash
-  .venv/bin/python scripts/report_runs.py <session_id> --format markdown --out scratch/eval_report.md
+  .venv/bin/python scripts/report_runs.py --collection <collection_id> --format markdown
+  ```
+
+#### D. Export to File
+- **Save to markdown file or artifact:**
+  ```bash
+  .venv/bin/python scripts/report_runs.py --by-sessions --out scratch/sessions_eval.md
   ```
 
 ---
@@ -64,14 +92,16 @@ Format the evaluation results directly in the conversation response or present t
 
 #### Table Structure Overview:
 
-1. **Executive Metadata Summary:**
-   - Evaluated Dataset Session / Collection ID
-   - Scored Model / Infrastructure (Provider & Model)
-   - Prompt Version (`P5` baseline vs `P6` active/candidate)
-   - Ground Truth Status (Locked SHA-256 vs Missing)
-   - Coverage (`scored / total` videos)
+1. **Cross-Session Comparison Table (When evaluating by sessions):**
+   Compares key performance metrics, prompt versions, and adoption gate outcomes across campaigns:
+   | Session ID | Prompt | Model | Coverage | P5 Acc | P6 Acc | P6 CAC Acc | P6 Recall | P6 F1 | P5 FP | P6 FP | Beats P5? |
+   | :--- | :---: | :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+   | `20261122-232744-434879` | `P6.4` | `claude-sonnet-4-6` | `10/10` | `N/A` | `60.0%` | `N/A` | `57.1%` | `0.667` | `0` | `1` | `NO` |
+   | `20261114-185729-965972` | `P6` | `claude-opus-5-5` | `10/10` | `70.0%` | `60.0%` | `60.0%` | `33.3%` | `0.333` | `2` | `2` | `NO` |
+   | `20261114-185727-947748` | `P6` | `claude-opus-5-5` | `10/10` | `70.0%` | `90.0%` | `90.0%` | `66.7%` | `0.800` | `2` | `0` | `YES` |
+   | `MEAN / TOTAL (n=3)` | `ALL` | `-` | `-` | `70.0%` | `70.0%` | `75.0%` | `52.4%` | `0.600` | `4` | `3` | `1/3 (33.3%)` |
 
-2. **Classification & Business Outcome Performance Matrix:**
+2. **Classification & Business Outcome Performance Matrix (Single Session):**
    Compares P5 baseline and P6 multimodal prompts against both Ground Truth expected verdicts and real CAC business outcomes:
    | Metric | P5 vs Expected | P5 vs CAC | P6 vs Expected | P6 vs CAC | Human (Blind) |
    | :--- | :---: | :---: | :---: | :---: | :---: |

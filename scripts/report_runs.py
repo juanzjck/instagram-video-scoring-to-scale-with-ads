@@ -2,11 +2,21 @@
 
 Computes classification metrics (Accuracy, Precision, Recall, F1, TP, FP, FN, TN)
 against ground truth expected verdicts and real CAC outcomes, per-video breakdowns,
-content feature accuracy, and collection aggregates, formatted as Markdown or ASCII tables.
+content feature accuracy, collection aggregates, and cross-session comparisons,
+formatted as Markdown or ASCII tables.
 
 Usage:
+    # Single session report
     .venv/bin/python scripts/report_runs.py [session_id] [--format markdown|table|json]
+
+    # Cross-session comparison table
+    .venv/bin/python scripts/report_runs.py --by-sessions [--limit 10]
+    .venv/bin/python scripts/report_runs.py <session_1> <session_2> ...
+
+    # Collection report
     .venv/bin/python scripts/report_runs.py --collection col-... [--format markdown|table|json]
+
+    # List available sessions
     .venv/bin/python scripts/report_runs.py --list
 """
 
@@ -14,6 +24,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from statistics import mean
 from typing import Any, Dict, List, Optional, Tuple
 
 # Ensure repo root is on sys.path
@@ -21,7 +32,13 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app import collection, config, evaluate, guard  # noqa: E402
+from app import collection, config, evaluate, guard, ingest, runs  # noqa: E402
+
+
+def activate_session(sid: Optional[str]) -> None:
+    """Activate session and clear ingest cache."""
+    config.activate(sid)
+    ingest.load_inputs.cache_clear()
 
 
 def fmt_val(v: Any, pct: bool = False, digits: int = 3) -> str:
@@ -44,7 +61,13 @@ def render_table(
     """Render rows and headers as a GitHub-flavored Markdown or ASCII grid table."""
     aligns = alignments or ["l"] * len(headers)
     str_headers = [str(h) for h in headers]
-    str_rows = [[fmt_val(cell) if cell is not None and not isinstance(cell, str) else ("N/A" if cell is None else str(cell)) for cell in r] for r in rows]
+    str_rows = [
+        [
+            fmt_val(cell) if cell is not None and not isinstance(cell, str) else ("N/A" if cell is None else str(cell))
+            for cell in r
+        ]
+        for r in rows
+    ]
 
     col_widths = [len(h) for h in str_headers]
     for r in str_rows:
@@ -405,9 +428,10 @@ def generate_session_report(
     format_type: str = "markdown",
 ) -> str:
     """Build full tabular report for a single session."""
-    config.activate(session_id)
+    activate_session(session_id)
     gt_exists = (config.DATA / "ground_truth.csv").exists()
-    res = evaluate.run(run_missing=False, prompt_id=prompt_id)
+    pid_to_run = prompt_id or runs.view_prompt()
+    res = evaluate.run(run_missing=False, prompt_id=pid_to_run)
 
     llm_info = res.get("llm") or {}
     provider = llm_info.get("provider", "N/A")
@@ -473,6 +497,178 @@ def generate_session_report(
         sections.append(format_timing_table(res, format_type=format_type) + "\n")
 
     return "\n".join(sections)
+
+
+def generate_sessions_report(
+    session_ids: Optional[List[str]] = None,
+    prompt_id: Optional[str] = None,
+    limit: int = 10,
+    format_type: str = "markdown",
+) -> str:
+    """Build comparative tabular report across multiple sessions (by sessions)."""
+    # If no sessions explicitly specified, discover scored sessions in uploads/
+    targets = session_ids or []
+    if not targets:
+        candidates = []
+        for d in config.UPLOADS.iterdir():
+            if not d.is_dir() or not config.DATASET_ID_RE.match(d.name) or d.name.startswith("_"):
+                continue
+            runs_dir = d / "runs"
+            if not runs_dir.exists():
+                continue
+            # Check if there is at least one score JSON
+            has_scores = any(runs_dir.rglob("score_*.json"))
+            if has_scores:
+                candidates.append(d)
+
+        # Sort by modification time descending
+        candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        if limit > 0:
+            candidates = candidates[:limit]
+        targets = [c.name for c in candidates]
+
+    if not targets:
+        return "No scored sessions found in uploads/ to compare."
+
+    rows = []
+    p5_accs, p6_accs, p6_cac_accs, p6_recs, p6_f1s = [], [], [], [], []
+    total_p5_fp, total_p6_fp = 0, 0
+    p6_beats_count = 0
+    evaluated_count = 0
+
+    headers = [
+        "Session ID",
+        "Prompt",
+        "Model",
+        "Coverage",
+        "P5 Acc",
+        "P6 Acc",
+        "P6 CAC Acc",
+        "P6 Recall",
+        "P6 F1",
+        "P5 FP",
+        "P6 FP",
+        "Beats P5?",
+    ]
+    aligns = ["l", "c", "l", "c", "r", "r", "r", "r", "r", "r", "r", "c"]
+
+    for sid in targets:
+        try:
+            activate_session(sid)
+            pid_to_run = prompt_id or runs.view_prompt()
+            res = evaluate.run(run_missing=False, prompt_id=pid_to_run)
+            evaluated_count += 1
+
+            llm_info = res.get("llm") or {}
+            model = llm_info.get("model", "N/A")
+            pid = res.get("prompt") or prompt_id or "P6"
+            scored_n = (res.get("prompt_info") or {}).get("scored", 0)
+            total_n = (res.get("prompt_info") or {}).get("videos", len(res.get("videos") or []))
+
+            clf = res.get("classification") or {}
+            ev = (clf.get("expected_verdict") or {}).get("all") or {}
+            cac = (clf.get("cac_outcome") or {}).get("all") or {}
+
+            p5_ev = ev.get("P5 text-only") or {}
+            p6_ev = ev.get("P6 multimodal") or {}
+            p5_cac = cac.get("P5 text-only") or {}
+            p6_cac = cac.get("P6 multimodal") or {}
+
+            p5_acc = p5_ev.get("accuracy")
+            p6_acc = p6_ev.get("accuracy")
+            p6_cac_acc = p6_cac.get("accuracy")
+            p6_rec = p6_ev.get("recall")
+            p6_f1 = p6_ev.get("f1")
+            p5_fp = p5_ev.get("fp")
+            p6_fp = p6_ev.get("fp")
+
+            # Collect metrics for summary
+            if p5_acc is not None:
+                p5_accs.append(p5_acc)
+            if p6_acc is not None:
+                p6_accs.append(p6_acc)
+            if p6_cac_acc is not None:
+                p6_cac_accs.append(p6_cac_acc)
+            if p6_rec is not None:
+                p6_recs.append(p6_rec)
+            if p6_f1 is not None:
+                p6_f1s.append(p6_f1)
+            if p5_fp is not None:
+                total_p5_fp += p5_fp
+            if p6_fp is not None:
+                total_p6_fp += p6_fp
+
+            # Adoption gate: evaluate.beats
+            beats = evaluate.beats(p6_ev, p5_ev) if (p6_ev and p5_ev) else None
+            if beats is True:
+                beats_str = "YES"
+                p6_beats_count += 1
+            elif beats is False:
+                beats_str = "NO"
+            else:
+                beats_str = "TIE" if (p6_ev.get("n", 0) > 0 and p5_ev.get("n", 0) > 0) else "N/A"
+
+            rows.append([
+                sid,
+                pid,
+                model,
+                f"{scored_n}/{total_n}",
+                f"{p5_acc * 100:.1f}%" if p5_acc is not None else "N/A",
+                f"{p6_acc * 100:.1f}%" if p6_acc is not None else "N/A",
+                f"{p6_cac_acc * 100:.1f}%" if p6_cac_acc is not None else "N/A",
+                f"{p6_rec * 100:.1f}%" if p6_rec is not None else "N/A",
+                f"{p6_f1:.3f}" if p6_f1 is not None else "N/A",
+                p5_fp if p5_fp is not None else "N/A",
+                p6_fp if p6_fp is not None else "N/A",
+                beats_str,
+            ])
+        except Exception as e:
+            rows.append([sid, "ERROR", str(e), "N/A", "N/A", "N/A", "N/A", "N/A", "N/A", "N/A", "N/A", "N/A"])
+
+    # Aggregate summary row
+    if evaluated_count > 0:
+        mean_p5_acc = f"{mean(p5_accs) * 100:.1f}%" if p5_accs else "N/A"
+        mean_p6_acc = f"{mean(p6_accs) * 100:.1f}%" if p6_accs else "N/A"
+        mean_p6_cac = f"{mean(p6_cac_accs) * 100:.1f}%" if p6_cac_accs else "N/A"
+        mean_p6_rec = f"{mean(p6_recs) * 100:.1f}%" if p6_recs else "N/A"
+        mean_p6_f1 = f"{mean(p6_f1s):.3f}" if p6_f1s else "N/A"
+        win_rate = f"{p6_beats_count}/{evaluated_count} ({p6_beats_count / evaluated_count * 100:.1f}%)"
+
+        rows.append([
+            "---", "---", "---", "---", "---", "---", "---", "---", "---", "---", "---", "---"
+        ])
+        rows.append([
+            f"MEAN / TOTAL (n={evaluated_count})",
+            "ALL",
+            "-",
+            "-",
+            mean_p5_acc,
+            mean_p6_acc,
+            mean_p6_cac,
+            mean_p6_rec,
+            mean_p6_f1,
+            total_p5_fp,
+            total_p6_fp,
+            win_rate,
+        ])
+
+    sections = []
+    if format_type == "markdown":
+        sections.append(f"# Cross-Session Evaluation Report (Evaluated Sessions: {evaluated_count})\n")
+        sections.append(render_table(headers, rows, alignments=aligns, format_type=format_type) + "\n")
+        if evaluated_count > 0:
+            sections.append("### Summary Insights:")
+            sections.append(f"- **Sessions Evaluated:** {evaluated_count}")
+            sections.append(f"- **P6 Mean Accuracy:** {mean(p6_accs) * 100:.1f}% (vs P5: {mean(p5_accs) * 100:.1f}%)" if p6_accs and p5_accs else "")
+            sections.append(f"- **P6 Win Rate vs P5 Baseline:** {win_rate}")
+            sections.append(f"- **Total False SCALEs (FP):** P6={total_p6_fp} vs P5={total_p5_fp} (fewer false budget wastes is better)\n")
+    else:
+        sections.append("=" * 80)
+        sections.append(f"CROSS-SESSION EVALUATION REPORT ({evaluated_count} sessions)")
+        sections.append("=" * 80 + "\n")
+        sections.append(render_table(headers, rows, alignments=aligns, format_type=format_type) + "\n")
+
+    return "\n".join(s for s in sections if s)
 
 
 def generate_collection_report(
@@ -545,7 +741,11 @@ def find_default_target() -> Tuple[str, bool]:
 
     # Scan uploads for scored session
     sessions = sorted(
-        [p for p in config.UPLOADS.iterdir() if p.is_dir() and config.DATASET_ID_RE.match(p.name) and not p.name.startswith("_")],
+        [
+            p
+            for p in config.UPLOADS.iterdir()
+            if p.is_dir() and config.DATASET_ID_RE.match(p.name) and not p.name.startswith("_")
+        ],
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )
@@ -560,8 +760,20 @@ def find_default_target() -> Tuple[str, bool]:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("target", nargs="?", help="Session ID (e.g. 20261114-...) or Collection ID (col-...)")
+    parser.add_argument("targets", nargs="*", help="One or more Session IDs (or Collection ID)")
     parser.add_argument("-c", "--collection", dest="collection_id", help="Explicit Collection ID to evaluate")
+    parser.add_argument(
+        "-s", "--by-sessions", "--sessions",
+        action="store_true",
+        dest="by_sessions",
+        help="Generate comparative evaluation report across multiple sessions",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=10,
+        help="Maximum sessions to evaluate when scanning in multi-session mode (default: 10, use 0 for all)",
+    )
     parser.add_argument(
         "-f", "--format",
         choices=["markdown", "table", "json"],
@@ -587,7 +799,10 @@ def main():
         else:
             lines = ["# Available Evaluation Sessions & Collections\n", "## Sessions"]
             s_headers = ["Session ID", "Videos", "Scored", "Ground Truth"]
-            s_rows = [[s["id"], s["videos"], s["scored"], "Yes" if s["ground_truth"] else "No"] for s in data["sessions"][:20]]
+            s_rows = [
+                [s["id"], s["videos"], s["scored"], "Yes" if s["ground_truth"] else "No"]
+                for s in data["sessions"][:20]
+            ]
             lines.append(render_table(s_headers, s_rows, alignments=["l", "r", "r", "c"], format_type=args.format))
             lines.append(f"\n*(Showing {min(len(data['sessions']), 20)} of {len(data['sessions'])} sessions)*\n")
             lines.append("## Collections")
@@ -603,8 +818,49 @@ def main():
             print(out_str)
         return
 
-    # Determine target ID
-    target = args.collection_id or args.target
+    # Check if cross-session comparison is requested (by-sessions flag or multiple targets)
+    if args.by_sessions or len(args.targets) > 1:
+        try:
+            if args.format == "json":
+                # For json, evaluate sessions and output list of dictionaries
+                results = []
+                targets = args.targets
+                if not targets:
+                    candidates = [
+                        p.name
+                        for p in sorted(config.UPLOADS.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
+                        if p.is_dir() and config.DATASET_ID_RE.match(p.name) and not p.name.startswith("_") and (p / "runs").exists()
+                    ]
+                    targets = candidates[:args.limit] if args.limit > 0 else candidates
+                for sid in targets:
+                    try:
+                        activate_session(sid)
+                        pid_to_run = args.prompt or runs.view_prompt()
+                        data = evaluate.run(run_missing=False, prompt_id=pid_to_run)
+                        results.append({"session_id": sid, "evaluation": data})
+                    except Exception as err:
+                        results.append({"session_id": sid, "error": str(err)})
+                out_str = json.dumps(results, indent=2)
+            else:
+                out_str = generate_sessions_report(
+                    session_ids=args.targets if args.targets else None,
+                    prompt_id=args.prompt,
+                    limit=args.limit,
+                    format_type=args.format,
+                )
+        except Exception as e:
+            print(f"Error generating cross-session report: {e}", file=sys.stderr)
+            sys.exit(1)
+
+        if args.out:
+            Path(args.out).write_text(out_str, encoding="utf-8")
+            print(f"Report successfully saved to {args.out}")
+        else:
+            print(out_str)
+        return
+
+    # Determine single target ID
+    target = args.collection_id or (args.targets[0] if args.targets else None)
     is_col = False
     if target:
         if target.startswith("col-") or (config.UPLOADS / "_collections" / target).is_dir():
@@ -625,8 +881,9 @@ def main():
                 out_str = generate_collection_report(target, format_type=args.format)
         else:
             if args.format == "json":
-                config.activate(target)
-                data = evaluate.run(run_missing=False, prompt_id=args.prompt)
+                activate_session(target)
+                pid_to_run = args.prompt or runs.view_prompt()
+                data = evaluate.run(run_missing=False, prompt_id=pid_to_run)
                 out_str = json.dumps(data, indent=2)
             else:
                 out_str = generate_session_report(
