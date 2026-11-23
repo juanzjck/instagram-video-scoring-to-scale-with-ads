@@ -179,6 +179,38 @@ def test_p6_is_p5_plus_the_multimodal_rules():
     assert "SUMMARY-MARKER" in rendered and "{video_summary}" not in rendered
 
 
+def test_anthropic_retries_without_workspace_id_on_not_found(monkeypatch):
+    import anthropic
+    import httpx
+    calls = []
+
+    class FailingFakeMessages:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            if "workspace_id" in kwargs:
+                req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+                resp = httpx.Response(404, request=req)
+                raise anthropic.NotFoundError(
+                    message="Workspace `f219fcf1-95e4-81b4-8000-07777a125a1e` not found.",
+                    response=resp,
+                    body={"type": "error", "error": {"type": "not_found_error", "message": "Workspace `f219fcf1-95e4-81b4-8000-07777a125a1e` not found."}}
+                )
+            return SimpleNamespace(
+                content=[SimpleNamespace(type="text", text="OK")],
+                usage=SimpleNamespace(input_tokens=10, output_tokens=5),
+                stop_reason="end_turn",
+            )
+
+    monkeypatch.setattr(llm, "WORKSPACE_ID", "wrkspc_bad")
+    monkeypatch.setattr(llm, "client", lambda: SimpleNamespace(messages=FailingFakeMessages()))
+    res = llm.complete("Hello", choice={"provider": "anthropic", "model": "claude-sonnet-4-6"})
+    assert res["text"] == "OK"
+    assert len(calls) == 2
+    assert "workspace_id" in calls[0]
+    assert "workspace_id" not in calls[1]
+
+
+
 def test_vision_schema_is_valid_json_with_required_fields():
     s = json.loads(json.dumps(vision.SCHEMA))
     assert {"hook_strength", "brand_match", "safety_issues", "frames"} <= set(s["required"])

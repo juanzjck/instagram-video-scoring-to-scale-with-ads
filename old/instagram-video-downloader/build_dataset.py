@@ -382,7 +382,16 @@ def main():
     ap.add_argument("--delay", type=float, default=float(os.getenv("IG_DELAY_S", "5")),
                     help="seconds between Instagram requests (default 5)")
     ap.add_argument("--no-fetch", action="store_true", help="do not ask Instagram, use the cache only")
+    ap.add_argument("--creator-map", action="append", default=[], metavar="SHORTCODE=HANDLE",
+                    help="credit a post to another handle, e.g. a collab the brand account uploaded "
+                         "(repeatable)")
     args = ap.parse_args()
+    creator_map = {}
+    for item in args.creator_map:
+        code, sep, handle = item.partition("=")
+        if not sep or not code.strip() or not handle.strip():
+            ap.error(f"--creator-map expects SHORTCODE=HANDLE, got {item!r}")
+        creator_map[code.strip()] = handle.strip().lstrip("@")
 
     raw, template, out = Path(args.raw), Path(args.template), Path(args.out)
     if out.resolve() == template.resolve():
@@ -403,6 +412,13 @@ def main():
         durations.update(d)
         for handle in h:
             handles.setdefault(handle, None)
+    if creator_map:
+        for v in videos:
+            if v["shortcode"] in creator_map:
+                v["creator_id"] = f"cr_{creator_map[v['shortcode']]}"
+                mark("videos.csv", v["video_id"], "creator_id", "manual", "--creator-map")
+        # only keep handles that still own a video
+        handles = {v["creator_id"][3:]: None for v in videos if v["creator_id"]}
     videos.sort(key=lambda r: r["posted_at"])
     # yt-dlp often has no duration without login; ig_collect.py probed the file instead
     for m in read_rows(raw.parent / "media.csv"):
@@ -538,6 +554,13 @@ def main():
     write_csv(out / "videos.csv", read_header(template / "videos.csv"), videos)
     write_csv(out / "comments.csv", read_header(template / "comments.csv"), comments)
     write_csv(out / "creators.csv", read_header(template / "creators.csv"), list(creators.values()))
+    if (template / "campaigns.csv").exists():
+        cid = (videos[0].get("campaign_id") if videos else "") or args.campaign_id or "campaign_1"
+        raw_brand = cid.split("_")[0].split("-")[0]
+        brand = raw_brand.capitalize() if raw_brand else "Brand"
+        c_row = {c: "" for c in read_header(template / "campaigns.csv")}
+        c_row.update({"campaign_id": cid, "brand": brand})
+        write_csv(out / "campaigns.csv", read_header(template / "campaigns.csv"), [c_row])
     write_csv(out / "data_sources.csv", ["file", "id", "column", "source", "method"], sources)
 
     counts = {}

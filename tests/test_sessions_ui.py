@@ -554,3 +554,29 @@ ok(sc({action: 'ask', message_resume: 'R', message_child: 'C'}, () => true) === 
 """)
     p = subprocess.run(["node", str(t), str(STATIC / "app.js")], capture_output=True, text=True)
     assert p.returncode == 0, p.stderr + p.stdout
+
+
+def test_import_csvs_matches_filenames_and_infers_campaign(tmp_path):
+    js = _static("app.js")
+    assert "function matchSchemaFile" in js
+    assert "inferredCampaign = true" in js
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    t = tmp_path / "t.js"
+    t.write_text(r"""
+const src = require('fs').readFileSync(process.argv[2], 'utf8');
+const a = src.indexOf('function matchSchemaFile');
+const b = src.indexOf('async function importCsvs');
+eval(src.slice(a, b) + ';globalThis.matchSchemaFile = matchSchemaFile');
+const form = { schema: { files: { 'campaigns.csv': {}, 'creators.csv': {}, 'videos.csv': {}, 'comments.csv': {} } } };
+globalThis.form = form;
+const ok = (x, m) => { if (!x) { console.log('FAIL', m); process.exit(1); } };
+ok(matchSchemaFile('videos.csv') === 'videos.csv', 'exact videos.csv');
+ok(matchSchemaFile('Videos.CSV') === 'videos.csv', 'case insensitive');
+ok(matchSchemaFile('deuna_videos.csv') === 'videos.csv', 'prefix deuna_videos.csv');
+ok(matchSchemaFile('my_creators.csv') === 'creators.csv', 'prefix creators.csv');
+ok(matchSchemaFile('random.txt') === null, 'null for non-csv');
+""")
+    p = subprocess.run(["node", str(t), str(STATIC / "app.js")], capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr + p.stdout
+

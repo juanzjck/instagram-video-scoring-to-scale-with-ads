@@ -15,13 +15,14 @@ load_dotenv(ROOT / ".env")
 _FALLBACK = dotenv_values(ROOT / "old" / "FirstTest-prompts" / ".env")
 
 
-def _env(name):
+def _env(name, fallback=True):
     """A setting from the environment, else from the fallback .env.
 
     Blank counts as unset, and so does a value that is only a comment: dotenv reads
     `KEY=    # note` as the string "# note", which is what a copied .env.example contains.
     """
-    for v in (os.environ.get(name), _FALLBACK.get(name)):
+    sources = (os.environ.get(name), _FALLBACK.get(name)) if fallback else (os.environ.get(name),)
+    for v in sources:
         v = (v or "").strip()
         if v and not v.startswith("#"):
             return v
@@ -88,7 +89,7 @@ DEFAULT_MODELS = {
 if _env("LLM_MODEL"):
     DEFAULT_MODELS[LLM_PROVIDER] = _env("LLM_MODEL")
 MODEL = DEFAULT_MODELS["anthropic"]          # the Claude model when Anthropic is the provider
-WORKSPACE_ID = _env("ANTHROPIC_WORKSPACE_ID")
+WORKSPACE_ID = _env("ANTHROPIC_WORKSPACE_ID", fallback=False)
 WHISPER_MODEL = _env("WHISPER_MODEL") or "base"
 
 OPENAI_API_KEY = _env("OPENAI_API_KEY")      # OpenAI LLM, and the recap's TTS / images below

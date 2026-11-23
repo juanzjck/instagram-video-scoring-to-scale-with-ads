@@ -95,6 +95,7 @@ def _run_phase(child, provider, model, prompt_id, vision):
             if p is not None and "llm" in p.parts:
                 p.unlink()
     t0 = time.perf_counter()
+    started_at = _now()
     snap = iterations.start(prompt_id, force=False,
                             note="run_collection_test.py: fresh P6-vs-P5 scoring (this run's score caches cleared)")
     if not snap:
@@ -115,6 +116,7 @@ def _run_phase(child, provider, model, prompt_id, vision):
     errors = {v: x["error"] for v, x in (rec.get("videos") or {}).items() if x.get("error")}
     complete = rec["status"] == "done" and not errors and not finish_error and all(
         x.get("final") and x.get("p5_final") for x in rec["videos"].values())
+    _record_run(child, prompt_id, rec, choice, started_at, len(videos), errors, complete)
     return {"status": "done" if complete else "error",
             "error": None if complete else (finish_error or "; ".join(f"{v}: {e}" for v, e in errors.items())
                                             or f"iteration status {rec['status']}"),
@@ -127,6 +129,19 @@ def _run_phase(child, provider, model, prompt_id, vision):
             "comparison": _compact(rec.get("comparison")), "gate": gate, "calls": calls,
             "preprocess_rerun": [v for v in videos
                                  if (config.RUNS / v / "preprocess.json").stat().st_mtime_ns != pre[v]]}
+
+
+def _record_run(child, prompt_id, rec, choice, started_at, n_videos, errors, complete):
+    """Write this run's record into its session.json, so the app's views (card, list, Evaluation, collection)
+    default to the prompt that was actually scored, not the run record inherited from the copied source."""
+    from app import runs
+    scored = sum(1 for x in (rec.get("videos") or {}).values() if x.get("final"))
+    run = {"n": 1, "prompt_id": prompt_id, "prompt_sha256": rec.get("prompt_sha256"),
+           "provider": choice["provider"], "model": choice["model"], "started_at": started_at,
+           "finished_at": _now(), "status": "done" if complete else "partial", "scored": scored,
+           "videos": n_videos, "errors": len(errors), "vision_reused": False, "repeat_of": [],
+           "source": "run_collection_test.py"}
+    runs._patch(child, lambda s: s.__setitem__("run", run))
 
 
 def _compact(c):

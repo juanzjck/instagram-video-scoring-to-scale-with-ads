@@ -79,6 +79,13 @@ def client():
     return anthropic.Anthropic(max_retries=4)
 
 
+def _call_anthropic(stream, kwargs):
+    if stream:
+        with client().messages.stream(**kwargs) as s:
+            return s.get_final_message()
+    return client().messages.create(**kwargs)
+
+
 def _anthropic(model, content, system, max_tokens, json_schema, stream):
     kwargs = dict(model=model, max_tokens=max_tokens,
                   messages=[{"role": "user", "content": content}])
@@ -88,11 +95,14 @@ def _anthropic(model, content, system, max_tokens, json_schema, stream):
         kwargs["output_config"] = {"format": {"type": "json_schema", "schema": json_schema}}
     if WORKSPACE_ID:
         kwargs["workspace_id"] = WORKSPACE_ID
-    if stream:
-        with client().messages.stream(**kwargs) as s:
-            resp = s.get_final_message()
-    else:
-        resp = client().messages.create(**kwargs)
+    try:
+        resp = _call_anthropic(stream, kwargs)
+    except anthropic.NotFoundError as e:
+        if "workspace" in str(e).lower() and "workspace_id" in kwargs:
+            kwargs.pop("workspace_id", None)
+            resp = _call_anthropic(stream, kwargs)
+        else:
+            raise
     return {"text": "".join(b.text for b in resp.content if b.type == "text"),
             "input_tokens": resp.usage.input_tokens, "output_tokens": resp.usage.output_tokens,
             "stop_reason": resp.stop_reason, "detail": None}

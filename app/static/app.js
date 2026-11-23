@@ -529,7 +529,18 @@ function addBulk(file, text) {
     incoming.forEach((r) => { if (r.username) r.username = String(r.username).trim().replace(/^@/, ""); });
   }
   if (file === "videos.csv") {           // a session is one campaign: other campaigns' videos stay out
-    const cid = String(campaign().campaign_id ?? "").trim();
+    let cid = String(campaign().campaign_id ?? "").trim();
+    if (!cid) {
+      const vidCid = incoming.find((r) => String(r.campaign_id ?? "").trim())?.campaign_id?.trim();
+      if (vidCid) {
+        cid = vidCid;
+        campaign().campaign_id = vidCid;
+        if (!campaign().brand) {
+          const rawBrand = vidCid.split(/[_-]/)[0];
+          campaign().brand = rawBrand ? (rawBrand.charAt(0).toUpperCase() + rawBrand.slice(1)) : vidCid;
+        }
+      }
+    }
     const other = incoming.filter((r) => String(r.campaign_id ?? "").trim() && r.campaign_id.trim() !== cid);
     if (other.length) notes.push(`${other.length} row(s) of other campaigns left out`);
     incoming = incoming.filter((r) => !other.includes(r));
@@ -568,8 +579,15 @@ function renderForm() {
   if (card) card.innerHTML = campaignCard();
   const el = $("#ds-form");
   if (!el) return;
-  if (!campaignReady()) {
-    el.innerHTML = '<p class="locked">Fill in the campaign ID and brand above first. Creators, videos and comments for this campaign come next.</p>';
+  const ready = campaignReady();
+  if (!ready) {
+    const nVids = form.data["videos.csv"]?.filter((r) => Object.values(r).some((v) => String(v ?? "").trim())).length || 0;
+    const nCrs = form.data["creators.csv"]?.filter((r) => Object.values(r).some((v) => String(v ?? "").trim())).length || 0;
+    const nCmts = form.data["comments.csv"]?.filter((r) => Object.values(r).some((v) => String(v ?? "").trim())).length || 0;
+    const hasRows = nVids > 0 || nCrs > 0 || nCmts > 0;
+    const info = hasRows ? ` (${nVids ? `${plural(nVids, "video")}` : ""}${nVids && nCrs ? ", " : ""}${nCrs ? `${plural(nCrs, "creator")}` : ""}${hasRows && nCmts ? `, ${plural(nCmts, "comment")}` : ""} imported)` : "";
+    el.innerHTML = `<p class="locked"><b>Campaign details required:</b> Fill in the Campaign ID and Brand in section 1 above to unlock and generate the dataset${info}.</p>`
+      + (hasRows ? Object.keys(form.schema.files).filter((f) => f !== CAMPAIGN).map(formSection).join("") : "");
     $("#generate")?.setAttribute("disabled", "");
     return;
   }
@@ -620,13 +638,47 @@ function parseDelimited(text, sep = ",", header = false) {
 
 const parseCsv = (text) => parseDelimited(text, ",", true);
 
+function matchSchemaFile(filename) {
+  const lower = filename.toLowerCase();
+  if (form.schema.files[lower]) return lower;
+  if (lower.endsWith("campaigns.csv") || lower.endsWith("campaign.csv")) return "campaigns.csv";
+  if (lower.endsWith("creators.csv") || lower.endsWith("creator.csv")) return "creators.csv";
+  if (lower.endsWith("videos.csv") || lower.endsWith("video.csv")) return "videos.csv";
+  if (lower.endsWith("comments.csv") || lower.endsWith("comment.csv")) return "comments.csv";
+  return null;
+}
+
 async function importCsvs(files) {
   const done = [], skipped = [], generated = [], parsed = {};
   for (const f of files) {
-    const name = f.name.toLowerCase();
-    if (!form.schema.files[name]) { (GENERATED.includes(name) ? generated : skipped).push(f.name); continue; }
-    parsed[name] = parseCsv(await f.text());
+    const matched = matchSchemaFile(f.name);
+    if (matched) {
+      parsed[matched] = parseCsv(await f.text());
+    } else if (GENERATED.includes(f.name.toLowerCase()) || GENERATED.some((g) => f.name.toLowerCase().endsWith(g))) {
+      generated.push(f.name);
+    } else {
+      skipped.push(f.name);
+    }
   }
+
+  // If campaigns.csv was not provided or empty, but videos.csv has a campaign_id, infer campaign and brand
+  let inferredCampaign = false;
+  if ((!parsed[CAMPAIGN] || !parsed[CAMPAIGN].length) && parsed["videos.csv"]?.length) {
+    const vidCid = parsed["videos.csv"].find((r) => String(r.campaign_id ?? "").trim())?.campaign_id?.trim();
+    if (vidCid) {
+      inferredCampaign = true;
+      if (!campaign().campaign_id) campaign().campaign_id = vidCid;
+      if (!campaign().brand) {
+        const rawBrand = vidCid.split(/[_-]/)[0];
+        campaign().brand = rawBrand ? (rawBrand.charAt(0).toUpperCase() + rawBrand.slice(1)) : vidCid;
+      }
+      const countryMatch = /[_-]([a-zA-Z]{2})$/.exec(vidCid);
+      if (countryMatch && !campaign().target_countries) {
+        campaign().target_countries = countryMatch[1].toUpperCase();
+      }
+    }
+  }
+
   // A session is one campaign: keep this session's campaign (or the file's first) and only its rows.
   let other = [];
   if (parsed[CAMPAIGN]) {
@@ -650,10 +702,15 @@ async function importCsvs(files) {
   form.errors = [];
   saveDraft();
   renderForm();
-  $("#form-msg").textContent = [done.length ? `Imported into the form: ${done.join(", ")}. Check it, then generate.` : "",
+  const ready = campaignReady();
+  $("#form-msg").textContent = [
+    done.length ? `Imported into the form: ${done.join(", ")}.` : "",
+    inferredCampaign ? `Campaign '${campaign().campaign_id}' (Brand: '${campaign().brand}') was set from videos.csv; check or edit it in section 1.` : "",
+    ready ? "Check the details, then click Generate dataset." : "Fill in the Campaign ID and Brand above, then click Generate dataset.",
     other.length ? `Other campaigns in the file were left out (${other.join(", ")}): start a new session for each.` : "",
     generated.length ? `Skipped ${generated.join(", ")}: the pipeline produces these from each video.` : "",
-    skipped.length ? `Not a form table, skipped: ${skipped.join(", ")} (answer keys go in the Evaluation tab).` : ""].join(" ");
+    skipped.length ? `Not a form table, skipped: ${skipped.join(", ")} (answer keys go in the Evaluation tab).` : ""
+  ].filter(Boolean).join(" ");
 }
 
 async function generateDataset() {
@@ -2153,7 +2210,9 @@ main.addEventListener("change", async (ev) => {
   if (t.matches(".fc")) {
     // the change is already in form.data (see the input listener); ids feed the dropdowns
     if (t.dataset.file === CAMPAIGN) {
-      if (!!$("#ds-form .locked") === campaignReady()) renderForm();   // unlock / lock the rest
+      const ready = campaignReady();
+      const hasLock = !!$("#ds-form .locked");
+      if (hasLock === ready) renderForm();   // unlock / lock the rest
       return;
     }
     if (REF_KEY[t.dataset.file] === t.dataset.col) refreshRefs();
@@ -2192,6 +2251,10 @@ main.addEventListener("input", (ev) => {
   if (!t.matches(".fc")) return;
   form.data[t.dataset.file][+t.dataset.row][t.dataset.col] = t.value;
   if (t.classList.contains("invalid")) { t.classList.remove("invalid"); t.removeAttribute("title"); }
+  if (t.dataset.file === CAMPAIGN) {
+    if (campaignReady()) $("#generate")?.removeAttribute("disabled");
+    else $("#generate")?.setAttribute("disabled", "");
+  }
   saveDraft();
 });
 
