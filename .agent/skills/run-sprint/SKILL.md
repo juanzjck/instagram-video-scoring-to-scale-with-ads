@@ -19,11 +19,15 @@ User Prompt: /run-sprint [sprint_id]
    ```bash
    .venv/bin/python scripts/sprint.py show <sprint_id>
    ```
-2. Verify git status. Ensure current work is on `develop` or a sprint-specific branch rooted on `develop`:
-   ```bash
-   git status --short
-   git checkout develop
-   ```
+2. **Git Branching Policy (Mandatory):**
+   - Ensure working tree is clean on `develop`.
+   - Create and checkout a dedicated sprint branch from `develop`:
+     ```bash
+     git status --short
+     git checkout develop
+     git checkout -b sprint/<sprint_id>
+     ```
+   - All task implementations, commits, and tests must be performed on this `sprint/<sprint_id>` branch.
 3. Set sprint status to `in_progress`:
    ```bash
    .venv/bin/python scripts/sprint.py update-sprint <sprint_id> in_progress
@@ -61,12 +65,16 @@ For each task in the sprint (in dependency order):
 
 When all developer tasks for the sprint are `dev_complete`:
 
-1. If tasks were executed on a task/sprint branch, merge into `develop`:
+1. Merge the sprint branch into `develop`:
    ```bash
    git checkout develop
-   git merge --no-ff <sprint_branch> -m "Merge sprint <sprint_id> tasks into develop"
+   git merge --no-ff sprint/<sprint_id> -m "Merge sprint <sprint_id> tasks into develop"
    ```
 2. Ensure working tree is clean and all modified files are tracked.
+
+> [!CAUTION]
+> **STRICT INVARIANT: NEVER MERGE TO MAIN OR MASTER**
+> The AI agent is strictly forbidden from merging into or touching `main` or `master`. Merging from `develop` into `main`/`master` (production releases) is exclusively reserved for the human user.
 
 ---
 

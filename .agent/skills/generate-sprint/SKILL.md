@@ -27,7 +27,10 @@ User Prompt: /generate-sprint [sprint_id] [--features FEAT-001,FEAT-002]
 ### Step 2: Sprint Scoping & Decomposition
 
 1. Determine the sprint identifier (e.g. `sprint-1`, `sprint-2`) and sprint title/goal.
-2. For each selected feature, break down the agreed technical strategy into **atomic implementation tasks**:
+2. Define the sprint branch: Every sprint targets a dedicated branch created from `develop` (`sprint/<sprint_id>`).
+   > [!IMPORTANT]
+   > **Git Branching Rule:** Sprints must always branch off `develop` (`git checkout develop && git checkout -b sprint/<sprint_id>`). When finished, work merges back into `develop`. NEVER branch from or merge into `main` or `master` — promoting to `main`/`master` is exclusively performed by the user.
+3. For each selected feature, break down the agreed technical strategy into **atomic implementation tasks**:
    - Each task should represent a discrete unit of work assignable to an AI developer.
    - Specify:
      - **Task Title & Description**

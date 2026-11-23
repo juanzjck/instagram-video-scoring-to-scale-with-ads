@@ -353,10 +353,21 @@ def dummy_video(v, duration, rng):
     }
 
 
-def dummy_countries(followers, language, rng):
+def dummy_countries(followers, language, rng, primary_country=None):
     """Top-5 follower countries covering 75–95 % of the audience."""
-    countries = rng.sample(COUNTRIES.get(language) or COUNTRIES["es"], 5)
-    weights = sorted((rng.uniform(0.15, 1) ** 2 for _ in countries), reverse=True)
+    pool = list(COUNTRIES.get(language) or COUNTRIES["es"])
+    if primary_country and primary_country.upper() in pool:
+        pri = primary_country.upper()
+        pool.remove(pri)
+        others = rng.sample(pool, 4)
+        countries = [pri] + others
+        primary_w = rng.uniform(0.65, 0.85)
+        rem_weights = sorted((rng.uniform(0.1, 0.5) ** 2 for _ in others), reverse=True)
+        rem_sum = sum(rem_weights) or 1.0
+        weights = [primary_w] + [w / rem_sum * (1.0 - primary_w) for w in rem_weights]
+    else:
+        countries = rng.sample(pool, 5)
+        weights = sorted((rng.uniform(0.15, 1) ** 2 for _ in countries), reverse=True)
     share = rng.uniform(0.75, 0.95) * followers
     return {c: int(share * w / sum(weights)) for c, w in zip(countries, weights)}
 
@@ -536,11 +547,18 @@ def main():
             mark("creators.csv", cid, "niche", "derived", "most common niche in this dataset")
 
     # ---- 4. dummy for what Instagram never shows
+    # Infer primary country from campaign id or text mentions if available
+    inferred_country = None
+    if args.campaign_id and args.campaign_id.endswith("_ec"):
+        inferred_country = "EC"
+    elif "ecuador" in " ".join(v.get("caption", "") for v in videos).lower():
+        inferred_country = "EC"
+
     for cid, row in creators.items():
         if not row["follower_demographics_country"] and row["followers"] != "":
             row["follower_demographics_country"] = json.dumps(
-                dummy_countries(int(num(row["followers"])), row["primary_language"], random.Random(cid)))
-            mark("creators.csv", cid, "follower_demographics_country", "dummy")
+                dummy_countries(int(num(row["followers"])), row["primary_language"], random.Random(cid), primary_country=inferred_country))
+            mark("creators.csv", cid, "follower_demographics_country", "dummy" if not inferred_country else "inferred")
     for v in videos:
         fake = dummy_video(v, durations.get(v["video_id"]), random.Random(v["video_id"]))
         for col, value in fake.items():

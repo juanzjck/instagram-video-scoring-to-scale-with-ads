@@ -79,6 +79,7 @@ evaluation (`evaluate.py`).
 - **Blank is not zero.** Missing metrics are `None` end to end and render `not available`, never `0`.
 - **Ground truth is locked** (SHA-256, timestamped copy) before scores are viewed; the API then returns
   409 on changes. `evaluate.py` is the only module that opens answer keys.
+- **Git branching and merge invariant**: Always create a branch off `develop` (e.g. `sprint/<sprint_id>` or `feature/<name>`) and perform all sprint/task development on it. When complete and QA-verified, merge into `develop`. **NEVER merge into `main` or `master`** — promoting changes from `develop` to `main`/`master` must be done manually by the user.
 - Codex has no audio I/O: transcription is local Whisper; recap voice is OpenAI TTS if
   `OPENAI_API_KEY` is set, else macOS `say`. Charts, badges and captions are drawn with Pillow, never generated.
 - No sampling parameters are sent to the model.

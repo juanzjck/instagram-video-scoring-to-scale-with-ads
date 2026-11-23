@@ -8,11 +8,14 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 SPRINTS_DIR = REPO_ROOT / "sprints"
 
 SPRINT_STATUSES = {
@@ -106,6 +109,7 @@ def create_sprint(
         "title": title.strip(),
         "goal": goal.strip(),
         "status": "planned",
+        "branch": f"sprint/{sprint_id}",
         "created_at": now,
         "updated_at": now,
         "features": feature_ids,
@@ -293,6 +297,7 @@ def render_sprint_markdown(sprint_data: Dict[str, Any]) -> str:
         f"- **Status:** `{status}`",
         f"- **Sprint Goal:** {goal or 'N/A'}",
         f"- **Features:** {', '.join(features) if features else 'None'}",
+        f"- **Branch:** `{sprint_data.get('branch', f'sprint/{sid}')}` (branched from `develop`, merges to `develop` only; never merge to `main`/`master`)",
         f"- **Last Updated:** {updated}",
         "",
         "## Tasks Breakdown",

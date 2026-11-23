@@ -46,6 +46,7 @@ first change.
 - **All LLM calls go through `app/llm.py`** (providers: anthropic, openai, gemini, ollama, openai_compatible, claude_code). No sampling parameters are sent to the model.
 - Charts, badges, captions are drawn with Pillow, never generated.
 - Session state lives in `uploads/<id>/`; stage caches in `runs/<video_id>/` honour `force=true`.
+- **Git Branching Policy:** Work on a branch created from `develop` (`sprint/<sprint_id>` or `feature/<name>`). When complete and verified, merge into `develop`. NEVER merge into `main` or `master` (promoting to `main`/`master` is exclusively performed by the user).
 
 ## LLM engineering standards
 
