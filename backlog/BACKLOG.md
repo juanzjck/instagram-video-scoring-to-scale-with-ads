@@ -1,18 +1,19 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-11-23T04:40:35.797042+00:00*
+*Last updated: 2026-11-23T04:50:07.022865+00:00*
 
 ## Summary
 
 | ID | Title | Status | Sprint | Criteria |
 | :--- | :--- | :--- | :--- | :--- |
-| **FEAT-001** | Role-Based Access Control: Brand vs Admin User Roles | `in_sprint` | sprint-1 | 7 criteria |
+| **FEAT-001** | Role-Based Access Control: Brand vs Admin User Roles | `completed` | sprint-1 | 7 criteria |
 | **FEAT-002** | Admin Session Execution Parity & Superuser Lifecycle Management | `ready_for_sprint` | - | 8 criteria |
+| **FEAT-003** | Blind Manual Review Shareable Links for Testers | `ready_for_sprint` | - | 8 criteria |
 
 ## Feature Details
 
 ### FEAT-001: Role-Based Access Control: Brand vs Admin User Roles
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-1
 - **Description:** Implement distinct Brand and Admin user roles with JWT Bearer authentication (FastAPI OAuth2), scoped session ownership in uploads/<id>/, role-gated admin endpoints (prompt versions, ground truth locking, evaluations), and a top-bar role switcher in the UI.
 
@@ -65,5 +66,36 @@
 - tests/test_admin_session_parity_offline.py: Verify Admin superuser cross-tenant execution on brand-owned sessions
 - tests/test_integration_offline.py: Offline regression test suite execution to ensure zero regressions across baseline pipeline
 - scripts/start.sh + curl: Live endpoint verification on localhost testing Admin JWT token against all session execution endpoints
+
+---
+
+### FEAT-003: Blind Manual Review Shareable Links for Testers
+- **Status:** `ready_for_sprint`
+- **Sprint:** Unassigned
+- **Description:** Allow Admin users to generate secure, shareable review links for external testers to perform blind manual reviews of session videos without seeing pipeline results (AI score, verdict, explanation, or prompt metadata), logging unbiased human decisions directly into the evaluation pipeline.
+
+#### Deliberation Summary
+- **Dev 1 (Architecture & Strategy):** Senior Dev 1 (Architecture & Pipeline): Implement tokenized review link generation in app/auth.py and app/main.py (POST /api/sessions/{session_id}/review-links) with configurable expiration and tester tags. Expose dedicated blind review endpoints: GET /review/blind/{token} (standalone lightweight review UI), GET /api/blind-review/{token}/videos, GET /api/blind-review/{token}/videos/{video_id}/card, and POST /api/blind-review/{token}/videos/{video_id}/decision. The blind card serializer completely omits all AI results (score, verdict, model reasoning, spoken summary, prompt metadata) at the backend API level so no pipeline outputs leak over the network. Decisions are written to runs/decisions.jsonl with mode='blind_card', capturing unbiased human decisions, elapsed time, and reviewer notes to directly feed app/evaluate.py.
+- **Dev 2 (Invariants & Edge Cases):** Senior Dev 2 (Invariants & Guardrails): Enforce absolute data leakage prevention: AI scores, verdicts, and prompt templates are stripped on the server, not just hidden in CSS/JS. Ground truth answer keys and evaluation metrics are strictly forbidden from blind review endpoints (403 Forbidden). Tester decision notes must pass through app/guard.py injection screening before writing to decisions.jsonl. The blank-is-not-zero invariant must be strictly preserved: missing metrics in the blind review card remain None and display as 'not available'. Signed HMAC/JWT review tokens must enforce expiration and restrict access solely to the designated session.
+- **QA (Testability & Acceptance):** QA Lead (Quality & Testability): Test suite in tests/test_blind_review_offline.py will validate: 1. Admin link generation and token issuance. 2. Expired or forged tokens return HTTP 401/403. 3. Payload sanitization: assert zero AI outputs (score, verdict, model reasoning, spoken_summary) in the blind card response. 4. Blind decision submission: verify human verdict (SCALE, DO_NOT_SCALE, DEFER_TO_HUMAN) records cleanly into decisions.jsonl with elapsed_ms and mode='blind_card'. 5. Security boundary: tester tokens are blocked from admin routes, prompt iterations, and ground truth. 6. Injection defense: malicious review notes in decision submissions are properly handled by guard.py.
+- **Agreed Technical Strategy:** 1. Implement token generator and validator for blind review links in app/auth.py with session_id, role='tester', mode='blind', and expiry. 2. Add Admin endpoints to generate, list, and revoke review links in app/main.py. 3. Create sanitized blind card endpoint in app/pipeline.py and app/main.py that serves media, keyframes, transcripts, and metrics while strictly omitting pipeline score outputs. 4. Implement blind decision submission endpoint logging to runs/decisions.jsonl with injection validation via app/guard.py. 5. Build dedicated lightweight tester review interface in app/static/ (or accessible via /review/blind/{token}). 6. Add complete offline test suite in tests/test_blind_review_offline.py.
+
+#### Acceptance Criteria
+- [ ] Admin users can generate shareable review links with configurable expiration and tester label for any session
+- [ ] Testers accessing the review link can view video clips, keyframes, transcripts, metrics, and campaign details without requiring full login
+- [ ] The blind review API and UI strictly omit and strip all AI pipeline results (scores, verdicts, explanations, spoken summary, prompt versions)
+- [ ] Testers can submit independent verdicts (SCALE, DO_NOT_SCALE, DEFER_TO_HUMAN), notes, and elapsed time per video
+- [ ] Submitted decisions are recorded in decisions.jsonl tagged with mode='blind_card' and reviewer identifier
+- [ ] Tester tokens are strictly barred from accessing admin endpoints, prompt versions, evaluations, and ground truth
+- [ ] Reviewer notes submitted through tester links pass through app/guard.py injection defense
+- [ ] All offline unit and integration tests pass without network or external dependencies
+
+#### Test Plan
+- tests/test_blind_review_offline.py: Verify token generation, validation, and expiration for review links
+- tests/test_blind_review_offline.py: Assert total absence of AI scoring fields in blind card API response
+- tests/test_blind_review_offline.py: Verify blind decision submission, decisions.jsonl schema, and guardrail validation
+- tests/test_blind_review_offline.py: Verify 401/403 security boundaries preventing tester access to admin/ground-truth routes
+- tests/test_integration_offline.py: Ensure zero regression across existing pipeline tests
+- scripts/start.sh + curl: Live endpoint testing of review link generation, blind card retrieval, and decision submission
 
 ---

@@ -2,10 +2,10 @@
   "sprint_id": "sprint-1",
   "title": "Role-Based Access Control: Brand vs Admin User Roles",
   "goal": "Implement JWT authentication, role verification dependencies, session tenant isolation, admin-only endpoint guards (prompt versions and ground truth), and UI role switcher.",
-  "status": "qa_review",
+  "status": "completed",
   "branch": "sprint/sprint-1",
   "created_at": "2026-11-23T04:11:13.284322+00:00",
-  "updated_at": "2026-11-23T04:48:28.829189+00:00",
+  "updated_at": "2026-11-23T04:50:21.688177+00:00",
   "features": [
     "FEAT-001"
   ],
@@ -16,7 +16,7 @@
       "title": "Authentication Core, User Models, and Seed Data Store",
       "description": "Create seed users in data/users.json (admin@partgram.ai with ADMIN role, brand@nike.la with BRAND role). Implement app/auth.py with User/Role models, JWT/HMAC token issuance/verification, and FastAPI dependencies get_current_user and require_role.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/auth.py",
         "data/users.json",
@@ -40,7 +40,7 @@
       "title": "Auth API Endpoints and Admin-Gated Routes",
       "description": "Add /api/auth/token and /api/auth/me endpoints in app/main.py. Protect administrative endpoints (/api/prompt-versions*, /api/prompt-versions/adopt, /api/prompt-versions/iterate, ground truth upload, and evaluation triggers) with require_role(Role.ADMIN).",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/main.py",
         "app/auth.py",
@@ -67,7 +67,7 @@
       "title": "Session Tenant Scoping and Cross-Brand Isolation",
       "description": "Tag created sessions in uploads/<session_id>/session.json with owner_id. Restrict session retrieval and modification (/api/sessions, /card, /decide, /run) so Brand users can only access their own sessions while Admin users retain global access. Legacy sessions default to Admin.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/main.py",
         "app/dataset.py",
@@ -93,7 +93,7 @@
       "title": "UI Top Navigation Role Switcher and Dynamic View Permissions",
       "description": "Add interactive role/user switcher dropdown in app/static/index.html and app/static/app.js. Store active token, inject Authorization header into API calls, and dynamically display or hide Admin controls (Prompt Iteration, Ground Truth Upload, Model Config) based on user role.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/static/index.html",
         "app/static/app.js",
@@ -119,7 +119,7 @@
       "title": "QA Conftest Fixtures, Regression Suite, and Invariant Verification",
       "description": "Add reusable pytest client fixtures in tests/conftest.py for admin, brand_a, brand_b, and unauthenticated clients. Verify complete offline test suite passes and all PartGram invariants remain intact (locked ground truth, immutable P5 baseline, blank is not zero, rule guard).",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "tests/conftest.py",
         "tests/test_auth_rbac_offline.py",
@@ -141,15 +141,22 @@
     }
   ],
   "qa_results": {
-    "verdict": null,
-    "pytest_summary": "",
-    "invariants_checked": [],
+    "verdict": "PASS",
+    "pytest_summary": "All 304 offline pytest tests passed in 31.46s. Live curl verified: Unauth=401, Brand=403, Admin=200. Invariants verified.",
+    "invariants_checked": [
+      "P5 baseline unchanged (app/p5_template.txt)",
+      "Blank is not zero (None values preserved)",
+      "Rule guard active (< 48h, reach < 1k)",
+      "Ground truth locked (SHA-256)",
+      "All LLM calls via app/llm.py"
+    ],
     "bugs": []
   },
   "deployment": {
-    "needed": false,
-    "deployed": false,
-    "endpoint_checked": "",
-    "status": "pending"
+    "needed": true,
+    "deployed": true,
+    "endpoint_checked": "http://localhost:8000",
+    "status": "healthy (HTTP 200)",
+    "timestamp": "2026-11-23T04:50:21.687999+00:00"
   }
 }
