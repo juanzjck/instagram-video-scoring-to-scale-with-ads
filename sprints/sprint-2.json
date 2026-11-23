@@ -1,0 +1,192 @@
+{
+  "sprint_id": "sprint-2",
+  "title": "Session Governance, Prompt Mandate, Normal User Ingestion & Blind Review",
+  "goal": "Deliver full end-to-end multi-tenant session operations: Admin-mandated production prompt enforcement, normal user dataset upload and execution, Admin session lifecycle parity, and secure blind review links for external testers.",
+  "status": "planned",
+  "branch": "sprint/sprint-2",
+  "created_at": "2026-11-23T04:57:04.422081+00:00",
+  "updated_at": "2026-11-23T04:57:37.232065+00:00",
+  "features": [
+    "FEAT-002",
+    "FEAT-003",
+    "FEAT-004",
+    "FEAT-005"
+  ],
+  "tasks": [
+    {
+      "id": "TASK-2-01",
+      "feature_id": "FEAT-004",
+      "title": "Admin-Mandated Production Prompt Storage and API Configuration",
+      "description": "Add system_default_prompt to uploads/_prompts/library.json with resolution utilities in app/prompt_versions.py. Expose POST /api/prompt-versions/set-production guarded by require_role(Role.ADMIN). Restrict prompt adoption so only validated prompts (or logged admin overrides) can become production. Forbid P5 from being set as production prompt.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [
+        "app/prompt_versions.py",
+        "app/main.py",
+        "tests/test_mandated_prompt_offline.py"
+      ],
+      "dependencies": [],
+      "acceptance_criteria": [
+        "Admin can designate an adopted P6-family prompt as the system production prompt",
+        "Non-admin callers receive HTTP 403 Forbidden when attempting to set production prompt",
+        "Rejection of P5 as production prompt with HTTP 400/409"
+      ],
+      "test_requirements": [
+        "tests/test_mandated_prompt_offline.py::test_admin_set_production_prompt",
+        "tests/test_mandated_prompt_offline.py::test_brand_set_production_prompt_forbidden",
+        "tests/test_mandated_prompt_offline.py::test_p5_cannot_be_production_prompt"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-2-02",
+      "feature_id": "FEAT-005",
+      "title": "Normal User Dataset Ingestion and Automatic Production Prompt Binding",
+      "description": "Update dataset upload in app/dataset.py and app/main.py so Brand-created sessions in uploads/<session_id>/ are tagged with owner_id and auto-bind prompts.active to the Admin production prompt. Enforce strict CSV schema validation against data-template headers with HTTP 422 on errors. Ensure missing metrics remain None (blank-is-not-zero).",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [
+        "app/dataset.py",
+        "app/main.py",
+        "tests/test_normal_user_pipeline_offline.py"
+      ],
+      "dependencies": [
+        "TASK-2-01"
+      ],
+      "acceptance_criteria": [
+        "Brand user dataset uploads create session tagged with brand owner_id and Admin production prompt",
+        "Malformed CSVs return HTTP 422 with descriptive column errors",
+        "Missing metrics preserved as None (blank-is-not-zero)"
+      ],
+      "test_requirements": [
+        "tests/test_normal_user_pipeline_offline.py::test_brand_upload_dataset_inherits_production_prompt",
+        "tests/test_normal_user_pipeline_offline.py::test_upload_dataset_schema_validation_422"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-2-03",
+      "feature_id": "FEAT-005",
+      "title": "Governed Pipeline Execution and Tenant Isolation for Normal Users",
+      "description": "Update pipeline execution endpoints (/api/videos/{video_id}/process and /api/process-all) in app/main.py. For normal users, execution strictly runs using the session's bound Admin production prompt. Reject custom prompt parameter overrides by non-admins with HTTP 403 Forbidden. Enforce tenant isolation so Brand users cannot trigger or view other brands' sessions.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [
+        "app/main.py",
+        "app/pipeline.py",
+        "tests/test_normal_user_pipeline_offline.py"
+      ],
+      "dependencies": [
+        "TASK-2-02"
+      ],
+      "acceptance_criteria": [
+        "Normal users trigger pipeline execution and fake LLM receives Admin production prompt template",
+        "Custom prompt query param overrides by non-admins return HTTP 403 Forbidden",
+        "Cross-tenant pipeline execution blocked with HTTP 403 Forbidden",
+        "Post-model rule guards and prompt injection defenses remain active"
+      ],
+      "test_requirements": [
+        "tests/test_normal_user_pipeline_offline.py::test_normal_user_executes_pipeline_with_admin_prompt",
+        "tests/test_normal_user_pipeline_offline.py::test_normal_user_prompt_override_forbidden",
+        "tests/test_normal_user_pipeline_offline.py::test_cross_tenant_pipeline_execution_forbidden"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-2-04",
+      "feature_id": "FEAT-002",
+      "title": "Admin Superuser Session Lifecycle Management and Cross-Tenant Parity",
+      "description": "Ensure all session endpoints (/api/sessions, /api/sessions/create, /api/sessions/{id}/upload, /api/sessions/{id}/run, /card, /decide, /recap, /export) grant unrestricted superuser access for Role.ADMIN across all sessions regardless of owner_id. Allow Admin to create sessions with optional brand attribution and re-run stages with force=true.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [
+        "app/main.py",
+        "app/pipeline.py",
+        "tests/test_admin_session_parity_offline.py"
+      ],
+      "dependencies": [
+        "TASK-2-03"
+      ],
+      "acceptance_criteria": [
+        "Admin users can list, inspect, execute, and delete sessions owned by any brand",
+        "Admin users can run scoring, submit manual review decisions, and generate recaps across all sessions",
+        "Admin session creation supports optional target brand attribution"
+      ],
+      "test_requirements": [
+        "tests/test_admin_session_parity_offline.py::test_admin_cross_tenant_session_execution",
+        "tests/test_admin_session_parity_offline.py::test_admin_can_recap_and_decide_any_session"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-2-05",
+      "feature_id": "FEAT-003",
+      "title": "Blind Manual Review Token Generation, Scoped Card Serializer, and Decision Logger",
+      "description": "Add token generation and verification for blind review links in app/auth.py and app/main.py (POST /api/sessions/{id}/review-links). Implement sanitized blind card endpoint in app/pipeline.py and app/main.py that serves clips, keyframes, transcripts, and metrics while strictly omitting AI scores, verdicts, and explanations. Implement blind decision submission logging independent human verdicts into decisions.jsonl with elapsed_ms and mode='blind_card', validating notes via app/guard.py.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [
+        "app/auth.py",
+        "app/main.py",
+        "app/pipeline.py",
+        "tests/test_blind_review_offline.py"
+      ],
+      "dependencies": [
+        "TASK-2-04"
+      ],
+      "acceptance_criteria": [
+        "Admin can generate signed review links with custom expiry and tester labels",
+        "Blind card endpoint strictly omits all AI results (score, verdict, reasoning, prompt id)",
+        "Testers can submit independent verdicts (SCALE, DO_NOT_SCALE, DEFER_TO_HUMAN) without full login",
+        "Decisions logged to decisions.jsonl tagged with mode='blind_card'",
+        "Tester token barred from admin routes, evaluations, and ground truth (HTTP 403)"
+      ],
+      "test_requirements": [
+        "tests/test_blind_review_offline.py::test_blind_review_link_generation_and_validation",
+        "tests/test_blind_review_offline.py::test_blind_card_payload_omits_ai_scores",
+        "tests/test_blind_review_offline.py::test_blind_decision_submission_and_guard",
+        "tests/test_blind_review_offline.py::test_tester_token_blocked_from_admin_endpoints"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-2-06",
+      "feature_id": "FEAT-005",
+      "title": "UI Portal Enhancements: Brand Dataset Onboarding, Admin Prompt Badge & Blind Review Page",
+      "description": "Update app/static/index.html, app/static/app.js, and app/static/style.css to provide: 1. A clean Brand User Portal with dataset upload and enforced production prompt indicator; 2. An Admin 'Set as Production Prompt' action and review-link generation modal; 3. A standalone blind manual review UI (/review/blind/{token}) for external testers with elapsed timer and clean verdict controls.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [
+        "app/static/index.html",
+        "app/static/app.js",
+        "app/static/style.css",
+        "app/main.py"
+      ],
+      "dependencies": [
+        "TASK-2-05"
+      ],
+      "acceptance_criteria": [
+        "Brand users see clear dataset upload interface with production prompt badge (prompt selection locked)",
+        "Admin users see production prompt management and shareable link generator",
+        "Standalone blind review page loads seamlessly via token and allows submitting reviews without seeing AI outputs"
+      ],
+      "test_requirements": [
+        "tests/test_integration_offline.py::test_blind_review_page_serves_html",
+        "tests/test_auth_rbac_offline.py::test_ui_endpoints_respect_roles"
+      ],
+      "dev_notes": ""
+    }
+  ],
+  "qa_results": {
+    "verdict": null,
+    "pytest_summary": "",
+    "invariants_checked": [],
+    "bugs": []
+  },
+  "deployment": {
+    "needed": false,
+    "deployed": false,
+    "endpoint_checked": "",
+    "status": "pending"
+  }
+}
