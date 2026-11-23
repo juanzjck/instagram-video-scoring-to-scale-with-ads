@@ -1,6 +1,6 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-11-23T05:19:59.077316+00:00*
+*Last updated: 2026-11-23T20:32:24.229149+00:00*
 
 ## Summary
 
@@ -11,6 +11,9 @@
 | **FEAT-003** | Blind Manual Review Shareable Links for Testers | `completed` | sprint-2 | 8 criteria |
 | **FEAT-004** | Admin-Mandated Production Pipeline Prompt Configuration | `completed` | sprint-2 | 8 criteria |
 | **FEAT-005** | Normal User Dataset Upload & Admin-Prompt Pipeline Execution | `completed` | sprint-2 | 9 criteria |
+| **FEAT-006** | Brand Minimalist Execution UI & Admin-Controlled Model Infrastructure | `ready_for_sprint` | - | 7 criteria |
+| **FEAT-007** | CLI Evaluation Report Command with Tabular Run Performance Metrics | `ready_for_sprint` | - | 6 criteria |
+| **FEAT-008** | Interactive Username & Password Authentication Gateway and Session Logout | `ready_for_sprint` | - | 7 criteria |
 
 ## Feature Details
 
@@ -164,5 +167,90 @@
 - tests/test_normal_user_pipeline_offline.py: Verify 403 Forbidden on admin-only routes (prompt iteration, ground truth upload)
 - tests/test_integration_offline.py: Ensure zero regression across existing offline tests
 - scripts/start.sh + curl: Live endpoint testing of normal user upload, pipeline execution, and review card flow
+
+---
+
+### FEAT-006: Brand Minimalist Execution UI & Admin-Controlled Model Infrastructure
+- **Status:** `ready_for_sprint`
+- **Sprint:** Unassigned
+- **Description:** Simplify the Brand user interface to display exclusively the active model badge and the Run Pipeline button, strictly centralizing all infrastructure governance (LLM provider, model choice, prompt version, and execution target: local machine vs cloud API) under Admin-only configuration.
+
+#### Deliberation Summary
+- **Dev 1 (Architecture & Strategy):** Senior Dev 1 (Architecture & Pipeline): Protect PUT /api/llm with require_role(Role.ADMIN) so only Admins can configure the LLM provider, model, and execution target. Classify providers into execution modes (cloud_api: Anthropic, OpenAI, Gemini; local_machine: Ollama, local OpenAI-compatible, Claude Code CLI). Expose GET /api/llm/status providing read-only model and execution target metadata for Brand users. In app/static/, for Brand users, completely hide the LLM configuration accordion, provider radios, base URL settings, and prompt iterations, rendering only a clean read-only badge (e.g. 'Model: claude-sonnet-4-6 · Cloud API') and the prominent 'Run Pipeline' button.
+- **Dev 2 (Invariants & Edge Cases):** Senior Dev 2 (Invariants & Guardrails): Enforce strict security and cost governance: Brand users are completely barred from changing LLM providers, models, or endpoints (HTTP 403 Forbidden), eliminating runaway API spending or unauthorized model switching. The provider abstraction in app/llm.py remains unchanged, and cached runs remain isolated under runs/<video_id>/llm/<model_id>/score_<prompt_id>.json. All repo invariants (blank-is-not-zero, post-model rule guards, prompt injection screening) remain actively enforced during both cloud API and local machine runs. Offline tests strictly use fakes without paid API keys.
+- **QA (Testability & Acceptance):** QA Lead (Quality & Testability): Offline test suite in tests/test_model_governance_offline.py will verify: 1. Admin successfully updates LLM provider, model, and execution target via PUT /api/llm; 2. Brand user calling PUT /api/llm is rejected with HTTP 403 Forbidden; 3. Brand user calling GET /api/llm/status receives read-only model information; 4. Brand user pipeline runs strictly execute against the Admin-configured model and execution target; 5. UI tests verify that non-admin views do not render provider selection inputs; 6. Zero regressions on existing 323 offline pytest tests.
+- **Agreed Technical Strategy:** 1. Secure PUT /api/llm in app/main.py with require_role(Role.ADMIN), rejecting non-admin modification attempts with HTTP 403. 2. Enhance GET /api/llm and add GET /api/llm/status to provide execution mode classification (cloud_api vs local_machine). 3. Ensure Brand sessions automatically inherit and execute the Admin-configured LLM provider and model. 4. Streamline app/static/index.html and app/static/app.js to hide infrastructure controls for Brand users, displaying only the active model badge and the primary Run Pipeline button. 5. Implement comprehensive offline tests in tests/test_model_governance_offline.py.
+
+#### Acceptance Criteria
+- [ ] Only Admin users can modify the LLM provider, model, and execution target (local machine vs cloud API)
+- [ ] Brand users attempting to update LLM configuration via PUT /api/llm receive HTTP 403 Forbidden
+- [ ] Brand users can view read-only active model details and execution mode indicator
+- [ ] The Brand UI displays only the active model badge and the primary Run Pipeline button, hiding all model/provider configuration forms and prompt selectors
+- [ ] Pipeline execution triggered by Brand users strictly runs using the Admin-mandated model and execution target
+- [ ] All repo invariants (blank-is-not-zero, post-model rule guards, prompt injection defense, offline fakes) are maintained
+- [ ] All offline unit and integration tests pass without external network or paid API dependencies
+
+#### Test Plan
+- tests/test_model_governance_offline.py: Verify Admin successfully sets LLM provider, model, and execution mode
+- tests/test_model_governance_offline.py: Verify Brand user receives HTTP 403 Forbidden on PUT /api/llm
+- tests/test_model_governance_offline.py: Verify read-only status endpoint returns current model and execution mode
+- tests/test_model_governance_offline.py: Verify pipeline runs by Brand users execute strictly using the Admin-configured model
+- tests/test_integration_offline.py: Ensure zero regressions across full test suite
+- scripts/start.sh + curl: Live endpoint testing of model configuration and role-based permissions on localhost
+
+---
+
+### FEAT-007: CLI Evaluation Report Command with Tabular Run Performance Metrics
+- **Status:** `ready_for_sprint`
+- **Sprint:** Unassigned
+- **Description:** Provide a command-line tool (scripts/report_runs.py) that reads session run outputs and cached scores, computes comprehensive classification performance metrics (Accuracy, Recall, Precision, F1-score, TP, FP, FN, TN) against ground truth expected verdicts and real CAC outcomes, and renders structured, readable tables in ASCII and Markdown formats.
+
+#### Deliberation Summary
+- **Dev 1 (Architecture & Strategy):** Senior Dev 1 (Architecture & CLI): Implement scripts/report_runs.py accepting session_id, --format (table|markdown|json), --prompt, and --out arguments. Integrate with app/evaluate.py (evaluate.run with run_missing=False) to extract classification confusion metrics, per-video verdict breakdowns, feature extraction accuracy, and timing statistics. Format output into clean, structured ASCII terminal tables (and GitHub-flavored Markdown tables) displaying Executive Summary, Classification Performance Matrix (Accuracy, Precision, Recall, F1, TP, FP), Per-Video Verdict Details, and Feature Extraction Accuracy.
+- **Dev 2 (Invariants & Edge Cases):** Senior Dev 2 (Invariants & Guardrails): Enforce core repo invariants: 1. Ground truth isolation: All answer key lookups occur exclusively through app/evaluate.py; the CLI never parses ground truth CSVs directly. 2. Blank-is-not-zero: Missing scores, outcomes, or metrics remain None and render as 'N/A' rather than 0 or 0.0%, preventing divide-by-zero errors. 3. Zero paid API calls: Default execution strictly relies on cached run JSONs in runs/<video_id>/, requiring no active API key or network access. 4. Untrusted input protection: Any displayed model explanations or reviewer notes pass through guard.sanitize_plain().
+- **QA (Testability & Acceptance):** QA Lead (Quality & Testability): Build offline test suite in tests/test_report_runs_offline.py validating: 1. CLI correctly calculates and formats Accuracy, Recall, Precision, and F1 across P5 and P6 runs; 2. Markdown output matches valid GFM table syntax; 3. Sessions with missing metrics or partial runs handle None values gracefully without crashing; 4. Helpful warning displayed when a session lacks ground truth; 5. CLI exit codes (0 for success, non-zero for invalid session/arguments); 6. Zero regressions across the existing 323 offline pytest tests.
+- **Agreed Technical Strategy:** 1. Implement scripts/report_runs.py utilizing argparse and app.config/app.evaluate modules. 2. Build table formatting helpers to format ASCII grid tables and Markdown tables without external heavyweight dependencies. 3. Connect evaluate.classification and verdict_metrics to display Accuracy, Recall, Precision, F1, TP, FP, FN, TN for P5 text-only and P6 multimodal against both Expected Verdict and CAC Outcome. 4. Include per-video breakdown and feature extraction accuracy tables. 5. Write comprehensive offline tests in tests/test_report_runs_offline.py.
+
+#### Acceptance Criteria
+- [ ] CLI command can be executed via python scripts/report_runs.py <session_id> with optional --format (table|markdown|json)
+- [ ] Displays a comprehensive classification performance table with Accuracy, Precision, Recall, F1, TP, FP, FN, and TN
+- [ ] Compares P5 baseline and P6 multimodal prompts against both Ground Truth expected verdicts and CAC business outcomes
+- [ ] Includes per-video breakdown table displaying video ID, scenario, scores, verdicts, rule overrides, and ground truth
+- [ ] Strictly adheres to blank-is-not-zero, rendering missing metrics and un-scaled CAC outcomes as 'N/A' without math errors
+- [ ] Runs 100% offline from cached run artifacts with zero external API calls or network access
+
+#### Test Plan
+- tests/test_report_runs_offline.py: Verify CLI execution and metric computation for accuracy, recall, precision, and F1
+- tests/test_report_runs_offline.py: Verify terminal ASCII and Markdown table output formatting
+- tests/test_report_runs_offline.py: Verify handling of partial runs, un-scored videos, and sessions without ground truth
+- tests/test_integration_offline.py: Full regression test run across existing offline test suite
+
+---
+
+### FEAT-008: Interactive Username & Password Authentication Gateway and Session Logout
+- **Status:** `ready_for_sprint`
+- **Sprint:** Unassigned
+- **Description:** Replace the prototype auto-login dropdown with a dedicated login gateway modal requiring valid username/email and password credentials to access PartGram. Introduce session lifecycle management, persistent JWT authentication, topbar user profile display with role badge, and a secure Logout capability that returns users to the login gateway.
+
+#### Deliberation Summary
+- **Dev 1 (Architecture & Strategy):** Senior Dev 1 (Architecture & UI Lead): Enhance app/auth.py to support lookup by either username/handle (e.g. 'admin', 'nike') or email ('admin@partgram.ai'). Build a dedicated login modal overlay in app/static/index.html and app/static/app.js. When unauthenticated, lock the dashboard view and prompt for credentials. On successful POST /api/auth/login, persist token/user in localStorage, close modal, and render the role-appropriate dashboard view. In the top navigation bar, replace the prototype switcher with the authenticated user profile (Name, Role Chip, and 'Log Out' button). On logout, clear storage, revoke UI state, and reopen login modal.
+- **Dev 2 (Invariants & Edge Cases):** Senior Dev 2 (Invariants & Guardrails Lead): Security & Invariant verification: 1. Keep password hashing strictly offline and secure using PBKDF2-HMAC-SHA256 with salt in data/users.json; no plain passwords in logs or storage. 2. Ground truth isolation: Unauthenticated users or Brand users cannot access ground truth files or evaluation routes (401/403 enforced by FastAPI dependencies). 3. Injection defense: Sanitize username/password inputs using app/guard.py before authentication lookups. 4. Blank-is-not-zero: User models preserve None fields without coercion. 5. Automated test safety: Preserve auto_auth_for_legacy_tests in tests/conftest.py so offline automated pytest suites run without interactive login gates.
+- **QA (Testability & Acceptance):** QA Lead (Quality & Testability): Offline test plan in tests/test_auth_login_ui_offline.py covering: 1. Successful login via both shorthand username ('admin') and email ('admin@partgram.ai') with password 'partgram123'; 2. Rejection of invalid credentials with 401 and meaningful error message; 3. Logout action clears token and denies protected route access; 4. HTML/JS static verification ensuring login modal elements (inputs, submit button, error banner) and logout button exist; 5. Role-gated view rendering (Admin sees prompts and eval tabs; Brand sees only datasets/reviews); 6. Zero regressions across all existing offline pytest tests.
+- **Agreed Technical Strategy:** 1. Update app/auth.py authenticate_user to resolve either username handle (user_admin/admin) or email. 2. In app/static/index.html, construct the login modal overlay (#login-modal) with username/email input, password input, error banner, and quick-fill demo chips. Replace #user-switcher with logged-in user display and #btn-logout. 3. In app/static/app.js, implement checkAuthOnLoad(), showLoginModal(), handleLoginSubmit(), and handleLogout(). Guard main view rendering until authentication succeeds. 4. In app/static/style.css, add modal backdrop, dialog, form styling, and logout button styles. 5. Write comprehensive offline tests in tests/test_auth_login_ui_offline.py.
+
+#### Acceptance Criteria
+- [ ] Unauthenticated visitors are presented with the login gateway before accessing the dashboard
+- [ ] Users can authenticate using either username/handle (e.g., 'admin') or email address with their password
+- [ ] Invalid credentials display a user-friendly error message without revealing sensitive internal details
+- [ ] Successful authentication sets JWT token and loads role-appropriate interface (Admin vs Brand)
+- [ ] Top navigation bar displays active user profile (Name, Role badge) and a functional 'Log Out' button
+- [ ] Logging out clears credentials from storage and immediately redirects/resets to the login gateway
+- [ ] All offline pytest tests and repo invariants pass with zero network or paid API calls
+
+#### Test Plan
+- tests/test_auth_login_ui_offline.py: Offline tests for username/email authentication, invalid credentials, and logout flow
+- tests/test_auth_rbac_offline.py: Verify existing RBAC and session isolation remain fully functional
+- tests/test_sessions_ui.py: Verify HTML/JS structure for login modal, inputs, and logout button
+- scripts/start.sh + curl: Live verification of login and logout API flows on localhost:8000
 
 ---
