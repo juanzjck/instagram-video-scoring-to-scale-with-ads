@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-11-23T20:43:38.177455+00:00",
+  "updated_at": "2026-11-23T23:02:28.616670+00:00",
   "features": [
     {
       "id": "FEAT-001",
@@ -237,9 +237,9 @@
       "id": "FEAT-008",
       "title": "Interactive Username & Password Authentication Gateway and Session Logout",
       "description": "Replace the prototype auto-login dropdown with a dedicated login gateway modal requiring valid username/email and password credentials to access PartGram. Introduce session lifecycle management, persistent JWT authentication, topbar user profile display with role badge, and a secure Logout capability that returns users to the login gateway.",
-      "status": "ready_for_sprint",
+      "status": "in_sprint",
       "created_at": "2026-11-23T20:32:24.228973+00:00",
-      "updated_at": "2026-11-23T20:32:24.228973+00:00",
+      "updated_at": "2026-11-23T23:02:28.595866+00:00",
       "deliberation": {
         "dev1_perspective": "Senior Dev 1 (Architecture & UI Lead): Enhance app/auth.py to support lookup by either username/handle (e.g. 'admin', 'nike') or email ('admin@partgram.ai'). Build a dedicated login modal overlay in app/static/index.html and app/static/app.js. When unauthenticated, lock the dashboard view and prompt for credentials. On successful POST /api/auth/login, persist token/user in localStorage, close modal, and render the role-appropriate dashboard view. In the top navigation bar, replace the prototype switcher with the authenticated user profile (Name, Role Chip, and 'Log Out' button). On logout, clear storage, revoke UI state, and reopen login modal.",
         "dev2_perspective": "Senior Dev 2 (Invariants & Guardrails Lead): Security & Invariant verification: 1. Keep password hashing strictly offline and secure using PBKDF2-HMAC-SHA256 with salt in data/users.json; no plain passwords in logs or storage. 2. Ground truth isolation: Unauthenticated users or Brand users cannot access ground truth files or evaluation routes (401/403 enforced by FastAPI dependencies). 3. Injection defense: Sanitize username/password inputs using app/guard.py before authentication lookups. 4. Blank-is-not-zero: User models preserve None fields without coercion. 5. Automated test safety: Preserve auto_auth_for_legacy_tests in tests/conftest.py so offline automated pytest suites run without interactive login gates.",
@@ -262,7 +262,39 @@
         "scripts/start.sh + curl: Live verification of login and logout API flows on localhost:8000"
       ],
       "open_questions": [],
-      "sprint_id": null
+      "sprint_id": "sprint-3"
+    },
+    {
+      "id": "FEAT-009",
+      "title": "Admin User Management and Role Assignment",
+      "description": "Provide an administrative interface and REST API endpoints enabling Admin users to create new user accounts, assign and reassign roles (admin, brand, tester), configure brand affiliations, and manage user lifecycles with self-lockout prevention.",
+      "status": "in_sprint",
+      "created_at": "2026-11-23T22:13:13.141500+00:00",
+      "updated_at": "2026-11-23T23:02:28.616590+00:00",
+      "deliberation": {
+        "dev1_perspective": "Senior Dev 1 (Architecture & API Lead): Implement user management repository in app/auth.py (save_users, create_user, update_user, delete_user). Add admin endpoints in app/main.py: GET /api/admin/users, POST /api/admin/users, PUT /api/admin/users/{user_id}, DELETE /api/admin/users/{user_id}, guarded by require_admin. In the frontend, introduce a dedicated 'Users' tab in app/static/index.html (visible only to Admin) with a user list table, user creation modal, and role reassignment controls in app/static/app.js.",
+        "dev2_perspective": "Senior Dev 2 (Invariants & Security Lead): 1. Gating & RBAC: Strictly enforce require_admin on all user management routes (401 unauth, 403 brand). 2. Self-lockout prevention: Block admin users from deleting or demoting their own active account. 3. Password safety: Passwords hashed strictly via PBKDF2-HMAC-SHA256; password hashes are never returned in API payloads. 4. Untrusted input protection: Sanitize name, email, and brand_name inputs using guard.sanitize_plain. 5. Blank is not zero: Missing brand_name remains None. 6. Test isolation: Tests must isolate data/users.json using tmp_path to prevent persistent file contamination.",
+        "qa_perspective": "QA Lead (Quality & Testability): Offline test suite in tests/test_user_management_offline.py covering: 1. Admin creates user with email, name, role, password; 2. Newly created user successfully logs in via /api/auth/login with assigned role; 3. Non-admin users attempting to access /api/admin/users receive 403 Forbidden; 4. Rejection of duplicate email addresses and invalid roles (400/422); 5. Role update successfully promotes/demotes role; 6. Admin self-deletion attempt is rejected; 7. UI elements for Users tab and creation form verified; 8. Zero regressions across existing offline test suite.",
+        "agreed_strategy": "1. Add user persistence helpers (save_users, create_user, update_user_role, delete_user) and Pydantic schemas in app/auth.py. 2. Implement /api/admin/users CRUD endpoints in app/main.py guarded by require_admin. 3. Add Users navigation tab and user management panel in app/static/index.html and app/static/app.js. 4. Implement offline test suite in tests/test_user_management_offline.py. 5. Verify live API behavior with scripts/start.sh and curl."
+      },
+      "acceptance_criteria": [
+        "Only authenticated Admin users can access user management endpoints; Brand and unauthenticated requests return 403/401",
+        "Admin users can create new accounts with email, full name, role (admin, brand, tester), optional brand name, and password",
+        "Duplicate email addresses or malformed user inputs return clear 400/422 validation errors",
+        "Newly created users can immediately log in via /api/auth/login and obtain valid JWT tokens with their assigned role",
+        "Admin users can update and reassign user roles and brand affiliations",
+        "Self-lockout guard prevents an admin from deleting or demoting their own active user account",
+        "Password hashes use PBKDF2-HMAC-SHA256 and are never exposed in API response payloads",
+        "Frontend includes a dedicated Users tab visible exclusively to Admin users for viewing and managing accounts"
+      ],
+      "test_plan": [
+        "tests/test_user_management_offline.py: Verify CRUD operations, validation rules, self-deletion guard, and RBAC permissions",
+        "tests/test_auth_rbac_offline.py: Ensure newly assigned roles correctly enforce session scoping and endpoint permissions",
+        "tests/test_sessions_ui.py: Verify UI structure for Users tab and creation modal",
+        "scripts/start.sh + curl: Live endpoint verification on localhost:8000 for user creation, login, and role updates"
+      ],
+      "open_questions": [],
+      "sprint_id": "sprint-3"
     }
   ]
 }
