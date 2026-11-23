@@ -1,0 +1,36 @@
+{
+  "users": [
+    {
+      "id": "user_admin",
+      "email": "admin@partgram.ai",
+      "name": "System Administrator",
+      "role": "admin",
+      "brand_name": null,
+      "password_hash": "partgram_seed_salt:0912e3c48606aa2292faaeaa5fcdee6ffcd11e33ffcf8defc947f6825778a230"
+    },
+    {
+      "id": "user_nike",
+      "email": "brand@nike.la",
+      "name": "Nike Brand Manager",
+      "role": "brand",
+      "brand_name": "Nike",
+      "password_hash": "partgram_seed_salt:0912e3c48606aa2292faaeaa5fcdee6ffcd11e33ffcf8defc947f6825778a230"
+    },
+    {
+      "id": "user_adidas",
+      "email": "brand@adidas.la",
+      "name": "Adidas Brand Manager",
+      "role": "brand",
+      "brand_name": "Adidas",
+      "password_hash": "partgram_seed_salt:0912e3c48606aa2292faaeaa5fcdee6ffcd11e33ffcf8defc947f6825778a230"
+    },
+    {
+      "id": "user_brand",
+      "email": "brand@partgram.ai",
+      "name": "Demo Brand User",
+      "role": "brand",
+      "brand_name": "PartGram Demo",
+      "password_hash": "partgram_seed_salt:0912e3c48606aa2292faaeaa5fcdee6ffcd11e33ffcf8defc947f6825778a230"
+    }
+  ]
+}

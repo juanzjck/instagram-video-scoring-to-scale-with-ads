@@ -7,13 +7,13 @@ import json
 from datetime import datetime, timezone
 from typing import Literal, Optional
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse
 from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import collection, config, dataset, evaluate, export, fetch, genmedia, ingest, iterations, jobs, llm, pipeline, recap, runs, scoring
+from . import auth, collection, config, dataset, evaluate, export, fetch, genmedia, ingest, iterations, jobs, llm, pipeline, recap, runs, scoring
 from . import prompt_versions as pv
 from .config import STATIC
 
@@ -105,6 +105,70 @@ def _not_while_running():
         raise HTTPException(409, "the pipeline is running; wait for it to finish")
 
 
+def _check_session_access(session_id: str, current_user: Optional[auth.User]):
+    """Ensure Brand users cannot access sessions owned by another brand."""
+    if not current_user or current_user.role == auth.Role.ADMIN:
+        return
+    sess_file = config.UPLOADS / session_id / "session.json"
+    if sess_file.exists():
+        try:
+            data = json.loads(sess_file.read_text(encoding="utf-8"))
+            owner = data.get("owner_id")
+            if owner and owner != current_user.id:
+                raise HTTPException(403, f"Forbidden: session {session_id} belongs to another brand")
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+
+
+# --- Authentication & User Management Endpoints -----------------------------
+
+@app.post("/api/auth/login", response_model=auth.Token)
+def login_json(req: auth.LoginRequest):
+    """Authenticate with JSON payload and return JWT token."""
+    user = auth.authenticate_user(req.email, req.password)
+    if not user:
+        raise HTTPException(401, "Invalid email or password")
+    token = auth.create_access_token(user)
+    return auth.Token(access_token=token, token_type="bearer", user=user)
+
+
+@app.post("/api/auth/token", response_model=auth.Token)
+async def login_token(request: Request):
+    """OAuth2 compatible token endpoint supporting both form-data and JSON."""
+    content_type = request.headers.get("content-type", "")
+    if "application/json" in content_type:
+        body = await request.json()
+        email = body.get("email") or body.get("username", "")
+        password = body.get("password", "")
+    else:
+        form = await request.form()
+        email = form.get("username") or form.get("email", "")
+        password = form.get("password", "")
+
+    user = auth.authenticate_user(str(email or "").strip(), str(password or ""))
+    if not user:
+        raise HTTPException(401, "Invalid email or password")
+    token = auth.create_access_token(user)
+    return auth.Token(access_token=token, token_type="bearer", user=user)
+
+
+@app.get("/api/auth/me", response_model=auth.User)
+def get_me(current_user: auth.User = Depends(auth.get_current_user)):
+    """Return profile of the currently authenticated user."""
+    return current_user
+
+
+@app.get("/api/auth/users", response_model=list[auth.User])
+def list_auth_users():
+    """List available seed users for the UI quick role switcher dropdown."""
+    return [
+        auth.User(id=u.id, email=u.email, name=u.name, role=u.role, brand_name=u.brand_name)
+        for u in auth.load_users()
+    ]
+
+
 @app.get("/api/dataset")
 def get_dataset():
     return dataset.describe()
@@ -117,11 +181,12 @@ def get_schema():
 
 
 @app.post("/api/dataset")
-def create_dataset(body: DatasetForm):
+def create_dataset(body: DatasetForm, current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """Build a dataset from the form rows. It becomes the active dataset, with a fresh runs/ folder."""
     _not_while_running()
+    owner_id = current_user.id if current_user else None
     try:
-        return dataset.create(body.tables, body.name)
+        return dataset.create(body.tables, body.name, owner_id=owner_id)
     except dataset.DatasetError as e:
         raise HTTPException(422, {"message": str(e), "errors": e.errors}) from e
 
@@ -134,9 +199,10 @@ def reset_dataset():
 
 
 @app.get("/api/sessions")
-def list_sessions():
-    """Saved sessions, most recently changed first."""
-    return dataset.list_sessions()
+def list_sessions(current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
+    """Saved sessions, most recently changed first. Filtered by owner if brand user."""
+    owner_id = current_user.id if (current_user and current_user.role == auth.Role.BRAND) else None
+    return dataset.list_sessions(owner_id=owner_id)
 
 
 @app.get("/api/collections")
@@ -214,9 +280,10 @@ def save_session(body: DatasetForm):
 
 
 @app.post("/api/sessions/{session_id}/copy")
-def copy_session(session_id: str):
+def copy_session(session_id: str, current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """Duplicate a saved session, results included. The open session stays open."""
     _not_while_running()
+    _check_session_access(session_id, current_user)
     try:
         return dataset.copy_session(session_id)
     except ValueError as e:
@@ -224,9 +291,10 @@ def copy_session(session_id: str):
 
 
 @app.delete("/api/sessions/{session_id}")
-def delete_session(session_id: str):
+def delete_session(session_id: str, current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """Delete a saved session and everything in its folder. Closes it if it is open."""
     _not_while_running()
+    _check_session_access(session_id, current_user)
     try:
         return dataset.delete_session(session_id)
     except ValueError as e:
@@ -234,10 +302,11 @@ def delete_session(session_id: str):
 
 
 @app.get("/api/sessions/{session_id}/export")
-def export_session(session_id: str, media: bool = False):
+def export_session(session_id: str, media: bool = False, current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """Download a session's results as a ZIP: results.csv (one row per video), the decision log,
     every stage's JSON, the dataset, and - once locked - ground truth and the evaluation report.
     media=true also packs clips, audio, keyframes and recap videos (can be large)."""
+    _check_session_access(session_id, current_user)
     try:
         path, name = export.build(session_id, media=media)
     except export.ExportError as e:
@@ -247,10 +316,11 @@ def export_session(session_id: str, media: bool = False):
 
 
 @app.get("/api/sessions/{session_id}/prompt-pack", response_class=PlainTextResponse)
-def prompt_pack(session_id: str):
+def prompt_pack(session_id: str, current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """One Markdown file to hand another AI for tuning P6: the brief and constraints, the current P6,
     the evaluation, and per video the exact input, the model's answer, human decisions and the real
     CAC outcome (misses first). The session must be open; outcomes appear once ground truth is locked."""
+    _check_session_access(session_id, current_user)
     try:
         text, name = export.prompt_pack(session_id)
     except export.NotOpen as e:
@@ -262,8 +332,9 @@ def prompt_pack(session_id: str):
 
 
 @app.post("/api/sessions/{session_id}/open")
-def open_session(session_id: str):
+def open_session(session_id: str, current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     _not_while_running()
+    _check_session_access(session_id, current_user)
     try:
         return dataset.open_session(session_id)
     except ValueError as e:
@@ -295,13 +366,13 @@ def get_ground_truth():
 
 
 @app.put("/api/ground-truth")
-def save_ground_truth(body: GroundTruthRows):
+def save_ground_truth(body: GroundTruthRows, _user: auth.User = Depends(auth.require_admin)):
     """Autosave the draft. Refused (409) once locked."""
     return _gt(lambda: dataset.save_ground_truth_draft(body.rows))
 
 
 @app.post("/api/ground-truth/lock")
-def lock_ground_truth(body: GroundTruthRows):
+def lock_ground_truth(body: GroundTruthRows, _user: auth.User = Depends(auth.require_admin)):
     """Write ground_truth.csv and lock it for good. Evaluation measures against it."""
     return _gt(lambda: dataset.lock_ground_truth(body.rows))
 
@@ -337,7 +408,7 @@ def submit_manual_review(body: ManualReviewRows):
 
 
 @app.post("/api/dataset/answer-keys")
-def upload_answer_keys(files: list[UploadFile] = File(...)):
+def upload_answer_keys(files: list[UploadFile] = File(...), _user: auth.User = Depends(auth.require_admin)):
     """ground_truth.csv and/or ground_truth_media.csv for the Evaluation tab."""
     try:
         return dataset.save_answer_keys([_read_upload(f, dataset.MAX_FILE_BYTES) for f in files])
@@ -634,7 +705,7 @@ def put_llm(body: dict):
 
 
 @app.get("/api/evaluate")
-def get_evaluation(run_missing: bool = False, reviewer: Optional[list[str]] = Query(None), prompt: Optional[str] = None):
+def get_evaluation(run_missing: bool = False, reviewer: Optional[list[str]] = Query(None), prompt: Optional[str] = None, _user: auth.User = Depends(auth.require_admin)):
     """P5 vs P6 vs the blind manual review against ground truth, feature accuracy, reviewer timing.
     run_missing=true scores any video that has not been processed yet (API calls).
     reviewer (repeatable) limits the human side to those reviewers; omitted = everyone.
@@ -660,37 +731,37 @@ def _pv(call):
 
 
 @app.get("/api/prompts")
-def list_prompts():
+def list_prompts(_user: auth.User = Depends(auth.require_admin)):
     """Every prompt version (P5 baseline, built-in P6, P6.2, ...), the active one and the adoption log."""
     return _pv(pv.listing)
 
 
 @app.get("/api/prompts/{prompt_id}")
-def get_prompt(prompt_id: str):
+def get_prompt(prompt_id: str, _user: auth.User = Depends(auth.require_admin)):
     return _pv(lambda: pv.get(prompt_id))
 
 
 @app.get("/api/prompts/{prompt_id}/diff", response_class=PlainTextResponse)
-def diff_prompt(prompt_id: str, against: Optional[str] = None):
+def diff_prompt(prompt_id: str, against: Optional[str] = None, _user: auth.User = Depends(auth.require_admin)):
     """Unified diff of a version against its parent, or against ?against=<id>."""
     return _pv(lambda: pv.diff(prompt_id, against))
 
 
 @app.post("/api/prompts", status_code=201)
-def create_prompt(body: PromptVersion):
+def create_prompt(body: PromptVersion, _user: auth.User = Depends(auth.require_admin)):
     """Save a new, immutable version derived from body.parent, in the global library (no campaign needed)."""
     return _pv(lambda: pv.create(body.parent, body.text, body.note))
 
 
 @app.delete("/api/prompts/{prompt_id}")
-def delete_prompt(prompt_id: str):
+def delete_prompt(prompt_id: str, _user: auth.User = Depends(auth.require_admin)):
     """Remove a version from the library. 409 while a run is in progress or a session has it active."""
     _pv(lambda: pv.delete(prompt_id))
     return pv.listing()
 
 
 @app.put("/api/prompts/active")
-def adopt_prompt(body: Adopt):
+def adopt_prompt(body: Adopt, _user: auth.User = Depends(auth.require_admin)):
     """Adopt a version for the review card. Refused (409) unless its latest iteration on the current
     model beats P5, or a written override reason is given (logged). P6 can always be restored."""
     _not_while_running()
@@ -702,30 +773,51 @@ def adopt_prompt(body: Adopt):
 
 
 @app.get("/api/prompts/{prompt_id}/adoption")
-def adoption_check(prompt_id: str):
+def adoption_check(prompt_id: str, _user: auth.User = Depends(auth.require_admin)):
     """What the gate would say for this version right now, without adopting it."""
     return _pv(lambda: iterations.adoption_check(prompt_id))
 
 
 @app.get("/api/iterations")
-def list_iterations():
+def list_iterations(_user: auth.User = Depends(auth.require_admin)):
     """Every iteration, newest first, each compared with P5 against the ground truth."""
     return _pv(iterations.listing)
 
 
 @app.get("/api/iterations/{n}")
-def get_iteration(n: int):
+def get_iteration(n: int, _user: auth.User = Depends(auth.require_admin)):
     return _pv(lambda: iterations.get(n))
 
 
 @app.post("/api/iterations")
-def start_iteration(body: StartIteration):
+def start_iteration(body: StartIteration, _user: auth.User = Depends(auth.require_admin)):
     """Score every video with body.prompt_id and with P5 in the background (poll /api/pipeline/status),
     then freeze the verdicts as a new iteration."""
     started = _pv(lambda: iterations.start(body.prompt_id, force=body.force, note=body.note))
     if started is False:
         raise HTTPException(409, "the pipeline is already running")
     return started
+
+
+# Prompt-versions route aliases
+@app.get("/api/prompt-versions")
+def list_prompt_versions(_user: auth.User = Depends(auth.require_admin)):
+    return list_prompts(_user)
+
+
+@app.post("/api/prompt-versions", status_code=201)
+def create_prompt_version(body: PromptVersion, _user: auth.User = Depends(auth.require_admin)):
+    return create_prompt(body, _user)
+
+
+@app.post("/api/prompt-versions/adopt")
+def adopt_prompt_version(body: Adopt, _user: auth.User = Depends(auth.require_admin)):
+    return adopt_prompt(body, _user)
+
+
+@app.post("/api/prompt-versions/iterate")
+def iterate_prompt_version(body: StartIteration, _user: auth.User = Depends(auth.require_admin)):
+    return start_iteration(body, _user)
 
 
 @app.get("/api/verdicts")

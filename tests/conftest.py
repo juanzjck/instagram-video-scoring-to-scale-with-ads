@@ -1,0 +1,99 @@
+"""Pytest configuration and shared test fixtures for PartGram tests."""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import auth
+from app.auth import Role, User
+from app.main import app
+
+
+@pytest.fixture
+def admin_user() -> User:
+    u = auth.get_user_by_email("admin@partgram.ai")
+    if u:
+        return User(id=u.id, email=u.email, name=u.name, role=u.role, brand_name=u.brand_name)
+    return User(id="user_admin", email="admin@partgram.ai", name="Admin", role=Role.ADMIN)
+
+
+@pytest.fixture
+def brand_user_nike() -> User:
+    u = auth.get_user_by_email("brand@nike.la")
+    if u:
+        return User(id=u.id, email=u.email, name=u.name, role=u.role, brand_name=u.brand_name)
+    return User(id="user_nike", email="brand@nike.la", name="Nike Brand", role=Role.BRAND, brand_name="Nike")
+
+
+@pytest.fixture
+def brand_user_adidas() -> User:
+    u = auth.get_user_by_email("brand@adidas.la")
+    if u:
+        return User(id=u.id, email=u.email, name=u.name, role=u.role, brand_name=u.brand_name)
+    return User(id="user_adidas", email="brand@adidas.la", name="Adidas Brand", role=Role.BRAND, brand_name="Adidas")
+
+
+@pytest.fixture
+def admin_token(admin_user: User) -> str:
+    return auth.create_access_token(admin_user)
+
+
+@pytest.fixture
+def brand_nike_token(brand_user_nike: User) -> str:
+    return auth.create_access_token(brand_user_nike)
+
+
+@pytest.fixture
+def brand_adidas_token(brand_user_adidas: User) -> str:
+    return auth.create_access_token(brand_user_adidas)
+
+
+@pytest.fixture
+def admin_headers(admin_token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {admin_token}"}
+
+
+@pytest.fixture
+def brand_nike_headers(brand_nike_token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {brand_nike_token}"}
+
+
+@pytest.fixture
+def brand_adidas_headers(brand_adidas_token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {brand_adidas_token}"}
+
+
+@pytest.fixture
+def unauth_client() -> TestClient:
+    return TestClient(app)
+
+
+@pytest.fixture
+def admin_client(admin_headers: dict[str, str]) -> TestClient:
+    return TestClient(app, headers=admin_headers)
+
+
+@pytest.fixture
+def brand_nike_client(brand_nike_headers: dict[str, str]) -> TestClient:
+    return TestClient(app, headers=brand_nike_headers)
+
+
+@pytest.fixture(autouse=True)
+def auto_auth_for_legacy_tests(request: pytest.FixtureRequest):
+    """Automatically authenticate legacy tests as Admin, while preserving strict auth in test_auth_rbac_offline."""
+    if "test_auth_rbac" in request.module.__name__:
+        yield
+        return
+
+    admin = auth.User(id="user_admin", email="admin@partgram.ai", name="System Admin", role=Role.ADMIN)
+    app.dependency_overrides[auth.get_current_user] = lambda: admin
+    app.dependency_overrides[auth.get_current_user_optional] = lambda: admin
+    app.dependency_overrides[auth.require_admin] = lambda: admin
+    try:
+        yield
+    finally:
+        app.dependency_overrides.pop(auth.get_current_user, None)
+        app.dependency_overrides.pop(auth.get_current_user_optional, None)
+        app.dependency_overrides.pop(auth.require_admin, None)
+

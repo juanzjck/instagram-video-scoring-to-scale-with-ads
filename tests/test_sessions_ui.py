@@ -41,6 +41,15 @@ def test_app_js_is_valid_and_wires_the_parent_dashboard():
         assert p.returncode == 0, p.stderr
 
 
+def test_role_switcher_ui_elements():
+    html = _static("index.html")
+    assert 'id="user-switcher"' in html
+    assert 'id="role-badge"' in html
+    js = _static("app.js")
+    assert "initAuth" in js
+    assert "Authorization" in js
+
+
 def test_parent_and_child_data_the_screens_are_built_from(uploads):
     cid = collection.create(SRC, "QA", 2)["id"]
     c = TestClient(app)

@@ -21,6 +21,14 @@
     <button id="tab-recap" class="tab" role="tab">Recap</button>
   </nav>
   <div class="controls">
+    <div class="user-role-control">
+      <select id="user-switcher" class="user-switcher" aria-label="Select User Role">
+        <option value="user_admin">ADMIN: System Administrator</option>
+        <option value="user_nike">BRAND: Nike Brand Manager</option>
+        <option value="user_adidas">BRAND: Adidas Brand Manager</option>
+      </select>
+      <span id="role-badge" class="chip admin">ADMIN</span>
+    </div>
     <label>Reviewer <input id="reviewer" type="text" placeholder="your name" autocomplete="off"></label>
     <fieldset class="mode" aria-label="Review mode">
       <label><input type="radio" name="mode" value="card" checked> Card</label>

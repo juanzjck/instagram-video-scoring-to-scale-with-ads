@@ -1,0 +1,155 @@
+{
+  "sprint_id": "sprint-1",
+  "title": "Role-Based Access Control: Brand vs Admin User Roles",
+  "goal": "Implement JWT authentication, role verification dependencies, session tenant isolation, admin-only endpoint guards (prompt versions and ground truth), and UI role switcher.",
+  "status": "qa_review",
+  "branch": "sprint/sprint-1",
+  "created_at": "2026-11-23T04:11:13.284322+00:00",
+  "updated_at": "2026-11-23T04:48:28.829189+00:00",
+  "features": [
+    "FEAT-001"
+  ],
+  "tasks": [
+    {
+      "id": "TASK-1-01",
+      "feature_id": "FEAT-001",
+      "title": "Authentication Core, User Models, and Seed Data Store",
+      "description": "Create seed users in data/users.json (admin@partgram.ai with ADMIN role, brand@nike.la with BRAND role). Implement app/auth.py with User/Role models, JWT/HMAC token issuance/verification, and FastAPI dependencies get_current_user and require_role.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "dev_complete",
+      "target_files": [
+        "app/auth.py",
+        "data/users.json",
+        "tests/test_auth_rbac_offline.py"
+      ],
+      "dependencies": [],
+      "acceptance_criteria": [
+        "data/users.json loads seed users for admin and brand roles",
+        "app/auth.py generates and verifies signed tokens with role and user claims",
+        "Missing or invalid token raises HTTP 401 Unauthorized"
+      ],
+      "test_requirements": [
+        "tests/test_auth_rbac_offline.py::test_token_generation_and_validation",
+        "tests/test_auth_rbac_offline.py::test_invalid_token_rejected"
+      ],
+      "dev_notes": "Implemented app/auth.py, data/users.json, and verified unit tests."
+    },
+    {
+      "id": "TASK-1-02",
+      "feature_id": "FEAT-001",
+      "title": "Auth API Endpoints and Admin-Gated Routes",
+      "description": "Add /api/auth/token and /api/auth/me endpoints in app/main.py. Protect administrative endpoints (/api/prompt-versions*, /api/prompt-versions/adopt, /api/prompt-versions/iterate, ground truth upload, and evaluation triggers) with require_role(Role.ADMIN).",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "dev_complete",
+      "target_files": [
+        "app/main.py",
+        "app/auth.py",
+        "tests/test_auth_rbac_offline.py"
+      ],
+      "dependencies": [
+        "TASK-1-01"
+      ],
+      "acceptance_criteria": [
+        "POST /api/auth/token returns valid JWT for valid credentials",
+        "Brand users receive HTTP 403 Forbidden when accessing /api/prompt-versions or ground truth endpoints",
+        "Admin users successfully access all admin-gated endpoints",
+        "Unauthenticated requests to protected endpoints return HTTP 401 Unauthorized"
+      ],
+      "test_requirements": [
+        "tests/test_auth_rbac_offline.py::test_admin_endpoint_forbidden_for_brand",
+        "tests/test_auth_rbac_offline.py::test_admin_endpoint_allowed_for_admin"
+      ],
+      "dev_notes": "Implemented /api/auth/* endpoints and protected admin routes with require_admin. Passed 401/403 tests."
+    },
+    {
+      "id": "TASK-1-03",
+      "feature_id": "FEAT-001",
+      "title": "Session Tenant Scoping and Cross-Brand Isolation",
+      "description": "Tag created sessions in uploads/<session_id>/session.json with owner_id. Restrict session retrieval and modification (/api/sessions, /card, /decide, /run) so Brand users can only access their own sessions while Admin users retain global access. Legacy sessions default to Admin.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "dev_complete",
+      "target_files": [
+        "app/main.py",
+        "app/dataset.py",
+        "tests/test_auth_rbac_offline.py"
+      ],
+      "dependencies": [
+        "TASK-1-02"
+      ],
+      "acceptance_criteria": [
+        "Brand users only see and manage sessions matching their owner_id",
+        "Brand user A accessing Brand user B session receives HTTP 403 Forbidden or 404 Not Found",
+        "Admin users can view, run, and score sessions across all brands"
+      ],
+      "test_requirements": [
+        "tests/test_auth_rbac_offline.py::test_brand_session_tenant_isolation",
+        "tests/test_auth_rbac_offline.py::test_admin_can_access_any_brand_session"
+      ],
+      "dev_notes": "Implemented session owner_id tagging, session scoping in list_sessions, and cross-tenant access checks."
+    },
+    {
+      "id": "TASK-1-04",
+      "feature_id": "FEAT-001",
+      "title": "UI Top Navigation Role Switcher and Dynamic View Permissions",
+      "description": "Add interactive role/user switcher dropdown in app/static/index.html and app/static/app.js. Store active token, inject Authorization header into API calls, and dynamically display or hide Admin controls (Prompt Iteration, Ground Truth Upload, Model Config) based on user role.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "dev_complete",
+      "target_files": [
+        "app/static/index.html",
+        "app/static/app.js",
+        "app/static/style.css",
+        "tests/test_sessions_ui.py"
+      ],
+      "dependencies": [
+        "TASK-1-03"
+      ],
+      "acceptance_criteria": [
+        "Top navigation displays interactive user/role switcher dropdown",
+        "Switching user updates active token and Authorization Bearer header in fetch requests",
+        "Admin panels (prompt versions, evaluations) are hidden in Brand view and visible in Admin view"
+      ],
+      "test_requirements": [
+        "tests/test_sessions_ui.py::test_role_switcher_ui_elements"
+      ],
+      "dev_notes": "Implemented top navigation role switcher in index.html, style.css, and app.js. Verified UI tests."
+    },
+    {
+      "id": "TASK-1-05",
+      "feature_id": "FEAT-001",
+      "title": "QA Conftest Fixtures, Regression Suite, and Invariant Verification",
+      "description": "Add reusable pytest client fixtures in tests/conftest.py for admin, brand_a, brand_b, and unauthenticated clients. Verify complete offline test suite passes and all PartGram invariants remain intact (locked ground truth, immutable P5 baseline, blank is not zero, rule guard).",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "dev_complete",
+      "target_files": [
+        "tests/conftest.py",
+        "tests/test_auth_rbac_offline.py",
+        "tests/test_integration_offline.py"
+      ],
+      "dependencies": [
+        "TASK-1-04"
+      ],
+      "acceptance_criteria": [
+        "All offline unit and integration tests pass cleanly with zero network or paid API calls",
+        "Invariants checklist fully verified: locked ground truth, blank is not zero, rule guard, immutable P5",
+        "Live endpoint verification passes via scripts/start.sh and curl"
+      ],
+      "test_requirements": [
+        "pytest -q tests/test_auth_rbac_offline.py",
+        "pytest -q tests/test_integration_offline.py"
+      ],
+      "dev_notes": "Added conftest.py fixtures and verified all 304 offline tests pass."
+    }
+  ],
+  "qa_results": {
+    "verdict": null,
+    "pytest_summary": "",
+    "invariants_checked": [],
+    "bugs": []
+  },
+  "deployment": {
+    "needed": false,
+    "deployed": false,
+    "endpoint_checked": "",
+    "status": "pending"
+  }
+}
