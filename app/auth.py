@@ -55,8 +55,36 @@ class Token(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    email: str
+    email: Optional[str] = None
+    username: Optional[str] = None
     password: str
+
+    @property
+    def identifier(self) -> str:
+        return (self.username or self.email or "").strip()
+
+
+class CreateUserRequest(BaseModel):
+    email: str
+    name: str = ""
+    role: Role = Role.BRAND
+    brand_name: Optional[str] = None
+    password: str
+
+
+class UpdateUserRequest(BaseModel):
+    name: Optional[str] = None
+    role: Optional[Role] = None
+    brand_name: Optional[str] = None
+    password: Optional[str] = None
+
+
+class AdminUserResponse(BaseModel):
+    id: str
+    email: str
+    name: str = ""
+    role: Role
+    brand_name: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -239,6 +267,52 @@ def load_users() -> List[UserInDB]:
     return [UserInDB(**u) for u in _DEFAULT_SEED_USERS]
 
 
+def save_users(users: List[UserInDB]) -> None:
+    """Persist the user list to data/users.json atomically."""
+    USERS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "users": [
+            u.model_dump() if hasattr(u, "model_dump") else u.dict()
+            for u in users
+        ]
+    }
+    tmp_path = USERS_FILE.with_suffix(f".tmp.{os.getpid()}")
+    tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    tmp_path.replace(USERS_FILE)
+
+
+def resolve_user(identifier: str) -> Optional[UserInDB]:
+    """Resolve a user by shorthand handle, user ID, or email address (case-insensitive)."""
+    if not identifier:
+        return None
+    ident = identifier.strip().lower()
+    users = load_users()
+
+    # 1. Exact match on email
+    for u in users:
+        if u.email.strip().lower() == ident:
+            return u
+
+    # 2. Exact match on user ID
+    for u in users:
+        if u.id.strip().lower() == ident:
+            return u
+
+    # 3. Match user ID without 'user_' prefix (e.g. 'admin' -> 'user_admin', 'nike' -> 'user_nike')
+    for u in users:
+        uid = u.id.strip().lower()
+        if uid.startswith("user_") and uid[5:] == ident:
+            return u
+
+    # 4. Match email prefix before '@' (e.g. 'admin' -> 'admin@partgram.ai')
+    for u in users:
+        prefix = u.email.strip().lower().split("@")[0]
+        if prefix == ident:
+            return u
+
+    return None
+
+
 def get_user_by_email(email: str) -> Optional[UserInDB]:
     email_clean = email.strip().lower()
     for u in load_users():
@@ -254,8 +328,121 @@ def get_user_by_id(user_id: str) -> Optional[UserInDB]:
     return None
 
 
-def authenticate_user(email: str, password: str) -> Optional[User]:
-    user_db = get_user_by_email(email)
+def create_user(req: CreateUserRequest) -> UserInDB:
+    """Create a new user account, hash their password, and save to users.json."""
+    email_clean = req.email.strip().lower()
+    if not email_clean or "@" not in email_clean:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A valid email address is required",
+        )
+    if not req.password or len(req.password.strip()) < 4:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Password must be at least 4 characters long",
+        )
+
+    users = load_users()
+    for u in users:
+        if u.email.strip().lower() == email_clean:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"User with email '{req.email}' already exists",
+            )
+
+    prefix = email_clean.split("@")[0].replace(".", "_").replace("-", "_")
+    cand_id = f"user_{prefix}"
+    if any(u.id == cand_id for u in users):
+        cand_id = f"user_{prefix}_{uuid.uuid4().hex[:6]}"
+
+    new_user = UserInDB(
+        id=cand_id,
+        email=email_clean,
+        name=req.name.strip() if req.name else prefix.capitalize(),
+        role=req.role,
+        brand_name=req.brand_name.strip() if req.brand_name else None,
+        password_hash=hash_password(req.password.strip()),
+    )
+    users.append(new_user)
+    save_users(users)
+    return new_user
+
+
+def update_user(user_id: str, req: UpdateUserRequest, current_admin: Optional[User] = None) -> UserInDB:
+    """Update user profile or role. Blocks self-demotion if current_admin is demoting self."""
+    users = load_users()
+    target_idx = None
+    for idx, u in enumerate(users):
+        if u.id == user_id:
+            target_idx = idx
+            break
+
+    if target_idx is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"User '{user_id}' not found",
+        )
+
+    target_user = users[target_idx]
+
+    # Self-demotion check
+    if current_admin and current_admin.id == user_id:
+        if req.role is not None and req.role != Role.ADMIN:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Administrators cannot demote their own account",
+            )
+
+    updated_name = req.name.strip() if req.name is not None else target_user.name
+    updated_role = req.role if req.role is not None else target_user.role
+    updated_brand = req.brand_name if req.brand_name is not None else target_user.brand_name
+    updated_hash = (
+        hash_password(req.password.strip())
+        if req.password and req.password.strip()
+        else target_user.password_hash
+    )
+
+    updated_user = UserInDB(
+        id=target_user.id,
+        email=target_user.email,
+        name=updated_name,
+        role=updated_role,
+        brand_name=updated_brand,
+        password_hash=updated_hash,
+    )
+    users[target_idx] = updated_user
+    save_users(users)
+    return updated_user
+
+
+def delete_user(user_id: str, current_admin: Optional[User] = None) -> bool:
+    """Delete a user account. Blocks self-deletion if current_admin is deleting self."""
+    if current_admin and current_admin.id == user_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Administrators cannot delete their own account",
+        )
+
+    users = load_users()
+    target_idx = None
+    for idx, u in enumerate(users):
+        if u.id == user_id:
+            target_idx = idx
+            break
+
+    if target_idx is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"User '{user_id}' not found",
+        )
+
+    users.pop(target_idx)
+    save_users(users)
+    return True
+
+
+def authenticate_user(identifier: str, password: str) -> Optional[User]:
+    user_db = resolve_user(identifier)
     if not user_db:
         return None
     if not verify_password(password, user_db.password_hash):

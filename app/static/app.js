@@ -421,9 +421,10 @@ function collectionMenu(cid, tab) {
 
 function routeFromHash() {
   if (location.hash === "#/prompts") { if (state.view !== "prompts") openPromptLibrary(); return; }
+  if (location.hash === "#/users") { if (state.view !== "users") openUsersView(); return; }
   const r = parseCollRoute(location.hash);
   if (r) { if (state.view !== "coll" || state.coll?.cid !== r.cid || state.coll.tab !== r.tab) openCollection(r.cid, r.tab); }
-  else if (state.view === "coll" || state.view === "prompts") renderHome();
+  else if (state.view === "coll" || state.view === "prompts" || state.view === "users") renderHome();
 }
 window.addEventListener("hashchange", routeFromHash);
 
@@ -2298,17 +2299,20 @@ const SESSION_VIEWS = ["setup", "review", "eval", "recap"];
 function setView(v) {
   state.view = v;
   if (v !== "coll") state.coll = null;
-  if (!(v === "coll" || v === "prompts") && /^#\/(collections\/|prompts$)/.test(location.hash)) history.replaceState(null, "", location.pathname + location.search);
+  if (!(v === "coll" || v === "prompts" || v === "users") && /^#\/(collections\/|prompts$|users$)/.test(location.hash)) history.replaceState(null, "", location.pathname + location.search);
   const inside = SESSION_VIEWS.includes(v);
   $("#session-tabs").hidden = !inside;
   $(".layout").classList.toggle("wide", !inside);
-  $("#tab-home").classList.toggle("active", !inside && v !== "prompts");
+  $("#tab-home").classList.toggle("active", !inside && v !== "prompts" && v !== "users");
   $("#tab-prompts").classList.toggle("active", v === "prompts");
+  const tabUsers = $("#tab-users");
+  if (tabUsers) tabUsers.classList.toggle("active", v === "users");
   refreshCrumb();
   for (const name of SESSION_VIEWS) $(`#tab-${name}`).classList.toggle("active", v === name);
 }
 $("#tab-prompts").addEventListener("click", () => openPromptLibrary());
 $("#tab-home").addEventListener("click", () => renderHome());
+$("#tab-users")?.addEventListener("click", () => openUsersView());
 $("#tab-setup").addEventListener("click", () => { setView("setup"); clearInterval(state.timerId); renderSetup(); });
 $("#tab-recap").addEventListener("click", () => { setView("recap"); clearInterval(state.timerId); renderRecap(); });
 $("#tab-review").addEventListener("click", () => { setView("review"); state.card ? renderCard(state.card) : (main.innerHTML = '<p class="empty">Select a video.</p>'); });
@@ -2342,64 +2346,350 @@ async function createCollection(btn) {
   } catch (e) { btn.disabled = false; msg.textContent = `Not created: ${e.message}`; }
 }
 
-async function initAuth() {
-  const switcher = $("#user-switcher");
-  const badge = $("#role-badge");
-  if (!switcher) return;
+// --- Admin User Management View & Modals (FEAT-009) --------------------------
+
+async function openUsersView() {
+  if (!currentUser || currentUser.role !== "admin") {
+    renderHome();
+    return;
+  }
+  setView("users");
+  location.hash = "#/users";
+  await renderUsers();
+}
+
+async function renderUsers() {
+  setView("users");
+  main.innerHTML = `
+    <div class="users-head">
+      <div>
+        <h2>User Management</h2>
+        <p class="sub" style="font-size:13px;color:var(--body);margin:4px 0 0;">Manage platform users, assign brand affiliations and roles.</p>
+      </div>
+      <button id="btn-create-user" class="btn primary small">+ Create User</button>
+    </div>
+    <div class="users-table-wrap">
+      <table class="users-table">
+        <thead>
+          <tr>
+            <th>User ID</th>
+            <th>Name</th>
+            <th>Email</th>
+            <th>Role</th>
+            <th>Brand</th>
+            <th style="text-align:right;">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="users-table-body">
+          <tr><td colspan="6" style="text-align:center;padding:24px;">Loading users…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  `;
+
+  $("#btn-create-user")?.addEventListener("click", () => openUserModal());
 
   try {
-    const users = await api("/api/auth/users");
-    if (Array.isArray(users) && users.length) {
-      switcher.innerHTML = users.map((u) =>
-        `<option value="${esc(u.id)}" data-email="${esc(u.email)}" data-role="${esc(u.role)}">${esc(u.role.toUpperCase())}: ${esc(u.name || u.email)}</option>`
-      ).join("");
+    const users = await api("/api/admin/users");
+    const tbody = $("#users-table-body");
+    if (!tbody) return;
+    if (!users.length) {
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:24px;">No users found.</td></tr>';
+      return;
     }
-  } catch (_) {}
+    tbody.innerHTML = users.map(u => {
+      const isSelf = currentUser && currentUser.id === u.id;
+      return `
+        <tr data-user-id="${esc(u.id)}">
+          <td><code>${esc(u.id)}</code></td>
+          <td><b>${esc(u.name || "—")}</b></td>
+          <td>${esc(u.email)}</td>
+          <td><span class="chip ${esc(u.role)}">${esc(u.role.toUpperCase())}</span></td>
+          <td>${esc(u.brand_name || "—")}</td>
+          <td style="text-align:right;">
+            <div class="actions" style="justify-content: flex-end;">
+              <button class="btn ghost small btn-edit-user" data-id="${esc(u.id)}" data-name="${esc(u.name)}" data-email="${esc(u.email)}" data-role="${esc(u.role)}" data-brand="${esc(u.brand_name || "")}">Edit</button>
+              ${isSelf ? '<button class="btn ghost small" disabled title="Cannot delete your active account">Active</button>' : `<button class="btn ghost small btn-del-user" data-id="${esc(u.id)}" data-email="${esc(u.email)}" style="color:var(--danger)">Delete</button>`}
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join("");
 
-  const savedUserId = (() => { try { return localStorage.getItem("partgram_user_id") || "user_admin"; } catch (_) { return "user_admin"; } })();
-  if (switcher.querySelector(`option[value="${savedUserId}"]`)) {
-    switcher.value = savedUserId;
+    tbody.querySelectorAll(".btn-edit-user").forEach(btn => {
+      btn.addEventListener("click", () => openUserModal({
+        id: btn.dataset.id,
+        name: btn.dataset.name,
+        email: btn.dataset.email,
+        role: btn.dataset.role,
+        brand_name: btn.dataset.brand,
+      }));
+    });
+
+    tbody.querySelectorAll(".btn-del-user").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        if (!confirm(`Delete user ${btn.dataset.email}? This action cannot be undone.`)) return;
+        try {
+          await api(`/api/admin/users/${encodeURIComponent(btn.dataset.id)}`, { method: "DELETE" });
+          await renderUsers();
+        } catch (e) {
+          alert(`Failed to delete user: ${e.message}`);
+        }
+      });
+    });
+  } catch (err) {
+    const tbody = $("#users-table-body");
+    if (tbody) tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--danger);padding:24px;">Failed to load users: ${esc(err.message)}</td></tr>`;
+  }
+}
+
+function openUserModal(user = null) {
+  const modal = $("#user-modal");
+  const title = $("#user-modal-title");
+  const idInput = $("#user-form-id");
+  const emailInput = $("#user-form-email");
+  const nameInput = $("#user-form-name");
+  const roleSelect = $("#user-form-role");
+  const brandInput = $("#user-form-brand");
+  const pwInput = $("#user-form-pw");
+  const errorBanner = $("#user-form-error");
+
+  if (!modal) return;
+  if (errorBanner) { errorBanner.hidden = true; errorBanner.textContent = ""; }
+
+  if (user) {
+    title.textContent = `Edit User: ${user.name || user.email}`;
+    idInput.value = user.id;
+    emailInput.value = user.email;
+    emailInput.disabled = true;
+    nameInput.value = user.name || "";
+    roleSelect.value = user.role || "brand";
+    brandInput.value = user.brand_name || "";
+    pwInput.required = false;
+    pwInput.placeholder = "(Leave blank to keep existing password)";
+    pwInput.value = "";
+  } else {
+    title.textContent = "Create New User";
+    idInput.value = "";
+    emailInput.value = "";
+    emailInput.disabled = false;
+    nameInput.value = "";
+    roleSelect.value = "brand";
+    brandInput.value = "";
+    pwInput.required = true;
+    pwInput.placeholder = "At least 4 characters";
+    pwInput.value = "";
+  }
+  modal.hidden = false;
+}
+
+function closeUserModal() {
+  const modal = $("#user-modal");
+  if (modal) modal.hidden = true;
+}
+
+async function handleUserFormSubmit(e) {
+  e.preventDefault();
+  const idInput = $("#user-form-id");
+  const emailInput = $("#user-form-email");
+  const nameInput = $("#user-form-name");
+  const roleSelect = $("#user-form-role");
+  const brandInput = $("#user-form-brand");
+  const pwInput = $("#user-form-pw");
+  const errorBanner = $("#user-form-error");
+  const saveBtn = $("#btn-save-user");
+
+  const isEdit = !!idInput.value;
+  saveBtn.disabled = true;
+  if (errorBanner) errorBanner.hidden = true;
+
+  try {
+    if (isEdit) {
+      const payload = {
+        name: nameInput.value.trim(),
+        role: roleSelect.value,
+        brand_name: brandInput.value.trim() || null,
+      };
+      if (pwInput.value.trim()) payload.password = pwInput.value.trim();
+      await api(`/api/admin/users/${encodeURIComponent(idInput.value)}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    } else {
+      const payload = {
+        email: emailInput.value.trim(),
+        name: nameInput.value.trim(),
+        role: roleSelect.value,
+        brand_name: brandInput.value.trim() || null,
+        password: pwInput.value.trim(),
+      };
+      await api("/api/admin/users", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    }
+    closeUserModal();
+    await renderUsers();
+  } catch (err) {
+    if (errorBanner) {
+      errorBanner.textContent = err.message || "Failed to save user";
+      errorBanner.hidden = false;
+    }
+  } finally {
+    saveBtn.disabled = false;
+  }
+}
+
+// --- Interactive Authentication Gateway (FEAT-008) --------------------------
+
+async function initAuth() {
+  const badge = $("#role-badge");
+  const userDisplay = $("#user-display");
+  const btnLogout = $("#btn-logout");
+  const loginModal = $("#login-modal");
+  const loginForm = $("#login-form");
+  const loginError = $("#login-error");
+  const loginIdent = $("#login-ident");
+  const loginPw = $("#login-pw");
+  const tabUsers = $("#tab-users");
+  const tabPrompts = $("#tab-prompts");
+  const tabEval = $("#tab-eval");
+
+  function showLogin(show = true) {
+    if (loginModal) loginModal.hidden = !show;
+    if (show) {
+      if (loginError) { loginError.hidden = true; loginError.textContent = ""; }
+      loginIdent?.focus();
+    }
   }
 
-  async function switchUser(userId) {
+  function updateRoleUI() {
+    if (!currentUser) {
+      if (userDisplay) userDisplay.textContent = "";
+      if (badge) { badge.textContent = "SIGN IN"; badge.className = "chip muted"; }
+      if (tabPrompts) tabPrompts.hidden = true;
+      if (tabUsers) tabUsers.hidden = true;
+      if (tabEval) tabEval.hidden = true;
+      if (btnLogout) btnLogout.hidden = true;
+      return;
+    }
+
+    if (btnLogout) btnLogout.hidden = false;
+    const nameStr = currentUser.name || currentUser.email;
+    const brandStr = currentUser.brand_name ? ` (${currentUser.brand_name})` : "";
+    if (userDisplay) userDisplay.textContent = `${nameStr}${brandStr}`;
+
+    if (badge) {
+      badge.textContent = currentUser.role.toUpperCase();
+      badge.className = `chip ${currentUser.role}`;
+    }
+
+    const isAdmin = currentUser.role === "admin";
+    if (tabPrompts) tabPrompts.hidden = !isAdmin;
+    if (tabUsers) tabUsers.hidden = !isAdmin;
+    if (tabEval) tabEval.hidden = !isAdmin;
+  }
+
+  async function handleLogin(ident, pw) {
+    if (loginError) loginError.hidden = true;
     try {
-      const opt = switcher.querySelector(`option[value="${userId}"]`);
-      const email = opt ? opt.dataset.email : (userId === "user_admin" ? "admin@partgram.ai" : "brand@nike.la");
       const res = await api("/api/auth/login", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email: email || "admin@partgram.ai", password: "partgram123" }),
+        body: JSON.stringify({ username: ident, password: pw }),
       });
       currentAuthToken = res.access_token;
       currentUser = res.user;
       try {
         localStorage.setItem("partgram_token", currentAuthToken);
         localStorage.setItem("partgram_user", JSON.stringify(currentUser));
-        localStorage.setItem("partgram_user_id", userId);
+        localStorage.setItem("partgram_user_id", currentUser.id);
+      } catch (_) {}
+
+      showLogin(false);
+      updateRoleUI();
+
+      if (state.view === "home") renderHome();
+      else if (state.view === "users") {
+        if (currentUser.role === "admin") renderUsers();
+        else renderHome();
+      } else if (state.view === "prompts") {
+        if (currentUser.role === "admin") openPromptLibrary();
+        else renderHome();
+      }
+    } catch (err) {
+      if (loginError) {
+        loginError.textContent = err.message || "Invalid credentials";
+        loginError.hidden = false;
+      }
+    }
+  }
+
+  // Quick fill chips
+  document.querySelectorAll(".demo-chips .chip-btn").forEach((chipBtn) => {
+    chipBtn.addEventListener("click", () => {
+      if (loginIdent) loginIdent.value = chipBtn.dataset.user;
+      if (loginPw) loginPw.value = chipBtn.dataset.pw;
+      handleLogin(chipBtn.dataset.user, chipBtn.dataset.pw);
+    });
+  });
+
+  // Login form submit
+  loginForm?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    handleLogin(loginIdent.value.trim(), loginPw.value.trim());
+  });
+
+  // Logout button
+  btnLogout?.addEventListener("click", () => {
+    currentAuthToken = "";
+    currentUser = null;
+    try {
+      localStorage.removeItem("partgram_token");
+      localStorage.removeItem("partgram_user");
+      localStorage.removeItem("partgram_user_id");
+    } catch (_) {}
+    updateRoleUI();
+    showLogin(true);
+    main.innerHTML = '<p class="empty">Please sign in to access PartGram.</p>';
+  });
+
+  // User modal dialog wiring
+  $("#btn-close-user-modal")?.addEventListener("click", closeUserModal);
+  $("#btn-cancel-user")?.addEventListener("click", closeUserModal);
+  $("#user-form")?.addEventListener("submit", handleUserFormSubmit);
+
+  // Check existing session or authenticate default demo session
+  if (currentAuthToken) {
+    try {
+      const me = await api("/api/auth/me");
+      currentUser = me;
+      try { localStorage.setItem("partgram_user", JSON.stringify(currentUser)); } catch (_) {}
+      updateRoleUI();
+    } catch (_) {
+      currentAuthToken = "";
+      currentUser = null;
+      try {
+        localStorage.removeItem("partgram_token");
+        localStorage.removeItem("partgram_user");
       } catch (_) {}
       updateRoleUI();
-      if (state.view === "home") renderHome();
-      else if (state.view === "prompts" && currentUser.role !== "admin") renderHome();
-    } catch (e) {
-      console.warn("Auth switch failed:", e);
+      showLogin(true);
+      main.innerHTML = '<p class="empty">Please sign in to access PartGram.</p>';
+    }
+  } else {
+    // Check if auto-seed user ID exists or show login
+    const savedUserId = (() => { try { return localStorage.getItem("partgram_user_id"); } catch (_) { return null; } })();
+    if (savedUserId) {
+      await handleLogin(savedUserId, "partgram123");
+    } else {
+      updateRoleUI();
+      showLogin(true);
+      main.innerHTML = '<p class="empty">Please sign in to access PartGram.</p>';
     }
   }
-
-  function updateRoleUI() {
-    if (!currentUser) return;
-    if (badge) {
-      badge.textContent = currentUser.role.toUpperCase();
-      badge.className = `chip ${currentUser.role}`;
-    }
-    const isAdmin = currentUser.role === "admin";
-    const tabPrompts = $("#tab-prompts");
-    if (tabPrompts) tabPrompts.hidden = !isAdmin;
-    const tabEval = $("#tab-eval");
-    if (tabEval) tabEval.hidden = !isAdmin;
-  }
-
-  switcher.addEventListener("change", (e) => switchUser(e.target.value));
-  await switchUser(switcher.value || "user_admin");
 }
 
 initAuth();

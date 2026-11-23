@@ -2,10 +2,10 @@
   "sprint_id": "sprint-3",
   "title": "Interactive Authentication Gateway and Admin User Management Suite",
   "goal": "Deliver a production-ready authentication gateway modal with username/email & password login, session persistence, top navigation user status with logout, full admin user management suite (CRUD operations for accounts, role assignment, and self-lockout safeguards), and complete offline test coverage.",
-  "status": "planned",
+  "status": "qa_review",
   "branch": "sprint/sprint-3",
   "created_at": "2026-11-23T23:02:28.585835+00:00",
-  "updated_at": "2026-11-23T23:02:52.743740+00:00",
+  "updated_at": "2026-11-23T23:13:11.745162+00:00",
   "features": [
     "FEAT-008",
     "FEAT-009"
@@ -17,7 +17,7 @@
       "title": "Flexible User Identifier Resolution and User Management Backend Repository",
       "description": "Update app/auth.py with resolve_user(identifier) matching handle, user ID, or email. Define CreateUserRequest, UpdateUserRequest, and AdminUserResponse models. Implement atomic persistence helpers save_users, create_user, update_user, and delete_user with self-lockout check blocking active admin self-demotion or self-deletion.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "pending",
+      "status": "dev_complete",
       "target_files": [
         "app/auth.py",
         "data/users.json",
@@ -34,7 +34,7 @@
         "tests/test_auth_login_ui_offline.py::test_resolve_user_by_handle_and_email",
         "tests/test_user_management_offline.py::test_repository_crud_and_self_lockout"
       ],
-      "dev_notes": ""
+      "dev_notes": "Implemented resolve_user, CreateUserRequest, UpdateUserRequest, AdminUserResponse, save_users, create_user, update_user, delete_user with self-lockout checks. Unit tests passed."
     },
     {
       "id": "TASK-3-02",
@@ -42,7 +42,7 @@
       "title": "Administrative User Management REST Endpoints and RBAC Protection",
       "description": "In app/main.py, implement /api/admin/users endpoints (GET, POST, PUT, DELETE) guarded by Depends(auth.require_admin). Exclude password hashes from response models. Update /api/auth/login and /api/auth/token to authenticate via resolve_user. Reject unauthorized requests with 401/403 and self-deletion with 400.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "pending",
+      "status": "dev_complete",
       "target_files": [
         "app/main.py",
         "app/auth.py",
@@ -63,7 +63,7 @@
         "tests/test_user_management_offline.py::test_admin_create_update_delete_user_api",
         "tests/test_user_management_offline.py::test_admin_self_deletion_prevented"
       ],
-      "dev_notes": ""
+      "dev_notes": "Implemented /api/admin/users GET, POST, PUT, DELETE guarded by require_admin. Excluded password hashes. Added full offline tests in test_user_management_offline.py."
     },
     {
       "id": "TASK-3-03",
@@ -71,7 +71,7 @@
       "title": "Interactive Login Gateway Modal and Session Logout UI",
       "description": "In app/static/index.html and app/static/style.css, replace the prototype switcher with top navigation user status display and Log Out button. Build #login-modal with username/email input, password input, error banner, and quick-fill demo chips. In app/static/app.js, implement checkAuthOnLoad, showLoginModal, handleLoginSubmit, and handleLogout.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "pending",
+      "status": "dev_complete",
       "target_files": [
         "app/static/index.html",
         "app/static/style.css",
@@ -92,7 +92,7 @@
         "tests/test_auth_login_ui_offline.py::test_login_modal_and_logout_ui_elements",
         "tests/test_auth_login_ui_offline.py::test_api_login_shorthand_and_email"
       ],
-      "dev_notes": ""
+      "dev_notes": "Implemented #login-modal, demo chips, topbar logout button, and session lifecycle management in app.js and index.html. Tests passed."
     },
     {
       "id": "TASK-3-04",
@@ -100,7 +100,7 @@
       "title": "Admin Users Management Frontend Panel and Role Controls",
       "description": "Add #tab-users to top navigation bar visible exclusively to Admin users. In app/static/index.html, build #view-users with user data table and user creation modal dialog. In app/static/app.js, implement renderUsers, handleCreateUser, handleEditUserRole, and handleDeleteUser. Ensure Brand users never see Users tab or access panel.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "pending",
+      "status": "dev_complete",
       "target_files": [
         "app/static/index.html",
         "app/static/style.css",
@@ -121,7 +121,7 @@
       "test_requirements": [
         "tests/test_sessions_ui.py::test_admin_users_tab_and_management_view"
       ],
-      "dev_notes": ""
+      "dev_notes": "Implemented #tab-users, #user-modal, and admin user management panel in app.js and index.html. test_admin_users_tab_and_management_view passed."
     },
     {
       "id": "TASK-3-05",
@@ -129,7 +129,7 @@
       "title": "QA Conftest Isolation, Integration Suite, and Invariant Verification",
       "description": "Update tests/conftest.py with temporary users.json isolation so test mutations do not corrupt seed users. Write comprehensive tests in tests/test_auth_login_ui_offline.py and tests/test_user_management_offline.py. Verify all 323+ offline tests pass with zero failures and all repository invariants remain strictly preserved.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "pending",
+      "status": "dev_complete",
       "target_files": [
         "tests/conftest.py",
         "tests/test_auth_login_ui_offline.py",
@@ -150,7 +150,7 @@
         "pytest -q tests/test_user_management_offline.py",
         "pytest -q tests"
       ],
-      "dev_notes": ""
+      "dev_notes": "Verified conftest.py test isolation, test_auth_login_ui_offline.py, test_user_management_offline.py, and full suite (348 passed). All invariants preserved."
     }
   ],
   "qa_results": {

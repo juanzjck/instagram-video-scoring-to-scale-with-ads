@@ -9,7 +9,7 @@ import zipfile
 from datetime import datetime, timezone
 from typing import Literal, Optional
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import FileResponse, PlainTextResponse
 from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
@@ -157,8 +157,8 @@ def _check_current_session_access(current_user: Optional[auth.User]):
 
 @app.post("/api/auth/login", response_model=auth.Token)
 def login_json(req: auth.LoginRequest):
-    """Authenticate with JSON payload and return JWT token."""
-    user = auth.authenticate_user(req.email, req.password)
+    """Authenticate with JSON payload (email or username) and return JWT token."""
+    user = auth.authenticate_user(req.identifier, req.password)
     if not user:
         raise HTTPException(401, "Invalid email or password")
     token = auth.create_access_token(user)
@@ -171,14 +171,14 @@ async def login_token(request: Request):
     content_type = request.headers.get("content-type", "")
     if "application/json" in content_type:
         body = await request.json()
-        email = body.get("email") or body.get("username", "")
+        ident = body.get("username") or body.get("email", "")
         password = body.get("password", "")
     else:
         form = await request.form()
-        email = form.get("username") or form.get("email", "")
+        ident = form.get("username") or form.get("email", "")
         password = form.get("password", "")
 
-    user = auth.authenticate_user(str(email or "").strip(), str(password or ""))
+    user = auth.authenticate_user(str(ident or "").strip(), str(password or ""))
     if not user:
         raise HTTPException(401, "Invalid email or password")
     token = auth.create_access_token(user)
@@ -198,6 +198,56 @@ def list_auth_users():
         auth.User(id=u.id, email=u.email, name=u.name, role=u.role, brand_name=u.brand_name)
         for u in auth.load_users()
     ]
+
+
+# --- Admin User Management Endpoints (FEAT-009) ------------------------------
+
+@app.get("/api/admin/users", response_model=list[auth.AdminUserResponse])
+def admin_list_users(_user: auth.User = Depends(auth.require_admin)):
+    """List all registered users. Admin-only."""
+    return [
+        auth.AdminUserResponse(
+            id=u.id,
+            email=u.email,
+            name=u.name,
+            role=u.role,
+            brand_name=u.brand_name,
+        )
+        for u in auth.load_users()
+    ]
+
+
+@app.post("/api/admin/users", response_model=auth.AdminUserResponse, status_code=status.HTTP_201_CREATED)
+def admin_create_user(body: auth.CreateUserRequest, _user: auth.User = Depends(auth.require_admin)):
+    """Create a new user account with role assignment. Admin-only."""
+    new_user = auth.create_user(body)
+    return auth.AdminUserResponse(
+        id=new_user.id,
+        email=new_user.email,
+        name=new_user.name,
+        role=new_user.role,
+        brand_name=new_user.brand_name,
+    )
+
+
+@app.put("/api/admin/users/{user_id}", response_model=auth.AdminUserResponse)
+def admin_update_user(user_id: str, body: auth.UpdateUserRequest, current_admin: auth.User = Depends(auth.require_admin)):
+    """Update user profile, role, or credentials. Blocks admin self-demotion."""
+    updated = auth.update_user(user_id, body, current_admin=current_admin)
+    return auth.AdminUserResponse(
+        id=updated.id,
+        email=updated.email,
+        name=updated.name,
+        role=updated.role,
+        brand_name=updated.brand_name,
+    )
+
+
+@app.delete("/api/admin/users/{user_id}")
+def admin_delete_user(user_id: str, current_admin: auth.User = Depends(auth.require_admin)):
+    """Delete a user account. Blocks admin self-deletion."""
+    auth.delete_user(user_id, current_admin=current_admin)
+    return {"ok": True, "deleted": user_id}
 
 
 @app.get("/api/dataset")
