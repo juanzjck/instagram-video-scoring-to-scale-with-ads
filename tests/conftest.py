@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from app import auth
+from app import auth, config
 from app.auth import Role, User
 from app.main import app
 
@@ -85,9 +85,19 @@ def brand_adidas_client(brand_adidas_headers: dict[str, str]) -> TestClient:
 
 
 @pytest.fixture(autouse=True)
+def isolate_users_file(tmp_path, monkeypatch):
+    """Isolate users.json in a temp directory so tests mutating users never touch repo data."""
+    test_users_file = tmp_path / "users.json"
+    orig_users_file = config.ROOT / "data" / "users.json"
+    if orig_users_file.exists():
+        test_users_file.write_text(orig_users_file.read_text(encoding="utf-8"), encoding="utf-8")
+    monkeypatch.setattr(auth, "USERS_FILE", test_users_file)
+
+
+@pytest.fixture(autouse=True)
 def auto_auth_for_legacy_tests(request: pytest.FixtureRequest):
     """Automatically authenticate legacy tests as Admin, while preserving strict auth in test_auth_rbac_offline."""
-    if any(k in request.module.__name__ for k in ("test_auth_rbac", "test_mandated_prompt", "test_normal_user_pipeline", "test_blind_review", "test_admin_session_parity")):
+    if any(k in request.module.__name__ for k in ("test_auth_rbac", "test_auth_login_ui", "test_user_management", "test_mandated_prompt", "test_normal_user_pipeline", "test_blind_review", "test_admin_session_parity")):
         yield
         return
 

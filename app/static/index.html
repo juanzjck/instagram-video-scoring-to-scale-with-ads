@@ -12,6 +12,7 @@
   <nav class="tabs" role="tablist">
     <button id="tab-home" class="tab active" role="tab">Sessions</button>
     <button id="tab-prompts" class="tab" role="tab">Prompts</button>
+    <button id="tab-users" class="tab" role="tab" hidden>Users</button>
   </nav>
   <nav class="tabs" id="session-tabs" role="tablist" aria-label="Inside the open session" hidden>
     <span id="crumb" class="crumb"></span>
@@ -21,13 +22,11 @@
     <button id="tab-recap" class="tab" role="tab">Recap</button>
   </nav>
   <div class="controls">
-    <div class="user-role-control">
-      <select id="user-switcher" class="user-switcher" aria-label="Select User Role">
-        <option value="user_admin">ADMIN: System Administrator</option>
-        <option value="user_nike">BRAND: Nike Brand Manager</option>
-        <option value="user_adidas">BRAND: Adidas Brand Manager</option>
-      </select>
+    <div class="user-role-control" id="auth-status">
+      <span id="user-display" class="user-display"></span>
       <span id="role-badge" class="chip admin">ADMIN</span>
+      <button id="btn-logout" class="btn ghost small" title="Log Out">Log Out</button>
+      <select id="user-switcher" class="user-switcher" aria-label="Select User Role" style="display:none"></select>
     </div>
     <label>Reviewer <input id="reviewer" type="text" placeholder="your name" autocomplete="off"></label>
     <fieldset class="mode" aria-label="Review mode">
@@ -46,6 +45,69 @@
     <ul id="video-list"></ul>
   </aside>
   <main id="main" aria-live="polite"><p class="empty">Loading…</p></main>
+</div>
+
+<div id="login-modal" class="modal-backdrop" hidden>
+  <div class="modal login-dialog">
+    <div class="modal-head">
+      <div class="brand"><span class="dot"></span>PartGram <span class="sub">authentication</span></div>
+      <h2>Sign in to PartGram</h2>
+    </div>
+    <form id="login-form">
+      <div id="login-error" class="alert error" hidden></div>
+      <label for="login-ident">Username or Email
+        <input id="login-ident" type="text" placeholder="e.g. admin, nike, or admin@partgram.ai" required autocomplete="username">
+      </label>
+      <label for="login-pw">Password
+        <input id="login-pw" type="password" placeholder="••••••••" required autocomplete="current-password">
+      </label>
+      <div class="demo-chips">
+        <span class="demo-label">Quick fill:</span>
+        <button type="button" class="chip-btn" data-user="admin" data-pw="partgram123">Admin</button>
+        <button type="button" class="chip-btn" data-user="nike" data-pw="partgram123">Nike Brand</button>
+        <button type="button" class="chip-btn" data-user="adidas" data-pw="partgram123">Adidas Brand</button>
+      </div>
+      <div class="modal-actions">
+        <button type="submit" id="btn-login-submit" class="btn primary">Sign In</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="user-modal" class="modal-backdrop" hidden>
+  <div class="modal user-dialog">
+    <div class="modal-head">
+      <h3 id="user-modal-title">Create New User</h3>
+      <button type="button" class="btn-close" id="btn-close-user-modal" aria-label="Close dialog">×</button>
+    </div>
+    <form id="user-form">
+      <div id="user-form-error" class="alert error" hidden></div>
+      <input type="hidden" id="user-form-id">
+      <label for="user-form-email">Email Address
+        <input id="user-form-email" type="email" placeholder="user@brand.la" required>
+      </label>
+      <label for="user-form-name">Full Name
+        <input id="user-form-name" type="text" placeholder="Jane Doe">
+      </label>
+      <label for="user-form-role">Role
+        <select id="user-form-role">
+          <option value="brand">Brand</option>
+          <option value="admin">Administrator</option>
+          <option value="tester">Tester</option>
+        </select>
+      </label>
+      <label for="user-form-brand">Brand Name (for brand users)
+        <input id="user-form-brand" type="text" placeholder="e.g. Puma, Nike">
+      </label>
+      <label for="user-form-pw">Password
+        <input id="user-form-pw" type="password" placeholder="At least 4 characters" required>
+      </label>
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" id="btn-cancel-user">Cancel</button>
+        <button type="submit" class="btn primary" id="btn-save-user">Save User</button>
+      </div>
+    </form>
+  </div>
 </div>
 
 <script src="/static/app.js?v=39"></script>

@@ -50,6 +50,28 @@ def test_role_switcher_ui_elements():
     assert "Authorization" in js
 
 
+def test_admin_users_tab_and_management_view():
+    """Verify Users tab, user modal, and admin management logic in static UI files."""
+    html = _static("index.html")
+    assert 'id="tab-users"' in html
+    assert 'id="user-modal"' in html
+    assert 'id="user-form"' in html
+    assert 'id="user-form-email"' in html
+    assert 'id="user-form-role"' in html
+    assert 'id="user-form-brand"' in html
+    assert 'id="user-form-pw"' in html
+
+    js = _static("app.js")
+    assert "openUsersView" in js
+    assert "renderUsers" in js
+    assert "openUserModal" in js
+    assert "handleUserFormSubmit" in js
+    assert "/api/admin/users" in js
+    if shutil.which("node"):
+        p = subprocess.run(["node", "--check", str(STATIC / "app.js")], capture_output=True, text=True)
+        assert p.returncode == 0, p.stderr
+
+
 def test_parent_and_child_data_the_screens_are_built_from(uploads):
     cid = collection.create(SRC, "QA", 2)["id"]
     c = TestClient(app)
