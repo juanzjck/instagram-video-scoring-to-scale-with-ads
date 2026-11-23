@@ -15,6 +15,7 @@ c_001,@stylist_bob,45000,5.1,Fashion,men,18-24,US,trendy
 
 VALID_VIDEOS_CSV = b"""video_id,campaign_id,creator_id,post_url,posted_at,duration_s,hours_since_post,views,reach,likes,comments,shares,saved,total_interactions,avg_watch_time_ms,skip_rate_pct,caption
 vid_blind_01,blind_camp_2026,c_001,https://instagram.com/p/789,2026-09-05T12:00:00,25,72,15000,11000,800,80,50,40,970,18000,6.5,Leather jacket unboxing!
+vid_blind_02,blind_camp_2026,c_001,https://instagram.com/p/790,2026-09-05T12:00:00,25,72,16000,11500,850,85,55,45,1035,17500,7.0,Denim jacket unboxing!
 """
 
 
@@ -55,7 +56,7 @@ def test_blind_review_link_generation_and_validation(admin_client, unauth_client
     assert v_res.status_code == 200
     v_data = v_res.json()
     assert v_data["reviewer"] == "Tester Alice"
-    assert len(v_data["videos"]) == 1
+    assert len(v_data["videos"]) == 2
     assert v_data["videos"][0]["video_id"] == "vid_blind_01"
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import pytest
 from fastapi.testclient import TestClient
 
@@ -92,6 +93,21 @@ def isolate_users_file(tmp_path, monkeypatch):
     if orig_users_file.exists():
         test_users_file.write_text(orig_users_file.read_text(encoding="utf-8"), encoding="utf-8")
     monkeypatch.setattr(auth, "USERS_FILE", test_users_file)
+
+
+@pytest.fixture(autouse=True)
+def cleanup_test_sessions():
+    """Clean up any sessions created in config.UPLOADS during a test so tests do not pollute disk."""
+    if not config.UPLOADS.exists():
+        yield
+        return
+    before = set(p.name for p in config.UPLOADS.iterdir())
+    yield
+    after = set(p.name for p in config.UPLOADS.iterdir())
+    for sid in after - before:
+        p = config.UPLOADS / sid
+        if p.is_dir():
+            shutil.rmtree(p, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)

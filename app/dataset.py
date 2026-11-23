@@ -286,6 +286,8 @@ def clean(tables):
     for name in REQUIRED_FILES:
         if not out[name]:
             err(name, None, None, f"add at least one row to {SCHEMA[name]['title']}")
+    if len(out.get("videos.csv", [])) < 2:
+        err("videos.csv", None, None, "a session must have at least 2 videos")
     if len(out["campaigns.csv"]) > 1:
         err("campaigns.csv", None, None, "a session holds one campaign: start a new session for each other campaign")
     campaign_id = out["campaigns.csv"][0]["campaign_id"] if out["campaigns.csv"] else ""
@@ -394,11 +396,29 @@ def campaign_name(form):
     return " · ".join(x for x in (str(r.get("brand") or "").strip(), str(r.get("campaign_id") or "").strip()) if x) or None
 
 
+def _session_video_count(session):
+    form = session.get("form") or {}
+    v_form = _filled(form.get("videos.csv"))
+    if v_form:
+        return v_form
+    sid = session.get("id")
+    if sid:
+        vids_path = config.UPLOADS / sid / "videos.csv"
+        if vids_path.exists():
+            try:
+                lines = [l for l in vids_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+                return max(0, len(lines) - 1)
+            except Exception:
+                pass
+    return 0
+
+
 def _summary(session, details=False):
     form = session.get("form", {})
+    vid_count = _session_video_count(session)
     out = {k: session.get(k) for k in ("id", "name", "created_at", "updated_at", "generated_at", "collection", "owner_id")} | {
         "generated": bool(session.get("generated_at") or session.get("generated")),
-        "videos_in_form": _filled(form.get("videos.csv"))}
+        "videos_in_form": vid_count}
     if details:                              # what the session list shows when a row is expanded
         folder = config.UPLOADS / session["id"]
         runs = folder / "runs"
@@ -522,6 +542,7 @@ def list_sessions(owner_id=None):
         return []
     out = [_summary(_load_session(f), details=True) for f in config.UPLOADS.iterdir()
            if f.is_dir() and config.DATASET_ID_RE.match(f.name)]
+    out = [s for s in out if s.get("videos_in_form") != 1]
     if owner_id:
         out = [s for s in out if s.get("owner_id") == owner_id]
     return sorted(out, key=lambda s: s["updated_at"] or s["id"], reverse=True)
