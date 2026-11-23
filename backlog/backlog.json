@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-11-23T04:57:04.464914+00:00",
+  "updated_at": "2026-11-23T05:19:59.077316+00:00",
   "features": [
     {
       "id": "FEAT-001",
@@ -37,9 +37,9 @@
       "id": "FEAT-002",
       "title": "Admin Session Execution Parity & Superuser Lifecycle Management",
       "description": "Ensure Admin users maintain 100% operational parity to execute and manage the end-to-end session lifecycle (dataset creation/upload, media ingestion, Whisper transcription, vision calls, LLM scoring, review card decisions, recap generation, and ground truth evaluation) across all sessions with unrestricted superuser access.",
-      "status": "in_sprint",
+      "status": "completed",
       "created_at": "2026-11-23T04:40:35.796878+00:00",
-      "updated_at": "2026-11-23T04:57:04.425371+00:00",
+      "updated_at": "2026-11-23T05:19:59.059815+00:00",
       "deliberation": {
         "dev1_perspective": "Senior Dev 1 (Architecture & Pipeline): Admin users must retain unrestricted superuser execution rights across the entire session lifecycle. Architecture ensures Admin privileges strictly subsume all Brand capabilities: creating sessions (via synthetic generation, CSV upload, or zip file), running pipeline stages in app/pipeline.py (media processing, Whisper transcripts, vision calls, scoring, rule guards, recap generation), and recording decisions in app/main.py. In uploads/<session_id>/session.json, Admin can manage and execute sessions regardless of owner_id, and sessions created by Admin can optionally be attributed to a target brand or default to global admin ownership. Caching in runs/<video_id>/ respects force=true re-runs initiated by Admin without breaking existing review cards. UI in app/static/ must provide Admin with the complete operational execution workbench (dataset loader, stage runners, review cards, recap generator) alongside administrative tools.",
         "dev2_perspective": "Senior Dev 2 (Invariants & Guardrails): All system invariants must remain inviolable during Admin-initiated session runs. The post-model rule guard (< 48h, reach < 1,000, missing core metric -> DEFER_TO_HUMAN) runs deterministically in code for Admin runs exactly as for Brand runs. The blank-is-not-zero rule holds strictly: missing metrics remain None end-to-end. Untrusted inputs (such as Admin review notes or dataset custom text) must continue to pass through the injection defense in app/guard.py. Ground truth answer keys remain cryptographically locked (SHA-256) and strictly isolated from the scoring pipeline so scoring code never has access to answers. Multi-provider execution via app/llm.py must allow Admin to switch providers/models (Claude, OpenAI, Gemini, Ollama) while maintaining clean provider abstraction and zero sampling parameter leakage.",
@@ -69,9 +69,9 @@
       "id": "FEAT-003",
       "title": "Blind Manual Review Shareable Links for Testers",
       "description": "Allow Admin users to generate secure, shareable review links for external testers to perform blind manual reviews of session videos without seeing pipeline results (AI score, verdict, explanation, or prompt metadata), logging unbiased human decisions directly into the evaluation pipeline.",
-      "status": "in_sprint",
+      "status": "completed",
       "created_at": "2026-11-23T04:50:07.022694+00:00",
-      "updated_at": "2026-11-23T04:57:04.438381+00:00",
+      "updated_at": "2026-11-23T05:19:59.066161+00:00",
       "deliberation": {
         "dev1_perspective": "Senior Dev 1 (Architecture & Pipeline): Implement tokenized review link generation in app/auth.py and app/main.py (POST /api/sessions/{session_id}/review-links) with configurable expiration and tester tags. Expose dedicated blind review endpoints: GET /review/blind/{token} (standalone lightweight review UI), GET /api/blind-review/{token}/videos, GET /api/blind-review/{token}/videos/{video_id}/card, and POST /api/blind-review/{token}/videos/{video_id}/decision. The blind card serializer completely omits all AI results (score, verdict, model reasoning, spoken summary, prompt metadata) at the backend API level so no pipeline outputs leak over the network. Decisions are written to runs/decisions.jsonl with mode='blind_card', capturing unbiased human decisions, elapsed time, and reviewer notes to directly feed app/evaluate.py.",
         "dev2_perspective": "Senior Dev 2 (Invariants & Guardrails): Enforce absolute data leakage prevention: AI scores, verdicts, and prompt templates are stripped on the server, not just hidden in CSS/JS. Ground truth answer keys and evaluation metrics are strictly forbidden from blind review endpoints (403 Forbidden). Tester decision notes must pass through app/guard.py injection screening before writing to decisions.jsonl. The blank-is-not-zero invariant must be strictly preserved: missing metrics in the blind review card remain None and display as 'not available'. Signed HMAC/JWT review tokens must enforce expiration and restrict access solely to the designated session.",
@@ -103,9 +103,9 @@
       "id": "FEAT-004",
       "title": "Admin-Mandated Production Pipeline Prompt Configuration",
       "description": "Allow Admin users to designate and enforce a global production prompt version (from the validated P6-family prompt library) that all non-admin users (such as Brand users) will strictly use when executing the scoring pipeline, preventing unauthorized prompt overrides and ensuring quality governance.",
-      "status": "in_sprint",
+      "status": "completed",
       "created_at": "2026-11-23T04:53:00.331776+00:00",
-      "updated_at": "2026-11-23T04:57:04.452722+00:00",
+      "updated_at": "2026-11-23T05:19:59.071566+00:00",
       "deliberation": {
         "dev1_perspective": "Senior Dev 1 (Architecture & Pipeline): Extend uploads/_prompts/library.json to persist system_default_prompt managed via Admin-only endpoint POST /api/prompt-versions/set-production. In app/prompt_versions.py, update default prompt resolution so sessions and pipeline execution default to this designated production prompt. In app/main.py, enforce that non-admin (Brand) users calling /api/videos/{video_id}/process or /api/process-all run strictly with the Admin-mandated prompt; reject or ignore custom prompt query overrides from non-admin callers (HTTP 403 Forbidden). In app/static/, provide an Admin control to 'Set as Production Prompt' and render a locked prompt badge for Brand users showing the active production version.",
         "dev2_perspective": "Senior Dev 2 (Invariants & Guardrails): Enforce prompt immutability and adoption gating: P5 cannot be set as the production prompt (fixed text-only baseline). A prompt version can only be designated as production if it has passed adoption validation (beats baseline) or includes a logged admin override reason (>= 10 characters). Pipeline execution with the production prompt must strictly respect all repo invariants: blank-is-not-zero, post-model rule guards (< 48h, reach < 1,000 -> DEFER_TO_HUMAN), and prompt injection screening in app/guard.py. Cache keys under score_<prompt_id>.json remain version-isolated.",
@@ -138,9 +138,9 @@
       "id": "FEAT-005",
       "title": "Normal User Dataset Upload & Admin-Prompt Pipeline Execution",
       "description": "Enable normal (Brand) users to upload campaign datasets through a streamlined interface and execute the end-to-end scoring pipeline automatically bound to the Admin-mandated production prompt, with strict tenant isolation, data contract validation, and zero access to prompt editing or ground truth.",
-      "status": "in_sprint",
+      "status": "completed",
       "created_at": "2026-11-23T04:54:37.271935+00:00",
-      "updated_at": "2026-11-23T04:57:04.464892+00:00",
+      "updated_at": "2026-11-23T05:19:59.077279+00:00",
       "deliberation": {
         "dev1_perspective": "Senior Dev 1 (Architecture & Pipeline): Build a self-service upload and pipeline execution flow in app/main.py and app/static/. When a authenticated Brand user creates a session via POST /api/sessions/create or uploads CSVs via POST /api/sessions/{session_id}/upload, the session is created under uploads/<session_id>/ tagged with owner_id and automatically initialized with prompts.active set to pv.system_default() (the Admin production prompt). Normal users can trigger full processing via POST /api/videos/{video_id}/process or POST /api/process-all without supplying prompt parameters. Provide live pipeline progress polling via GET /api/sessions/{session_id}/status and render the review deck. In app/static/, present a dedicated Brand view with dataset validation feedback, an informative 'Enforced Production Prompt' indicator, pipeline execution controls, and review card navigation, while hiding all prompt tuning, ground truth, and admin settings.",
         "dev2_perspective": "Senior Dev 2 (Invariants & Guardrails): Strictly enforce repo invariants throughout the normal user journey: 1. Invariant tenant isolation: Brand users can only access and run sessions matching their owner_id. 2. Prompt enforcement: Pipeline execution strictly uses the Admin-mandated prompt; passing custom prompt parameters returns HTTP 403 Forbidden. 3. Data contract: Uploaded CSVs must conform strictly to data-template headers with blank-is-not-zero (missing values remain None). 4. Post-model rule guard (< 48h, reach < 1,000, missing metrics -> DEFER_TO_HUMAN) executes in code. 5. Injection defense: Dataset captions, comments, and reviewer notes are screened via app/guard.py. 6. Ground truth isolation: Normal users are strictly barred from ground truth routes.",

@@ -1,16 +1,16 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-11-23T04:57:04.464914+00:00*
+*Last updated: 2026-11-23T05:19:59.077316+00:00*
 
 ## Summary
 
 | ID | Title | Status | Sprint | Criteria |
 | :--- | :--- | :--- | :--- | :--- |
 | **FEAT-001** | Role-Based Access Control: Brand vs Admin User Roles | `completed` | sprint-1 | 7 criteria |
-| **FEAT-002** | Admin Session Execution Parity & Superuser Lifecycle Management | `in_sprint` | sprint-2 | 8 criteria |
-| **FEAT-003** | Blind Manual Review Shareable Links for Testers | `in_sprint` | sprint-2 | 8 criteria |
-| **FEAT-004** | Admin-Mandated Production Pipeline Prompt Configuration | `in_sprint` | sprint-2 | 8 criteria |
-| **FEAT-005** | Normal User Dataset Upload & Admin-Prompt Pipeline Execution | `in_sprint` | sprint-2 | 9 criteria |
+| **FEAT-002** | Admin Session Execution Parity & Superuser Lifecycle Management | `completed` | sprint-2 | 8 criteria |
+| **FEAT-003** | Blind Manual Review Shareable Links for Testers | `completed` | sprint-2 | 8 criteria |
+| **FEAT-004** | Admin-Mandated Production Pipeline Prompt Configuration | `completed` | sprint-2 | 8 criteria |
+| **FEAT-005** | Normal User Dataset Upload & Admin-Prompt Pipeline Execution | `completed` | sprint-2 | 9 criteria |
 
 ## Feature Details
 
@@ -43,7 +43,7 @@
 ---
 
 ### FEAT-002: Admin Session Execution Parity & Superuser Lifecycle Management
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-2
 - **Description:** Ensure Admin users maintain 100% operational parity to execute and manage the end-to-end session lifecycle (dataset creation/upload, media ingestion, Whisper transcription, vision calls, LLM scoring, review card decisions, recap generation, and ground truth evaluation) across all sessions with unrestricted superuser access.
 
@@ -72,7 +72,7 @@
 ---
 
 ### FEAT-003: Blind Manual Review Shareable Links for Testers
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-2
 - **Description:** Allow Admin users to generate secure, shareable review links for external testers to perform blind manual reviews of session videos without seeing pipeline results (AI score, verdict, explanation, or prompt metadata), logging unbiased human decisions directly into the evaluation pipeline.
 
@@ -103,7 +103,7 @@
 ---
 
 ### FEAT-004: Admin-Mandated Production Pipeline Prompt Configuration
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-2
 - **Description:** Allow Admin users to designate and enforce a global production prompt version (from the validated P6-family prompt library) that all non-admin users (such as Brand users) will strictly use when executing the scoring pipeline, preventing unauthorized prompt overrides and ensuring quality governance.
 
@@ -135,7 +135,7 @@
 ---
 
 ### FEAT-005: Normal User Dataset Upload & Admin-Prompt Pipeline Execution
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-2
 - **Description:** Enable normal (Brand) users to upload campaign datasets through a streamlined interface and execute the end-to-end scoring pipeline automatically bound to the Admin-mandated production prompt, with strict tenant isolation, data contract validation, and zero access to prompt editing or ground truth.
 
