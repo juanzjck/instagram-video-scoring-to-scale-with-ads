@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-11-23T20:32:24.229149+00:00",
+  "updated_at": "2026-11-23T20:43:38.177455+00:00",
   "features": [
     {
       "id": "FEAT-001",
@@ -207,9 +207,9 @@
       "id": "FEAT-007",
       "title": "CLI Evaluation Report Command with Tabular Run Performance Metrics",
       "description": "Provide a command-line tool (scripts/report_runs.py) that reads session run outputs and cached scores, computes comprehensive classification performance metrics (Accuracy, Recall, Precision, F1-score, TP, FP, FN, TN) against ground truth expected verdicts and real CAC outcomes, and renders structured, readable tables in ASCII and Markdown formats.",
-      "status": "ready_for_sprint",
+      "status": "completed",
       "created_at": "2026-11-23T20:30:36.834491+00:00",
-      "updated_at": "2026-11-23T20:30:36.834491+00:00",
+      "updated_at": "2026-11-23T20:43:38.175767+00:00",
       "deliberation": {
         "dev1_perspective": "Senior Dev 1 (Architecture & CLI): Implement scripts/report_runs.py accepting session_id, --format (table|markdown|json), --prompt, and --out arguments. Integrate with app/evaluate.py (evaluate.run with run_missing=False) to extract classification confusion metrics, per-video verdict breakdowns, feature extraction accuracy, and timing statistics. Format output into clean, structured ASCII terminal tables (and GitHub-flavored Markdown tables) displaying Executive Summary, Classification Performance Matrix (Accuracy, Precision, Recall, F1, TP, FP), Per-Video Verdict Details, and Feature Extraction Accuracy.",
         "dev2_perspective": "Senior Dev 2 (Invariants & Guardrails): Enforce core repo invariants: 1. Ground truth isolation: All answer key lookups occur exclusively through app/evaluate.py; the CLI never parses ground truth CSVs directly. 2. Blank-is-not-zero: Missing scores, outcomes, or metrics remain None and render as 'N/A' rather than 0 or 0.0%, preventing divide-by-zero errors. 3. Zero paid API calls: Default execution strictly relies on cached run JSONs in runs/<video_id>/, requiring no active API key or network access. 4. Untrusted input protection: Any displayed model explanations or reviewer notes pass through guard.sanitize_plain().",
