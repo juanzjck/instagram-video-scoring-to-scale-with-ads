@@ -72,8 +72,12 @@ def test_login_modal_and_logout_ui_elements():
     assert 'id="login-pw"' in html
     assert 'id="login-error"' in html
     assert 'id="btn-login-submit"' in html
-    assert 'class="demo-chips"' in html
     assert 'id="btn-logout"' in html
+
+    # Security verification: demo chips and hardcoded credentials must NOT be exposed
+    assert 'class="demo-chips"' not in html
+    assert 'Quick fill' not in html
+    assert 'partgram123' not in js
 
     # JS wires login, logout, and token storage
     assert "handleLogin" in js

@@ -303,10 +303,6 @@ pre.pv-pre { max-height: 60vh; overflow: auto; margin-top: 10px; }
 .modal label { display: grid; gap: 4px; font-size: 13px; font-weight: 600; color: var(--heading); }
 .modal input, .modal select { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font: inherit; font-size: 13px; }
 .modal input:focus, .modal select:focus { border-color: var(--primary); outline: none; }
-.demo-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 8px; }
-.demo-label { font-size: 12px; color: var(--body); }
-.chip-btn { border: 1px solid var(--primary); background: var(--bg-mint); border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 600; color: var(--heading); cursor: pointer; }
-.chip-btn:hover { background: var(--icon-bg); }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 .alert { padding: 8px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 4px; }
 .alert[hidden] { display: none !important; }

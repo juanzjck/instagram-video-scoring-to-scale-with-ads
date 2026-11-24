@@ -2627,15 +2627,6 @@ async function initAuth() {
     }
   }
 
-  // Quick fill chips
-  document.querySelectorAll(".demo-chips .chip-btn").forEach((chipBtn) => {
-    chipBtn.addEventListener("click", () => {
-      if (loginIdent) loginIdent.value = chipBtn.dataset.user;
-      if (loginPw) loginPw.value = chipBtn.dataset.pw;
-      handleLogin(chipBtn.dataset.user, chipBtn.dataset.pw);
-    });
-  });
-
   // Login form submit
   loginForm?.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -2661,7 +2652,7 @@ async function initAuth() {
   $("#btn-cancel-user")?.addEventListener("click", closeUserModal);
   $("#user-form")?.addEventListener("submit", handleUserFormSubmit);
 
-  // Check existing session or authenticate default demo session
+  // Check existing session
   if (currentAuthToken) {
     try {
       const me = await api("/api/auth/me");
@@ -2680,15 +2671,9 @@ async function initAuth() {
       main.innerHTML = '<p class="empty">Please sign in to access PartGram.</p>';
     }
   } else {
-    // Check if auto-seed user ID exists or show login
-    const savedUserId = (() => { try { return localStorage.getItem("partgram_user_id"); } catch (_) { return null; } })();
-    if (savedUserId) {
-      await handleLogin(savedUserId, "partgram123");
-    } else {
-      updateRoleUI();
-      showLogin(true);
-      main.innerHTML = '<p class="empty">Please sign in to access PartGram.</p>';
-    }
+    updateRoleUI();
+    showLogin(true);
+    main.innerHTML = '<p class="empty">Please sign in to access PartGram.</p>';
   }
 }
 
