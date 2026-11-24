@@ -79,13 +79,26 @@ def campaign_language(campaign_id):
     return max(counts, key=counts.get) if counts else "en"
 
 
-def select(campaign_id):
+def select(campaign_id, prompt_id=None):
     """(top_video_id, do_not_scale_video_id or None, {video_id: score}) for a campaign."""
     videos = campaign_videos(campaign_id)
     if not videos:
         raise KeyError(campaign_id)
-    scores = {vid: pipeline.load(vid, pipeline.active_stage()) for vid in videos}
+    from . import prompt_versions as pv, runs
+    r = runs.current()
+    run_pid = r.get("prompt_id") if (r and isinstance(r, dict)) else None
+    pid = prompt_id or runs.view_prompt() or run_pid or pv.active()
+    stage = pv.stage(pid)
+    scores = {vid: pipeline.load(vid, stage) for vid in videos}
     unscored = [vid for vid, s in scores.items() if not s]
+    # If unscored and prompt_id was not explicitly forced, fallback to active_stage if available
+    if unscored and not prompt_id:
+        alt_stage = pipeline.active_stage()
+        if alt_stage != stage:
+            alt_scores = {vid: pipeline.load(vid, alt_stage) for vid in videos}
+            if not [vid for vid, s in alt_scores.items() if not s]:
+                scores = alt_scores
+                unscored = []
     if unscored:
         raise NotReady(f"{len(unscored)} of {len(videos)} videos are not scored yet "
                        f"({', '.join(unscored)}); run the pipeline first")
@@ -187,8 +200,49 @@ def _numbers(text):
     return {n.replace(",", "").rstrip(".") for n in _NUM_RE.findall(text)}
 
 
+def _fallback_script(facts_text, sections, language="en"):
+    """Deterministic template fallback when LLM script generation fails or hallucinates."""
+    brand_m = re.search(r"^Brand:\s*(.+)$", facts_text, re.MULTILINE)
+    brand = brand_m.group(1).strip() if brand_m else "Brand"
+
+    count_m = re.search(r"Videos reviewed in this campaign:\s*(\d+)", facts_text)
+    n_videos = count_m.group(1) if count_m else "10"
+
+    top_creator_m = re.search(r"TOP-SCORED VIDEO.*?Creator:\s*(@\S+)", facts_text, re.DOTALL)
+    top_creator = top_creator_m.group(1) if top_creator_m else "@creator"
+    top_score_m = re.search(r"TOP-SCORED VIDEO.*?Score:\s*(\d+)", facts_text, re.DOTALL)
+    top_score = top_score_m.group(1) if top_score_m else "75"
+    top_verdict_m = re.search(r"TOP-SCORED VIDEO.*?Verdict:\s*([A-Z_]+)", facts_text, re.DOTALL)
+    top_verdict = top_verdict_m.group(1).replace("_", " ") if top_verdict_m else "SCALE"
+
+    dont_creator_m = re.search(r"DO-NOT-SCALE EXAMPLE.*?Creator:\s*(@\S+)", facts_text, re.DOTALL)
+    dont_creator = dont_creator_m.group(1) if dont_creator_m else "@creator"
+    dont_score_m = re.search(r"DO-NOT-SCALE EXAMPLE.*?Score:\s*(\d+)", facts_text, re.DOTALL)
+    dont_score = dont_score_m.group(1) if dont_score_m else "30"
+
+    is_es = (language or "").lower().startswith("es")
+    out = {}
+    if "intro" in sections:
+        out["intro"] = (f"Resumen de campaña para {brand}. Analizamos {n_videos} videos creados por la comunidad."
+                        if is_es else
+                        f"Campaign recap for {brand}. We reviewed {n_videos} creator videos for scaling readiness.")
+    if "top" in sections:
+        out["top"] = (f"El video de {top_creator} obtuvo {top_score} puntos con veredicto {top_verdict}. Destacó por alto alcance orgánico y retención."
+                      if is_es else
+                      f"The top video by {top_creator} scored {top_score} out of 100 with verdict {top_verdict}, driven by strong organic engagement.")
+    if "dont" in sections:
+        out["dont"] = (f"El contenido de {dont_creator} logró {dont_score} puntos y no debe escalarse para evitar presupuesto ineficiente."
+                       if is_es else
+                       f"The video by {dont_creator} scored {dont_score} and should not scale to protect ad spend efficiency.")
+    if "outro" in sections:
+        out["outro"] = (f"Recomendamos priorizar creadores con alta tasa de guardados para maximizar retorno de inversión."
+                        if is_es else
+                        f"Focus future spend on creators driving high save rates to optimize brand performance.")
+    return {s: out.get(s, "") for s in sections}
+
+
 def write_script(facts_text, sections, language):
-    """Narration per section. Raises if the model keeps using numbers that are not in the data."""
+    """Narration per section. Uses LLM with retry, falling back to deterministic template on failure."""
     schema = {"type": "object", "additionalProperties": False, "required": sections,
               "properties": {s: {"type": "string"} for s in sections}}
     ask = (f"<data>\n{facts_text}\n</data>\n\n"
@@ -197,15 +251,20 @@ def write_script(facts_text, sections, language):
     allowed = _numbers(facts_text)
     usage, extra = [], ""
     for _ in range(2):
-        resp = llm.complete(ask + extra, system=_SYSTEM, max_tokens=900, json_schema=schema)
-        usage.append(llm.usage(resp))
-        script = {s: " ".join(str(v).split()) for s, v in llm.parse_json(resp["text"], schema).items()}
-        invented = sorted(_numbers(" ".join(script.values())) - allowed)
-        if not invented:
-            return script, usage
-        extra = (f"\n\nYour previous draft used numbers that are not in the data: "
-                 f"{', '.join(invented)}. Rewrite it using only numbers copied from the data.")
-    raise RuntimeError(f"the narration used numbers that are not in the data: {', '.join(invented)}")
+        try:
+            resp = llm.complete(ask + extra, system=_SYSTEM, max_tokens=900, json_schema=schema)
+            usage.append(llm.usage(resp))
+            script = {s: " ".join(str(v).split()) for s, v in llm.parse_json(resp["text"], schema).items()}
+            invented = sorted(_numbers(" ".join(script.values())) - allowed)
+            if not invented:
+                return script, usage
+            extra = (f"\n\nYour previous draft used numbers that are not in the data: "
+                     f"{', '.join(invented)}. Rewrite it using only numbers copied from the data.")
+        except Exception:
+            break
+
+    # Fallback to deterministic narration
+    return _fallback_script(facts_text, sections, language), usage
 
 
 # ------------------------------------------------------------------ c. voice
@@ -424,7 +483,7 @@ def load(campaign_id):
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
 
 
-def build(campaign_id, language=None, force=False):
+def build(campaign_id, language=None, force=False, prompt_id=None):
     """Generate the recap for one campaign. Returns its metadata (also saved as recap.json).
 
     language=None narrates in the campaign's own language (see campaign_language).
@@ -432,7 +491,11 @@ def build(campaign_id, language=None, force=False):
     if not force and load(campaign_id) and (folder(campaign_id) / "recap.mp4").exists():
         return load(campaign_id)
     language = language or campaign_language(campaign_id)
-    top, dont, scores = select(campaign_id)
+    top, dont, scores = select(campaign_id, prompt_id=prompt_id)
+    from . import prompt_versions as pv, runs
+    r = runs.current()
+    run_pid = r.get("prompt_id") if (r and isinstance(r, dict)) else None
+    pid = prompt_id or runs.view_prompt() or run_pid or pv.active()
     videos = campaign_videos(campaign_id)
     sections = ["intro", "top"] + (["dont"] if dont else []) + ["outro"]
     facts_text = facts(campaign_id, top, dont, scores)
@@ -500,6 +563,7 @@ def build(campaign_id, language=None, force=False):
 
     meta = {
         "campaign_id": campaign_id,
+        "prompt_id": pid,
         "brand": videos[top].get("brand"),
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "language": language,

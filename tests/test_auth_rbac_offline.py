@@ -250,3 +250,29 @@ def test_brand_session_tenant_isolation(api_client, brand_nike_headers, brand_ad
     res = api_client.post(f"/api/sessions/{sid_nike}/open", headers=admin_headers)
     assert res.status_code == 200
 
+
+def test_sessions_require_authenticated_jwt(api_client, admin_headers, brand_nike_headers):
+    # Unauthenticated -> 401 Unauthorized
+    res = api_client.get("/api/sessions")
+    assert res.status_code == 401
+    assert "Bearer" in res.headers.get("www-authenticate", "")
+
+    res = api_client.get("/api/collections")
+    assert res.status_code == 401
+    assert "Bearer" in res.headers.get("www-authenticate", "")
+
+    res = api_client.post("/api/sessions/some_session_id/open")
+    assert res.status_code == 401
+    assert "Bearer" in res.headers.get("www-authenticate", "")
+
+    # Authenticated -> 200 OK
+    res = api_client.get("/api/sessions", headers=admin_headers)
+    assert res.status_code == 200
+
+    res = api_client.get("/api/collections", headers=admin_headers)
+    assert res.status_code == 200
+
+    res = api_client.get("/api/sessions", headers=brand_nike_headers)
+    assert res.status_code == 200
+
+

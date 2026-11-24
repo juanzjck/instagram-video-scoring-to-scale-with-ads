@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from app import collection
+from app import auth, collection
 from app.main import app
 from tests.test_claude_code import SRC, uploads  # noqa: F401
 
@@ -75,12 +75,15 @@ def test_admin_users_tab_and_management_view():
 def test_parent_and_child_data_the_screens_are_built_from(uploads):
     cid = collection.create(SRC, "QA", 2)["id"]
     c = TestClient(app)
-    sessions = c.get("/api/sessions").json()
+    admin = auth.get_user_by_email("admin@partgram.ai")
+    token = auth.create_access_token(admin)
+    headers = {"Authorization": f"Bearer {token}"}
+    sessions = c.get("/api/sessions", headers=headers).json()
     kids = [s for s in sessions if (s.get("collection") or {}).get("id") == cid]
     assert len(kids) == 2 and not (next(s for s in sessions if s["id"] == SRC).get("collection"))
-    dash = c.get(f"/api/collections/{cid}/evaluation").json()
+    dash = c.get(f"/api/collections/{cid}/evaluation", headers=headers).json()
     assert {r["id"] for r in dash["runs"]} == {k["id"] for k in kids}   # each dashboard row opens a child
-    assert c.get("/api/collections").json()[0]["children"] == 2
+    assert c.get("/api/collections", headers=headers).json()[0]["children"] == 2
 
 
 def test_results_screen_shows_one_measure_with_its_basis():
@@ -610,4 +613,38 @@ ok(matchSchemaFile('random.txt') === null, 'null for non-csv');
 """)
     p = subprocess.run(["node", str(t), str(STATIC / "app.js")], capture_output=True, text=True)
     assert p.returncode == 0, p.stderr + p.stdout
+
+
+def test_sessions_ui_deferred_auth_loading():
+    js = _static("app.js")
+    # Verify renderHome guards against unauthenticated calls
+    assert "if (!currentAuthToken)" in js
+    assert "showLoginModal(true)" in js
+    assert "Please sign in to access PartGram" in js
+
+    # Verify initial page load does not unconditionally invoke renderHome()
+    assert "routeFromHash();\nif (!state.coll && state.view !== \"prompts\") renderHome();" not in js
+
+    # Verify 401 interceptor in api() clears auth and shows login modal
+    assert "if (r.status === 401" in js
+    assert "localStorage.removeItem(\"partgram_token\")" in js
+
+    # Verify logout clears session state and memory
+    assert "state.session = null" in js
+    assert "state.openSessions.clear()" in js
+
+
+def test_recap_ui_button_and_error_rendering():
+    js = _static("app.js")
+    # Verify prompt column and canGenerate logic
+    assert "<th>Prompt</th>" in js
+    assert "const canGenerate = c.scored >= c.videos" in js
+    # Verify loading spinner and status feedback
+    assert 'id="recap-spinner"' in js
+    assert 'recap-loading' in js
+    # Verify error alert surfacing
+    assert 'error-alert' in js
+    assert "Failed to generate recap for" in js
+
+
 
