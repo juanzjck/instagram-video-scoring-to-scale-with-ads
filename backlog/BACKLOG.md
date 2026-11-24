@@ -1,6 +1,6 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-11-24T00:05:27.341374+00:00*
+*Last updated: 2026-11-24T00:20:15.427872+00:00*
 
 ## Summary
 
@@ -15,7 +15,8 @@
 | **FEAT-007** | CLI Evaluation Report Command with Tabular Run Performance Metrics | `completed` | - | 6 criteria |
 | **FEAT-008** | Interactive Username & Password Authentication Gateway and Session Logout | `completed` | sprint-3 | 7 criteria |
 | **FEAT-009** | Admin User Management and Role Assignment | `completed` | sprint-3 | 8 criteria |
-| **FEAT-010** | Mandatory JWT Authentication for Session Retrieval and Post-Login UI Loading | `ready_for_sprint` | - | 6 criteria |
+| **FEAT-010** | Mandatory JWT Authentication for Session Retrieval and Post-Login UI Loading | `in_sprint` | sprint-4 | 6 criteria |
+| **FEAT-011** | Campaign Recap Generation Reliability, Prompt Version Resolution, and Resilient Media Assembly | `in_sprint` | sprint-4 | 5 criteria |
 
 ## Feature Details
 
@@ -287,8 +288,8 @@
 ---
 
 ### FEAT-010: Mandatory JWT Authentication for Session Retrieval and Post-Login UI Loading
-- **Status:** `ready_for_sprint`
-- **Sprint:** Unassigned
+- **Status:** `in_sprint`
+- **Sprint:** sprint-4
 - **Description:** Ensure all session listings and lifecycle operations require authenticated JWT Bearer credentials. Prevent unauthenticated callers from listing sessions (returning HTTP 401), and defer frontend session data fetching in app.js until after the user successfully completes interactive login or verifies an active JWT session.
 
 #### Deliberation Summary
@@ -309,5 +310,31 @@
 - tests/test_auth_rbac_offline.py: Verify 401 gating on unauthenticated /api/sessions and tenant filtering with valid JWT
 - tests/test_sessions_ui.py: Verify UI lifecycle and deferred session fetching in app.js
 - scripts/start.sh + curl: Live verification of 401 unauthenticated and 200 with JWT Bearer token on localhost:8000
+
+---
+
+### FEAT-011: Campaign Recap Generation Reliability, Prompt Version Resolution, and Resilient Media Assembly
+- **Status:** `in_sprint`
+- **Sprint:** sprint-4
+- **Description:** Fix and enhance the campaign recap video generation pipeline (/api/campaigns/{campaign_id}/recap and UI Recap tab). Resolve scoring stage dynamically using the session run prompt version (P6.x) instead of hardcoded P6 baseline, implement deterministic fallback narration if LLM script generation fails or hallucinates numbers, ensure resilient audio synthesis fallback when TTS/say is unavailable or producing 0 bytes, and improve UI progress feedback and error surfacing.
+
+#### Deliberation Summary
+- **Dev 1 (Architecture & Strategy):** Enable prompt_id resolution in recap.select(), recap.build(), and pipeline.status() by honoring runs.view_prompt() and pv.active(); pass prompt_id through GET /api/campaigns and POST /api/campaigns/{campaign_id}/recap; associate generated recap metadata with the active prompt version; ensure session context is verified.
+- **Dev 2 (Invariants & Edge Cases):** Enforce repo invariants: blank metrics render as N/A never 0; injection defense via guard.defuse(); zero paid API call fallback in offline mode; provide deterministic template-based script generator if LLM fails or invents numbers; implement safe WAV fallback if speech synthesis generates empty audio.
+- **QA (Testability & Acceptance):** Create comprehensive offline test suite tests/test_recap_offline.py covering: dynamic prompt stage resolution (P6.2/P6.4), fallback script generation, zero-duration audio fallback, GET /api/campaigns scored count accuracy, POST recap 200 payload verification, and UI button enabled states.
+- **Agreed Technical Strategy:** 1. Update recap.select() and recap.build() to accept optional prompt_id and default to runs.view_prompt() or pv.active(). 2. Update list_campaigns() and pipeline.status() to reflect actual scored prompt stage so UI button is not wrongly disabled. 3. Add deterministic template fallback in write_script() when LLM fails or exceeds retry attempts. 4. Add duration-based silent WAV synthesis fallback in genmedia.speak() if output is empty. 5. Enhance UI recap tab with loading states, clear error messages, and prompt version selector.
+
+#### Acceptance Criteria
+- [ ] Recap generation succeeds for sessions scored with any P6-family prompt version (e.g. P6.2, P6.4) without 409 NotReady
+- [ ] GET /api/campaigns returns accurate scored video count matching the session run prompt version, enabling Generate recap button
+- [ ] Fallback script narration activates seamlessly if LLM complete() raises an exception or invents numbers
+- [ ] Recap video assembly succeeds even if TTS/say produces 0-duration audio by synthesizing duration-matched audio
+- [ ] UI Recap tab displays human-readable progress during generation and detailed error message if generation fails
+
+#### Test Plan
+- Unit tests in tests/test_recap_offline.py for prompt stage resolution in select() and build()
+- Integration tests for POST /api/campaigns/{campaign_id}/recap verifying video.mp4, recap.vtt, chart.png generation
+- Fallback tests for script generation and audio synthesis under failure conditions
+- UI template tests verifying button enabling logic and error container rendering
 
 ---
