@@ -1,6 +1,6 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-11-23T23:14:13.297345+00:00*
+*Last updated: 2026-11-24T00:05:27.341374+00:00*
 
 ## Summary
 
@@ -15,6 +15,7 @@
 | **FEAT-007** | CLI Evaluation Report Command with Tabular Run Performance Metrics | `completed` | - | 6 criteria |
 | **FEAT-008** | Interactive Username & Password Authentication Gateway and Session Logout | `completed` | sprint-3 | 7 criteria |
 | **FEAT-009** | Admin User Management and Role Assignment | `completed` | sprint-3 | 8 criteria |
+| **FEAT-010** | Mandatory JWT Authentication for Session Retrieval and Post-Login UI Loading | `ready_for_sprint` | - | 6 criteria |
 
 ## Feature Details
 
@@ -282,5 +283,31 @@
 - tests/test_auth_rbac_offline.py: Ensure newly assigned roles correctly enforce session scoping and endpoint permissions
 - tests/test_sessions_ui.py: Verify UI structure for Users tab and creation modal
 - scripts/start.sh + curl: Live endpoint verification on localhost:8000 for user creation, login, and role updates
+
+---
+
+### FEAT-010: Mandatory JWT Authentication for Session Retrieval and Post-Login UI Loading
+- **Status:** `ready_for_sprint`
+- **Sprint:** Unassigned
+- **Description:** Ensure all session listings and lifecycle operations require authenticated JWT Bearer credentials. Prevent unauthenticated callers from listing sessions (returning HTTP 401), and defer frontend session data fetching in app.js until after the user successfully completes interactive login or verifies an active JWT session.
+
+#### Deliberation Summary
+- **Dev 1 (Architecture & Strategy):** Dev 1 (Architecture & API Lead): In app/main.py, update /api/sessions and /api/collections to require Depends(auth.get_current_user) instead of get_current_user_optional, returning 401 for unauthenticated calls. In app/static/app.js, remove pre-authentication invocations of renderHome() on initial page load; wire renderHome() and session fetching exclusively within initAuth() following successful JWT authentication or token verification via /api/auth/me.
+- **Dev 2 (Invariants & Edge Cases):** Dev 2 (Invariants & Security Lead): 1. Security & Privacy: No session metadata, campaigns, or video counts leak to unauthenticated users. 2. Tenant Scoping: Authenticated Brand users only receive sessions matching their brand owner ID, while Admins view all sessions. 3. Invariant Preservation: P5 baseline immutability, blank-is-not-zero, and locked ground truth remain strictly preserved. 4. Test Safety: Ensure tests/conftest.py legacy overrides allow automated test modules to query /api/sessions without requiring interactive UI logins.
+- **QA (Testability & Acceptance):** QA Lead (Quality & Testability): Offline test suite in tests/test_auth_rbac_offline.py verifying: 1. Unauthenticated GET /api/sessions returns 401 Unauthorized; 2. Expired or invalid JWT returns 401; 3. Valid Admin JWT returns all sessions; 4. Valid Brand JWT returns only owned sessions; 5. UI tests in tests/test_sessions_ui.py verifying session data fetching is deferred until post-login; 6. Live API verification with curl.
+- **Agreed Technical Strategy:** 1. Protect /api/sessions and /api/collections with Depends(auth.get_current_user) in app/main.py. 2. Defer renderHome() and session fetching in app/static/app.js until JWT authentication is established. 3. Update offline test suites to verify strict 401 gating on unauthenticated session requests. 4. Verify live behavior on localhost:8000 with curl.
+
+#### Acceptance Criteria
+- [ ] Unauthenticated GET /api/sessions requests return HTTP 401 Unauthorized with standard Bearer challenge
+- [ ] Unauthenticated GET /api/collections requests return HTTP 401 Unauthorized
+- [ ] Authenticated Admin users retrieve all sessions with valid JWT token
+- [ ] Authenticated Brand users retrieve only their owned sessions with valid JWT token
+- [ ] Frontend app.js does not fetch /api/sessions or render session list until JWT authentication is verified
+- [ ] Logging out clears sessions from view and requires interactive re-login before sessions reload
+
+#### Test Plan
+- tests/test_auth_rbac_offline.py: Verify 401 gating on unauthenticated /api/sessions and tenant filtering with valid JWT
+- tests/test_sessions_ui.py: Verify UI lifecycle and deferred session fetching in app.js
+- scripts/start.sh + curl: Live verification of 401 unauthenticated and 200 with JWT Bearer token on localhost:8000
 
 ---
