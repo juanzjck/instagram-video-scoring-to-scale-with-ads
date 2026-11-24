@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-11-24T00:20:15.427872+00:00",
+  "updated_at": "2026-11-24T00:40:12.134203+00:00",
   "features": [
     {
       "id": "FEAT-001",
@@ -300,9 +300,9 @@
       "id": "FEAT-010",
       "title": "Mandatory JWT Authentication for Session Retrieval and Post-Login UI Loading",
       "description": "Ensure all session listings and lifecycle operations require authenticated JWT Bearer credentials. Prevent unauthenticated callers from listing sessions (returning HTTP 401), and defer frontend session data fetching in app.js until after the user successfully completes interactive login or verifies an active JWT session.",
-      "status": "in_sprint",
+      "status": "completed",
       "created_at": "2026-11-24T00:05:27.339714+00:00",
-      "updated_at": "2026-11-24T00:20:15.411452+00:00",
+      "updated_at": "2026-11-24T00:40:12.126674+00:00",
       "deliberation": {
         "dev1_perspective": "Dev 1 (Architecture & API Lead): In app/main.py, update /api/sessions and /api/collections to require Depends(auth.get_current_user) instead of get_current_user_optional, returning 401 for unauthenticated calls. In app/static/app.js, remove pre-authentication invocations of renderHome() on initial page load; wire renderHome() and session fetching exclusively within initAuth() following successful JWT authentication or token verification via /api/auth/me.",
         "dev2_perspective": "Dev 2 (Invariants & Security Lead): 1. Security & Privacy: No session metadata, campaigns, or video counts leak to unauthenticated users. 2. Tenant Scoping: Authenticated Brand users only receive sessions matching their brand owner ID, while Admins view all sessions. 3. Invariant Preservation: P5 baseline immutability, blank-is-not-zero, and locked ground truth remain strictly preserved. 4. Test Safety: Ensure tests/conftest.py legacy overrides allow automated test modules to query /api/sessions without requiring interactive UI logins.",
@@ -329,9 +329,9 @@
       "id": "FEAT-011",
       "title": "Campaign Recap Generation Reliability, Prompt Version Resolution, and Resilient Media Assembly",
       "description": "Fix and enhance the campaign recap video generation pipeline (/api/campaigns/{campaign_id}/recap and UI Recap tab). Resolve scoring stage dynamically using the session run prompt version (P6.x) instead of hardcoded P6 baseline, implement deterministic fallback narration if LLM script generation fails or hallucinates numbers, ensure resilient audio synthesis fallback when TTS/say is unavailable or producing 0 bytes, and improve UI progress feedback and error surfacing.",
-      "status": "in_sprint",
+      "status": "completed",
       "created_at": "2026-11-24T00:14:19.010181+00:00",
-      "updated_at": "2026-11-24T00:20:15.427779+00:00",
+      "updated_at": "2026-11-24T00:40:12.134174+00:00",
       "deliberation": {
         "dev1_perspective": "Enable prompt_id resolution in recap.select(), recap.build(), and pipeline.status() by honoring runs.view_prompt() and pv.active(); pass prompt_id through GET /api/campaigns and POST /api/campaigns/{campaign_id}/recap; associate generated recap metadata with the active prompt version; ensure session context is verified.",
         "dev2_perspective": "Enforce repo invariants: blank metrics render as N/A never 0; injection defense via guard.defuse(); zero paid API call fallback in offline mode; provide deterministic template-based script generator if LLM fails or invents numbers; implement safe WAV fallback if speech synthesis generates empty audio.",

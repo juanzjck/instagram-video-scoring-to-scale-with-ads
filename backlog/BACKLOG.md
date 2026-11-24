@@ -1,6 +1,6 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-11-24T00:20:15.427872+00:00*
+*Last updated: 2026-11-24T00:40:12.134203+00:00*
 
 ## Summary
 
@@ -15,8 +15,8 @@
 | **FEAT-007** | CLI Evaluation Report Command with Tabular Run Performance Metrics | `completed` | - | 6 criteria |
 | **FEAT-008** | Interactive Username & Password Authentication Gateway and Session Logout | `completed` | sprint-3 | 7 criteria |
 | **FEAT-009** | Admin User Management and Role Assignment | `completed` | sprint-3 | 8 criteria |
-| **FEAT-010** | Mandatory JWT Authentication for Session Retrieval and Post-Login UI Loading | `in_sprint` | sprint-4 | 6 criteria |
-| **FEAT-011** | Campaign Recap Generation Reliability, Prompt Version Resolution, and Resilient Media Assembly | `in_sprint` | sprint-4 | 5 criteria |
+| **FEAT-010** | Mandatory JWT Authentication for Session Retrieval and Post-Login UI Loading | `completed` | sprint-4 | 6 criteria |
+| **FEAT-011** | Campaign Recap Generation Reliability, Prompt Version Resolution, and Resilient Media Assembly | `completed` | sprint-4 | 5 criteria |
 
 ## Feature Details
 
@@ -288,7 +288,7 @@
 ---
 
 ### FEAT-010: Mandatory JWT Authentication for Session Retrieval and Post-Login UI Loading
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-4
 - **Description:** Ensure all session listings and lifecycle operations require authenticated JWT Bearer credentials. Prevent unauthenticated callers from listing sessions (returning HTTP 401), and defer frontend session data fetching in app.js until after the user successfully completes interactive login or verifies an active JWT session.
 
@@ -314,7 +314,7 @@
 ---
 
 ### FEAT-011: Campaign Recap Generation Reliability, Prompt Version Resolution, and Resilient Media Assembly
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-4
 - **Description:** Fix and enhance the campaign recap video generation pipeline (/api/campaigns/{campaign_id}/recap and UI Recap tab). Resolve scoring stage dynamically using the session run prompt version (P6.x) instead of hardcoded P6 baseline, implement deterministic fallback narration if LLM script generation fails or hallucinates numbers, ensure resilient audio synthesis fallback when TTS/say is unavailable or producing 0 bytes, and improve UI progress feedback and error surfacing.
 

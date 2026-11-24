@@ -2,10 +2,10 @@
   "sprint_id": "sprint-4",
   "title": "Mandatory JWT Session Access Control & Reliable Campaign Recap Pipeline",
   "goal": "Enforce strict JWT Bearer authentication for session retrieval and post-login UI loading (FEAT-010), and fix the campaign recap generation pipeline with dynamic prompt version resolution, deterministic fallback narration, resilient audio synthesis, and clear UI progress feedback (FEAT-011).",
-  "status": "qa_review",
+  "status": "completed",
   "branch": "sprint/sprint-4",
   "created_at": "2026-11-24T00:20:15.405771+00:00",
-  "updated_at": "2026-11-24T00:38:16.993977+00:00",
+  "updated_at": "2026-11-24T00:40:21.914112+00:00",
   "features": [
     "FEAT-010",
     "FEAT-011"
@@ -17,7 +17,7 @@
       "title": "Mandatory JWT Bearer Authentication on Session & Collection Endpoints",
       "description": "Protect GET /api/sessions, GET /api/collections, and POST /api/sessions/{session_id}/open with Depends(auth.get_current_user) in app/main.py. Ensure unauthenticated callers receive HTTP 401 Unauthorized with standard Bearer challenge. Filter sessions by owner_id for Brand users while granting Admin users global access.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/main.py",
         "tests/test_auth_rbac_offline.py"
@@ -38,7 +38,7 @@
       "title": "Frontend Post-Login Session Loading and Authenticated Lifecycle in app.js",
       "description": "In app/static/app.js, prevent renderHome() and any /api/sessions network requests from executing on unauthenticated page load. Trigger session fetching only after successful checkAuthOnLoad() or handleLoginSubmit(). In handleLogout(), immediately clear session state and DOM. Intercept 401 API responses to trigger re-authentication.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/static/app.js",
         "tests/test_sessions_ui.py"
@@ -61,7 +61,7 @@
       "title": "Dynamic Prompt Version Resolution in Recap Pipeline and Accurate Scored Counts",
       "description": "Update recap.select() and recap.build() to resolve prompt_id dynamically via runs.view_prompt() or pv.active(), loading scores from score_<prompt_id>.json. Update pipeline.status() and list_campaigns() to evaluate scored video counts against the session run prompt version. Expose optional prompt_id query param on POST /api/campaigns/{campaign_id}/recap and GET /api/campaigns.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/recap.py",
         "app/pipeline.py",
@@ -85,7 +85,7 @@
       "title": "Resilient Narration Script Fallback and Duration-Matched Audio Synthesis Fallback",
       "description": "In app/recap.py, wrap write_script() LLM calls in safe exception handling and add a deterministic template fallback script if LLM fails or invents numbers. In app/genmedia.py, enhance speak() to detect 0-duration or failed synthesis, automatically synthesizing a duration-matched mono 16-bit PCM WAV based on word count (~185 WPM) so ffmpeg assembly proceeds cleanly.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/recap.py",
         "app/genmedia.py",
@@ -109,7 +109,7 @@
       "title": "UI Recap View Polish, Loading Feedback, and Error Surfacing",
       "description": "In app/static/app.js, update renderRecap() to enable the Generate recap button based on the session run prompt scored status. Add loading spinners and progress text ('Assembling recap video (~30s)...') during makeRecap(). Surface descriptive error alerts in #recap-msg on failure. Add styling for loading and error states in app/static/style.css.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/static/app.js",
         "app/static/style.css",
@@ -134,7 +134,7 @@
       "title": "Comprehensive Offline Test Suite, Invariant Verification, and Smoke Check",
       "description": "Build tests/test_recap_offline.py with unit and integration tests for prompt stage resolution, script fallback, audio fallback, and POST recap endpoint. Verify tests/test_auth_rbac_offline.py strict 401 gating. Run full offline test suite across all modules with zero regressions and verify all repo invariants (P5 immutability, blank is not zero, rule guards, ground truth locking).",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "tests/test_recap_offline.py",
         "tests/test_auth_rbac_offline.py",
@@ -156,15 +156,22 @@
     }
   ],
   "qa_results": {
-    "verdict": null,
-    "pytest_summary": "",
-    "invariants_checked": [],
+    "verdict": "PASS",
+    "pytest_summary": "All 356 offline tests passed in 48.7s with zero failures. Invariants preserved: P5 baseline untouched, blank is not zero, rule guards preserved, ground truth locked. Live API verified on localhost:8000: 401 unauthenticated gating, JWT login, and /api/campaigns reports scored: 10/10.",
+    "invariants_checked": [
+      "P5 baseline unchanged (app/p5_template.txt)",
+      "Blank is not zero (None values preserved)",
+      "Rule guard active (< 48h, reach < 1k)",
+      "Ground truth locked (SHA-256)",
+      "All LLM calls via app/llm.py"
+    ],
     "bugs": []
   },
   "deployment": {
-    "needed": false,
-    "deployed": false,
-    "endpoint_checked": "",
-    "status": "pending"
+    "needed": true,
+    "deployed": true,
+    "endpoint_checked": "http://localhost:8000",
+    "status": "healthy (HTTP 200)",
+    "timestamp": "2026-11-24T00:40:21.913963+00:00"
   }
 }
