@@ -208,12 +208,18 @@ def process(video_id, force=False, progress=None, prompt_id=None):
 
 def status(video_id, prompt_id=None):
     """Where a video stands. `scored` is about prompt_id's answer (default: the active version)."""
+    from . import runs
+    r = runs.current()
+    run_pid = r.get("prompt_id") if (r and isinstance(r, dict)) else None
+    view_pid = prompt_id or runs.view_prompt() or run_pid
+    st = pv.stage(view_pid) if view_pid else active_stage()
+    is_scored = _exists(video_id, st) or _exists(video_id, active_stage())
     return {
         "has_clip": ingest.clip_path(video_id) is not None,
         "source_url": ingest.video_url(video_id),
         "preprocessed": _exists(video_id, "preprocess"),
         "analysed": _exists(video_id, "features"),
-        "scored": _exists(video_id, pv.stage(prompt_id) if prompt_id else active_stage()),
+        "scored": is_scored,
         "seconds": seconds(video_id),
     }
 

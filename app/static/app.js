@@ -18,6 +18,16 @@ const chip = (v) => `<span class="chip ${v ? esc(v) : "muted"}">${esc(v ? label(
 let currentAuthToken = (() => { try { return localStorage.getItem("partgram_token") || ""; } catch (_) { return ""; } })();
 let currentUser = (() => { try { return JSON.parse(localStorage.getItem("partgram_user") || "null"); } catch (_) { return null; } })();
 
+function showLoginModal(show = true) {
+  const m = $("#login-modal");
+  if (m) m.hidden = !show;
+  if (show) {
+    const err = $("#login-error");
+    if (err) { err.hidden = true; err.textContent = ""; }
+    $("#login-ident")?.focus();
+  }
+}
+
 async function api(path, opts = {}) {
   const headers = Object.assign({}, opts.headers || {});
   if (currentAuthToken && !headers["Authorization"]) {
@@ -26,6 +36,18 @@ async function api(path, opts = {}) {
   const mergedOpts = Object.assign({}, opts, { headers });
   const r = await fetch(path, mergedOpts);
   if (!r.ok) {
+    if (r.status === 401 && path !== "/api/auth/login" && path !== "/api/auth/token") {
+      currentAuthToken = "";
+      currentUser = null;
+      try {
+        localStorage.removeItem("partgram_token");
+        localStorage.removeItem("partgram_user");
+        localStorage.removeItem("partgram_user_id");
+      } catch (_) {}
+      showLoginModal(true);
+      if (typeof updateRoleUI === "function") updateRoleUI();
+      main.innerHTML = '<p class="empty">Please sign in to access PartGram.</p>';
+    }
     let msg = r.statusText;
     try { msg = (await r.json()).detail || msg; } catch (_) { /* not json */ }
     const err = new Error(typeof msg === "string" ? msg : msg.message || JSON.stringify(msg));
@@ -358,6 +380,11 @@ async function openSession(id, then, scored) {
 // Landing screen: the parent sessions (collections, and sessions on their own). Everything else
 // (Dataset, Review, Evaluation, Recap) is inside a session, reached from here.
 async function renderHome() {
+  if (!currentAuthToken) {
+    showLoginModal(true);
+    main.innerHTML = '<p class="empty">Please sign in to access PartGram.</p>';
+    return;
+  }
   setView("home");
   clearInterval(state.timerId);
   main.innerHTML = `<p class="empty">Loading…</p>`;
@@ -2068,7 +2095,7 @@ function recapPanel(c) {
     </div></section>`;
 }
 
-async function renderRecap(message = "") {
+async function renderRecap(message = "", isError = false) {
   main.innerHTML = `<p class="empty">Loading…</p>`;
   let cs;
   try { cs = await api("/api/campaigns"); }
@@ -2076,26 +2103,39 @@ async function renderRecap(message = "") {
   if (state.view !== "recap") return;
   main.innerHTML = `
     <section class="panel"><h3>Campaign recap videos</h3>
-      <table><tr><th>Campaign</th><th>Brand</th><th>Videos scored</th><th>Recap</th><th></th></tr>
-      ${cs.map((c) => `<tr><td>${esc(c.campaign_id)}</td><td>${esc(c.brand)} · ${esc(c.brand_category)}</td>
+      <table><tr><th>Campaign</th><th>Brand</th><th>Videos scored</th><th>Prompt</th><th>Recap</th><th></th></tr>
+      ${cs.map((c) => {
+        const canGenerate = c.scored >= c.videos;
+        const promptLabel = c.prompt_id ? esc(c.prompt_id) : "—";
+        const titleHint = canGenerate ? "" : `title="${c.videos - c.scored} video(s) still unscored in this run"`;
+        return `<tr><td>${esc(c.campaign_id)}</td><td>${esc(c.brand)} · ${esc(c.brand_category)}</td>
         <td class="num">${c.scored} / ${c.videos}</td>
-        <td>${c.recap ? `${c.recap.duration_s}s · ${esc(c.recap.generated_at)}` : "not generated"}</td>
+        <td><code>${promptLabel}</code></td>
+        <td>${c.recap ? `${c.recap.duration_s}s · ${esc(c.recap.generated_at)}` : '<span class="muted">not generated</span>'}</td>
         <td><button class="btn ${c.recap ? "ghost" : ""} small" data-recap="${esc(c.campaign_id)}"
-          data-force="${c.recap ? "true" : "false"}" ${c.scored < c.videos ? "disabled" : ""}>
-          ${c.recap ? "Regenerate" : "Generate recap"}</button></td></tr>`).join("")}</table>
-      <p class="hint">A recap needs every video of the campaign scored. It shows the top-scored video and one
-        do-not-scale example, cut at the timestamps the AI cited, with a narration that only uses numbers from the data.</p>
-      <p id="recap-msg" class="msg">${esc(message)}</p></section>
+          data-force="${c.recap ? "true" : "false"}" ${canGenerate ? "" : "disabled"} ${titleHint}>
+          ${c.recap ? "Regenerate" : "Generate recap"}</button></td></tr>`;
+      }).join("")}</table>
+      <p class="hint">A recap highlights the top-scored video and one instructive do-not-scale example, cut at AI-cited timestamps with narration from verified facts.</p>
+      <div id="recap-spinner" class="recap-loading" hidden><span class="recap-spinner-icon"></span> <span id="recap-status-text">Assembling recap video…</span></div>
+      <p id="recap-msg" class="msg ${isError ? "error-alert" : ""}">${esc(message)}</p></section>
     ${cs.filter((c) => c.recap).map(recapPanel).join("")}`;
 }
 
 async function makeRecap(btn) {
   btn.disabled = true;
-  $("#recap-msg").textContent = `Writing the script, recording the voice and assembling ${btn.dataset.recap}… (about 30s)`;
+  const spinner = $("#recap-spinner");
+  const statusText = $("#recap-status-text");
+  const msg = $("#recap-msg");
+  if (spinner) spinner.hidden = false;
+  if (statusText) statusText.textContent = `Writing the script, synthesizing voice, and assembling ${btn.dataset.recap}… (about 30s)`;
+  if (msg) { msg.textContent = ""; msg.className = "msg"; }
   try {
     await api(`/api/campaigns/${encodeURIComponent(btn.dataset.recap)}/recap?force=${btn.dataset.force}`, { method: "POST" });
-    renderRecap();
-  } catch (e) { renderRecap(`Failed for ${btn.dataset.recap}: ${e.message}`); }
+    await renderRecap(`Recap generated successfully for ${btn.dataset.recap}!`);
+  } catch (e) {
+    await renderRecap(`Failed to generate recap for ${btn.dataset.recap}: ${e.message}`, true);
+  }
 }
 
 // ------------------------------------------------------------------ events
@@ -2331,8 +2371,7 @@ main.addEventListener("focusin", (ev) => {
   if (tr && state.mr) state.mrStart[state.mr.rows[+tr.dataset.mrrow].video_id] ||= Date.now();
 });
 
-routeFromHash();
-if (!state.coll && state.view !== "prompts") renderHome();
+// Navigation and routing will initialize after authentication is verified.
 
 async function createCollection(btn) {
   const msg = $("#coll-msg"), name = $("#coll-name").value.trim();
@@ -2611,6 +2650,7 @@ async function initAuth() {
       showLogin(false);
       updateRoleUI();
 
+      routeFromHash();
       if (state.view === "home") renderHome();
       else if (state.view === "users") {
         if (currentUser.role === "admin") renderUsers();
@@ -2618,6 +2658,8 @@ async function initAuth() {
       } else if (state.view === "prompts") {
         if (currentUser.role === "admin") openPromptLibrary();
         else renderHome();
+      } else if (!state.coll) {
+        renderHome();
       }
     } catch (err) {
       if (loginError) {
@@ -2637,6 +2679,8 @@ async function initAuth() {
   btnLogout?.addEventListener("click", () => {
     currentAuthToken = "";
     currentUser = null;
+    state.session = null;
+    state.openSessions.clear();
     try {
       localStorage.removeItem("partgram_token");
       localStorage.removeItem("partgram_user");
@@ -2659,12 +2703,16 @@ async function initAuth() {
       currentUser = me;
       try { localStorage.setItem("partgram_user", JSON.stringify(currentUser)); } catch (_) {}
       updateRoleUI();
+      showLogin(false);
+      routeFromHash();
+      if (!state.coll && state.view !== "prompts" && state.view !== "users") renderHome();
     } catch (_) {
       currentAuthToken = "";
       currentUser = null;
       try {
         localStorage.removeItem("partgram_token");
         localStorage.removeItem("partgram_user");
+        localStorage.removeItem("partgram_user_id");
       } catch (_) {}
       updateRoleUI();
       showLogin(true);

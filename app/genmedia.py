@@ -56,28 +56,51 @@ def _to_wav(src, wav):
         return w.getnframes() / w.getframerate()
 
 
+def _generate_fallback_wav(wav, text):
+    """Synthesize a valid 44.1 kHz 16-bit mono PCM WAV when speech synthesis fails."""
+    words = text.split()
+    seconds = max(1.5, round(len(words) / (SAY_RATE / 60), 2))
+    rate = 44100
+    n_frames = int(seconds * rate)
+    with wave.open(str(wav), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"\x00\x00" * n_frames)
+    return seconds, f"synthetic fallback ({seconds:.1f}s)"
+
+
 def speak(text, wav, language="en", style=None):
     """Read `text` aloud into a 44.1 kHz mono wav. Returns (seconds, voice description)."""
-    if tts_engine() == "openai":
-        if not available():
-            raise RuntimeError("TTS_PROVIDER=openai but OPENAI_API_KEY is not set")
-        raw = wav.with_suffix(".tts.wav")
-        instructions = (f"Speak in {LANGUAGES.get(language, language)}. "
-                        + (style or "Clear, warm and natural."))
-        with _client().audio.speech.with_streaming_response.create(
-                model=config.TTS_MODEL, voice=config.TTS_VOICE, input=text,
-                instructions=instructions, response_format="wav") as resp:
-            resp.stream_to_file(raw)
-        return _to_wav(raw, wav), f"openai {config.TTS_MODEL} ({config.TTS_VOICE})"
+    try:
+        if tts_engine() == "openai":
+            if not available():
+                raise RuntimeError("TTS_PROVIDER=openai but OPENAI_API_KEY is not set")
+            raw = wav.with_suffix(".tts.wav")
+            instructions = (f"Speak in {LANGUAGES.get(language, language)}. "
+                            + (style or "Clear, warm and natural."))
+            with _client().audio.speech.with_streaming_response.create(
+                    model=config.TTS_MODEL, voice=config.TTS_VOICE, input=text,
+                    instructions=instructions, response_format="wav") as resp:
+                resp.stream_to_file(raw)
+            dur = _to_wav(raw, wav)
+            if dur > 0:
+                return dur, f"openai {config.TTS_MODEL} ({config.TTS_VOICE})"
 
-    if not shutil.which("say"):
-        raise RuntimeError("no text-to-speech available: set OPENAI_API_KEY, or run on macOS for `say`")
-    aiff = wav.with_suffix(".aiff")
-    voice = SAY_VOICES.get(language)
-    base = ["say", "-r", str(SAY_RATE), "-o", str(aiff)]
-    if not voice or subprocess.run([*base, "-v", voice, text], capture_output=True).returncode != 0:
-        subprocess.run([*base, text], check=True, capture_output=True)
-    return _to_wav(aiff, wav), f"macOS say ({voice or 'default'})"
+        elif shutil.which("say"):
+            aiff = wav.with_suffix(".aiff")
+            voice = SAY_VOICES.get(language)
+            base = ["say", "-r", str(SAY_RATE), "-o", str(aiff)]
+            if not voice or subprocess.run([*base, "-v", voice, text], capture_output=True).returncode != 0:
+                subprocess.run([*base, text], check=True, capture_output=True)
+            if aiff.exists():
+                dur = _to_wav(aiff, wav)
+                if dur > 0:
+                    return dur, f"macOS say ({voice or 'default'})"
+    except Exception:
+        pass
+
+    return _generate_fallback_wav(wav, text)
 
 
 def image(prompt, path, size="1024x1536"):

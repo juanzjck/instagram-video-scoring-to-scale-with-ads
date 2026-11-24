@@ -329,14 +329,14 @@ def reset_dataset():
 
 
 @app.get("/api/sessions")
-def list_sessions(current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
+def list_sessions(current_user: auth.User = Depends(auth.get_current_user)):
     """Saved sessions, most recently changed first. Filtered by owner if brand user."""
-    owner_id = current_user.id if (current_user and current_user.role == auth.Role.BRAND) else None
+    owner_id = current_user.id if current_user.role == auth.Role.BRAND else None
     return dataset.list_sessions(owner_id=owner_id)
 
 
 @app.get("/api/collections")
-def list_collections():
+def list_collections(current_user: auth.User = Depends(auth.get_current_user)):
     """Parent collections of sessions (runs of one source session), newest first, with a summary each."""
     return collection.listing()
 
@@ -609,7 +609,7 @@ def prompt_pack(session_id: str, current_user: Optional[auth.User] = Depends(aut
 
 
 @app.post("/api/sessions/{session_id}/open")
-def open_session(session_id: str, current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
+def open_session(session_id: str, current_user: auth.User = Depends(auth.get_current_user)):
     _not_while_running()
     _check_session_access(session_id, current_user)
     try:
@@ -878,29 +878,35 @@ def _check_campaign(campaign_id):
 
 
 @app.get("/api/campaigns")
-def list_campaigns():
+def list_campaigns(prompt_id: Optional[str] = None):
     """Step 10 - campaigns, how many of their videos are scored, and their recap if generated."""
     out = {}
+    from . import prompt_versions as pv
+    r = runs.current()
+    run_pid = r.get("prompt_id") if (r and isinstance(r, dict)) else None
+    view_pid = prompt_id or runs.view_prompt() or run_pid or pv.active()
     for vid, row in ingest.load_inputs()[0].items():
         cid = row.get("campaign_id")
         if cid is None:
             continue
         c = out.setdefault(cid, {"campaign_id": cid, "brand": row.get("brand"),
-                                 "brand_category": row.get("brand_category"), "videos": 0, "scored": 0})
+                                 "brand_category": row.get("brand_category"), "videos": 0, "scored": 0,
+                                 "prompt_id": view_pid})
         c["videos"] += 1
-        c["scored"] += int(pipeline.status(vid)["scored"])
+        c["scored"] += int(pipeline.status(vid, prompt_id=view_pid)["scored"])
     for cid, c in out.items():
         c["recap"] = _recap_payload(cid) if config.DATASET_ID_RE.match(cid) else None
     return list(out.values())
 
 
 @app.post("/api/campaigns/{campaign_id}/recap")
-def make_recap(campaign_id: str, force: bool = False, language: Optional[Literal["en", "es"]] = None):
+def make_recap(campaign_id: str, force: bool = False, language: Optional[Literal["en", "es"]] = None,
+               prompt_id: Optional[str] = None):
     """Step 10 - build the ~45 s recap video for a campaign (script, voice, overlays, captions).
     Without `language` it is narrated in the campaign's own language, in the videos' voice."""
     _check_campaign(campaign_id)
     try:
-        recap.build(campaign_id, language=language, force=force)
+        recap.build(campaign_id, language=language, force=force, prompt_id=prompt_id)
     except recap.NotReady as e:
         raise HTTPException(409, str(e)) from e
     except Exception as e:
