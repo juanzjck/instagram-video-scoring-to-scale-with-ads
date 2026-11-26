@@ -5,7 +5,7 @@
   "status": "completed",
   "branch": "sprint/sprint-6",
   "created_at": "2026-11-26T22:52:41.163776+00:00",
-  "updated_at": "2026-11-26T23:28:05.698670+00:00",
+  "updated_at": "2026-11-26T23:28:50.581697+00:00",
   "features": [
     "FEAT-012",
     "FEAT-014"
@@ -272,9 +272,10 @@
     ]
   },
   "deployment": {
-    "needed": false,
-    "deployed": false,
-    "endpoint_checked": "",
-    "status": "pending"
+    "needed": true,
+    "deployed": true,
+    "endpoint_checked": "http://localhost:8000/docs",
+    "status": "healthy",
+    "timestamp": "2026-11-26T23:28:50.581533+00:00"
   }
 }

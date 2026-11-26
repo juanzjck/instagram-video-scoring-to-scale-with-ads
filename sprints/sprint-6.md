@@ -4,7 +4,7 @@
 - **Sprint Goal:** Let admins assign sessions to tester accounts who do the blind manual review under their own login (FEAT-012), attribute every decision, review sheet and run to the logged-in user, and give admins a per-user overview of sessions and choices (FEAT-014).
 - **Features:** FEAT-012, FEAT-014
 - **Branch:** `sprint/sprint-6` (branched from `develop`, merges to `develop` only; never merge to `main`/`master`)
-- **Last Updated:** 2026-11-26T23:28:05.698670+00:00
+- **Last Updated:** 2026-11-26T23:28:50.581697+00:00
 
 ## Tasks Breakdown
 
@@ -170,7 +170,7 @@
 
 ## Local Deployment
 
-- **Needed:** False
-- **Deployed:** False
-- **Endpoint Checked:** ``
-- **Deployment Status:** `pending`
+- **Needed:** True
+- **Deployed:** True
+- **Endpoint Checked:** `http://localhost:8000/docs`
+- **Deployment Status:** `healthy`
