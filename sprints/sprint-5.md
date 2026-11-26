@@ -4,15 +4,15 @@
 - **Sprint Goal:** Let users open any session while a pipeline runs without redirecting the job's writes (BUG-001), make brands see and run the admin-chosen production prompt (BUG-002), and centralize LLM provider/model/execution-target control under admin with a minimal brand Run UI (FEAT-006).
 - **Features:** BUG-001, BUG-002, FEAT-006
 - **Branch:** `sprint/sprint-5` (branched from `develop`, merges to `develop` only; never merge to `main`/`master`)
-- **Last Updated:** 2026-11-26T21:29:21.914145+00:00
+- **Last Updated:** 2026-11-26T21:47:29.038957+00:00
 
 ## Tasks Breakdown
 
 | Task ID | Feature | Title | Assigned Role | Status | Files |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **TASK-5-01** | BUG-001 | Pin pipeline/iteration jobs to their starting session | `senior-ai-system-developer` | `pending` | `app/jobs.py`, `app/pipeline.py`, `app/ingest.py`, `app/config.py`, `app/dataset.py`, `app/runs.py`, `tests/test_session_pinning_offline.py` |
-| **TASK-5-02** | BUG-001 | Allow opening sessions while a job runs; keep mutating routes locked | `senior-ai-system-developer` | `pending` | `app/main.py`, `tests/test_session_pinning_offline.py` |
-| **TASK-5-03** | BUG-001 | UI: session list clickable during a run, running banner and live progress | `senior-ai-system-developer` | `pending` | `app/static/app.js`, `app/static/style.css`, `tests/test_sessions_ui.py` |
+| **TASK-5-01** | BUG-001 | Pin pipeline/iteration jobs to their starting session | `senior-ai-system-developer` | `dev_complete` | `app/jobs.py`, `app/pipeline.py`, `app/ingest.py`, `app/config.py`, `app/dataset.py`, `app/runs.py`, `tests/test_session_pinning_offline.py` |
+| **TASK-5-02** | BUG-001 | Allow opening sessions while a job runs; keep mutating routes locked | `senior-ai-system-developer` | `dev_complete` | `app/main.py`, `tests/test_session_pinning_offline.py` |
+| **TASK-5-03** | BUG-001 | UI: session list clickable during a run, running banner and live progress | `senior-ai-system-developer` | `dev_complete` | `app/static/app.js`, `app/static/style.css`, `tests/test_sessions_ui.py` |
 | **TASK-5-04** | BUG-002 | Isolate prompt library in tests and add brand-safe effective-prompt endpoint | `senior-ai-system-developer` | `pending` | `tests/conftest.py`, `app/prompt_versions.py`, `app/main.py`, `tests/test_mandated_prompt_offline.py` |
 | **TASK-5-05** | BUG-002 | Non-admin runs resolve production prompt unless admin adoption logged | `senior-ai-system-developer` | `pending` | `app/prompt_versions.py`, `app/runs.py`, `app/main.py`, `tests/test_mandated_prompt_offline.py` |
 | **TASK-5-06** | FEAT-006 | Admin-only LLM config and read-only GET /api/llm/status with execution mode | `senior-ai-system-developer` | `pending` | `app/main.py`, `app/config.py`, `tests/test_model_governance_offline.py` |
@@ -22,7 +22,7 @@
 ## Task Details & Acceptance Criteria
 
 ### TASK-5-01: Pin pipeline/iteration jobs to their starting session
-- **Status:** `pending`
+- **Status:** `dev_complete`
 - **Description:** At jobs.start capture session_id + resolved DATA/RUNS folders; record _state['session_id']. Job thread (pipeline.process, ingest.load_inputs, runs.py run record, iteration freeze, on_finish) resolves paths from the pinned folder, not mutable config globals. Key ingest.load_inputs cache by folder. jobs.reset() stays a no-op while a job of another session runs.
 
 #### Acceptance Criteria
@@ -32,10 +32,12 @@
 #### Test Requirements
 - tests/test_session_pinning_offline.py::test_job_writes_stay_in_pinned_session (fake pipeline.process blocks on Event on A, activate B, release, assert files only under uploads/A/runs)
 
+**Dev Notes:** config session paths are module properties with a thread-local pin (current_paths/pinned); jobs.start captures paths, job thread + on_finish run pinned; status.session_id; ingest.load_inputs cached per folder (_load_inputs(folder), load_inputs.cache_clear kept). runs.py/iterations.py unchanged: they already write via captured sid/folder, now also pinned. Tests: test_job_writes_stay_in_pinned_session, test_iteration_freeze_stays_in_pinned_session (both fail without the pin).
+
 ---
 
 ### TASK-5-02: Allow opening sessions while a job runs; keep mutating routes locked
-- **Status:** `pending`
+- **Status:** `dev_complete`
 - **Description:** Remove _not_while_running() from POST /api/sessions/{id}/open only. Keep 409 on regenerate/upload/copy/delete/adopt/pipeline start. Keep JWT owner/admin access check. Expose running job's session_id in GET /api/pipeline status.
 
 #### Acceptance Criteria
@@ -46,10 +48,12 @@
 - tests/test_session_pinning_offline.py::test_open_while_running_200
 - tests/test_session_pinning_offline.py::test_mutating_routes_409_while_running
 
+**Dev Notes:** Removed _not_while_running() from POST /api/sessions/{id}/open only; owner check kept (test_open_while_running_still_checks_owner, 403); GET /api/pipeline/status carries session_id. Tests: test_open_while_running_200, test_mutating_routes_409_while_running (dataset create/reset, copy, delete, adopt, PUT llm, pipeline start).
+
 ---
 
 ### TASK-5-03: UI: session list clickable during a run, running banner and live progress
-- **Status:** `pending`
+- **Status:** `dev_complete`
 - **Description:** app.js: session items not disabled while state.job.running; openSession tolerates flushDraft/PUT /api/session refusal. Inside a non-running session show 'pipeline running in <session>' banner with mutating buttons disabled; inside the running session show live done/total and per-video state.
 
 #### Acceptance Criteria
@@ -58,6 +62,8 @@
 
 #### Test Requirements
 - tests/test_sessions_ui.py::test_sessions_clickable_while_running
+
+**Dev Notes:** app.js: jobIsHere/jobElsewhere helpers; videoStatus/jobLine ignore another session's job; updateJobBanner (prepended to main, re-added by poll) shows 'Pipeline running in <session>' or live done/total here; openSession tolerates refused flushDraft and drops the previous unsaved draft; copy/delete/generate/new-campaign disabled while running, re-enabled on finish. style.css .banner.job-running. Test: test_sessions_clickable_while_running (node-executed).
 
 ---
 

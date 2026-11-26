@@ -5,7 +5,7 @@
   "status": "planned",
   "branch": "sprint/sprint-5",
   "created_at": "2026-11-26T21:29:21.409555+00:00",
-  "updated_at": "2026-11-26T21:29:21.914145+00:00",
+  "updated_at": "2026-11-26T21:47:29.038957+00:00",
   "features": [
     "BUG-001",
     "BUG-002",
@@ -18,7 +18,7 @@
       "title": "Pin pipeline/iteration jobs to their starting session",
       "description": "At jobs.start capture session_id + resolved DATA/RUNS folders; record _state['session_id']. Job thread (pipeline.process, ingest.load_inputs, runs.py run record, iteration freeze, on_finish) resolves paths from the pinned folder, not mutable config globals. Key ingest.load_inputs cache by folder. jobs.reset() stays a no-op while a job of another session runs.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "pending",
+      "status": "dev_complete",
       "target_files": [
         "app/jobs.py",
         "app/pipeline.py",
@@ -36,7 +36,7 @@
       "test_requirements": [
         "tests/test_session_pinning_offline.py::test_job_writes_stay_in_pinned_session (fake pipeline.process blocks on Event on A, activate B, release, assert files only under uploads/A/runs)"
       ],
-      "dev_notes": ""
+      "dev_notes": "config session paths are module properties with a thread-local pin (current_paths/pinned); jobs.start captures paths, job thread + on_finish run pinned; status.session_id; ingest.load_inputs cached per folder (_load_inputs(folder), load_inputs.cache_clear kept). runs.py/iterations.py unchanged: they already write via captured sid/folder, now also pinned. Tests: test_job_writes_stay_in_pinned_session, test_iteration_freeze_stays_in_pinned_session (both fail without the pin)."
     },
     {
       "id": "TASK-5-02",
@@ -44,7 +44,7 @@
       "title": "Allow opening sessions while a job runs; keep mutating routes locked",
       "description": "Remove _not_while_running() from POST /api/sessions/{id}/open only. Keep 409 on regenerate/upload/copy/delete/adopt/pipeline start. Keep JWT owner/admin access check. Expose running job's session_id in GET /api/pipeline status.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "pending",
+      "status": "dev_complete",
       "target_files": [
         "app/main.py",
         "tests/test_session_pinning_offline.py"
@@ -60,7 +60,7 @@
         "tests/test_session_pinning_offline.py::test_open_while_running_200",
         "tests/test_session_pinning_offline.py::test_mutating_routes_409_while_running"
       ],
-      "dev_notes": ""
+      "dev_notes": "Removed _not_while_running() from POST /api/sessions/{id}/open only; owner check kept (test_open_while_running_still_checks_owner, 403); GET /api/pipeline/status carries session_id. Tests: test_open_while_running_200, test_mutating_routes_409_while_running (dataset create/reset, copy, delete, adopt, PUT llm, pipeline start)."
     },
     {
       "id": "TASK-5-03",
@@ -68,7 +68,7 @@
       "title": "UI: session list clickable during a run, running banner and live progress",
       "description": "app.js: session items not disabled while state.job.running; openSession tolerates flushDraft/PUT /api/session refusal. Inside a non-running session show 'pipeline running in <session>' banner with mutating buttons disabled; inside the running session show live done/total and per-video state.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "pending",
+      "status": "dev_complete",
       "target_files": [
         "app/static/app.js",
         "app/static/style.css",
@@ -84,7 +84,7 @@
       "test_requirements": [
         "tests/test_sessions_ui.py::test_sessions_clickable_while_running"
       ],
-      "dev_notes": ""
+      "dev_notes": "app.js: jobIsHere/jobElsewhere helpers; videoStatus/jobLine ignore another session's job; updateJobBanner (prepended to main, re-added by poll) shows 'Pipeline running in <session>' or live done/total here; openSession tolerates refused flushDraft and drops the previous unsaved draft; copy/delete/generate/new-campaign disabled while running, re-enabled on finish. style.css .banner.job-running. Test: test_sessions_clickable_while_running (node-executed)."
     },
     {
       "id": "TASK-5-04",
