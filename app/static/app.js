@@ -232,7 +232,7 @@ async function refreshSessionList() {
   if (!el) return;
   const [list, colls] = await Promise.all([api("/api/sessions").catch(() => []), api("/api/collections").catch(() => [])]);
   state.collections = colls;
-  el.innerHTML = sessionList(list);
+  el.innerHTML = sessionList(filterByOwner(list));
 }
 
 async function copySession(btn) {
@@ -304,6 +304,33 @@ async function askDeleteSession(id) {
   input.focus();
 }
 
+// Admin only: who owns each session (FEAT-014). state.userNames comes from /api/admin/users; an owner id no longer
+// there is shown as a deleted user, a session without owner_id as "unowned". state.ownerFilter narrows the list.
+const isAdminUser = () => currentUser?.role === "admin";
+function ownerLabel(id) {
+  if (!id) return "unowned";
+  if (!state.userNames) return id;                  // names not loaded (yet): the id, not a guess
+  const n = state.userNames[id];
+  return n == null ? `${id} (deleted user)` : n;
+}
+function filterByOwner(list) {
+  const f = state.ownerFilter;
+  if (!isAdminUser() || !f) return list;
+  return list.filter((x) => (f === "__unowned" ? !x.owner_id : x.owner_id === f));
+}
+function ownerFilterControl(list) {
+  if (!isAdminUser()) return "";
+  const ids = [...new Set([...Object.keys(state.userNames || {}), ...list.map((x) => x.owner_id).filter(Boolean)])];
+  const opt = (v, t) => `<option value="${esc(v)}" ${state.ownerFilter === v ? "selected" : ""}>${esc(t)}</option>`;
+  return `<label class="owner-filter">Owner <select id="owner-filter" aria-label="Filter sessions by owner">
+    ${opt("", "All users")}${ids.map((id) => opt(id, ownerLabel(id))).join("")}${opt("__unowned", "unowned")}</select></label>`;
+}
+async function loadUserNames() {
+  if (!isAdminUser()) return;
+  const users = await api("/api/admin/users").catch(() => null);
+  if (users) state.userNames = Object.fromEntries(users.map((u) => [u.id, u.name || u.email || u.id]));
+}
+
 // Every saved session as a toggle: the summary line, and its contents when expanded. Runs of a
 // collection (session.json "collection") are grouped under their parent, which is a toggle too.
 function sessionList(list) {
@@ -351,7 +378,8 @@ function sessionItem(x) {
       <summary><b>${esc(x.name)}</b>
         ${current ? '<span class="chip SCALE">open now</span>' : ""}
         <span class="chip ${x.generated ? "" : "muted"}">${x.generated ? "dataset generated" : "draft"}</span>
-        <span class="hint">${plural(x.videos_in_form, "video")} · updated ${esc(localTime(x.updated_at) || "—")}</span></summary>
+        <span class="hint">${plural(x.videos_in_form, "video")} · updated ${esc(localTime(x.updated_at) || "—")}</span>
+        ${isAdminUser() ? `<span class="chip owner${x.owner_id ? "" : " muted"}" data-owner="${esc(x.owner_id || "")}" title="Owner">owner: ${esc(ownerLabel(x.owner_id))}</span>` : ""}</summary>
       <dl class="features sess-body">
         <dt>Campaign</dt><dd>${esc(x.campaign?.brand || "—")} · ${esc(x.campaign?.campaign_id || "no id yet")}</dd>
         <dt>Details</dt><dd>${esc([x.campaign?.brand_category, label(x.campaign?.product_type || ""),
@@ -364,6 +392,7 @@ function sessionItem(x) {
           : x.ground_truth?.draft_rows ? `draft, ${plural(x.ground_truth.draft_rows, "video")} filled in, not locked` : "not started"}</dd>
         <dt>Created</dt><dd>${esc(localTime(x.created_at) || "—")}</dd>
         <dt>Generated</dt><dd>${esc(localTime(x.generated_at) || (x.generated ? "yes" : "not yet"))}</dd>
+        ${isAdminUser() ? `<dt>Owner</dt><dd>${esc(ownerLabel(x.owner_id))}${x.owner_id ? ` · <code>${esc(x.owner_id)}</code>` : ""}</dd>` : ""}
         <dt>Saved in</dt><dd><code>uploads/${esc(x.id)}/session.json</code></dd>
       </dl>
       <div class="row"><button class="btn small" data-open-session="${esc(x.id)}" data-scored="${+x.scored || 0}">${current ? "Go to this session" : "Open this session"}</button>
@@ -419,7 +448,7 @@ async function renderHome() {
   main.innerHTML = `<p class="empty">Loading…</p>`;
   let sessions, colls, job;
   try { [sessions, colls, job] = await Promise.all([api("/api/sessions"), api("/api/collections").catch(() => []),
-    api("/api/pipeline/status").catch(() => null)]); }
+    api("/api/pipeline/status").catch(() => null), loadUserNames()]); }
   catch (e) { main.innerHTML = `<p class="empty">Error: ${esc(e.message)}</p>`; return; }
   if (state.view !== "home") return;
   state.collections = colls;
@@ -432,7 +461,8 @@ async function renderHome() {
       <p class="hint">A session is one campaign. A parent session (collection) groups several child sessions, runs of the
         same campaign; open it to see the evaluation of all of them, or open a child to review, evaluate and recap it.
         Opening a single session goes straight inside it.</p>
-      <div id="session-list">${sessionList(sessions)}</div></section>
+      ${ownerFilterControl(sessions)}
+      <div id="session-list">${sessionList(filterByOwner(sessions))}</div></section>
     <section class="panel"><h3>New parent session</h3>
       ${loose.length ? `<div class="row">
         <select id="coll-source" aria-label="Session to repeat">${loose.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</select>
@@ -2199,6 +2229,7 @@ async function makeRecap(btn) {
 main.addEventListener("change", (ev) => {
   if (ev.target.id === "run-prompt") { state.runPrompt = ev.target.value; refreshRunLine(); }
   if (ev.target.name === "llm-which") saveLlm(ev.target.value);
+  if (ev.target.id === "owner-filter") { state.ownerFilter = ev.target.value; refreshSessionList(); }
   if (ev.target.id === "coll-unique" && state.coll) { state.collUnique = ev.target.checked; openCollection(state.coll.cid, "reviews"); }
 });
 main.addEventListener("click", async (ev) => {
@@ -2473,24 +2504,28 @@ async function renderUsers() {
             <th>Email</th>
             <th>Role</th>
             <th>Brand</th>
+            <th>Activity</th>
             <th style="text-align:right;">Actions</th>
           </tr>
         </thead>
         <tbody id="users-table-body">
-          <tr><td colspan="6" style="text-align:center;padding:24px;">Loading users…</td></tr>
+          <tr><td colspan="7" style="text-align:center;padding:24px;">Loading users…</td></tr>
         </tbody>
       </table>
     </div>
+    <div id="users-other-activity"></div>
+    <aside id="activity-drawer" class="activity-drawer" hidden aria-label="User activity"></aside>
   `;
 
   $("#btn-create-user")?.addEventListener("click", () => openUserModal());
 
   try {
-    const users = await api("/api/admin/users");
+    const [users, ov] = await Promise.all([api("/api/admin/users"), api("/api/admin/users/activity").catch(() => null)]);
+    const acts = new Map((ov?.users || []).map((a) => [a.user_id, a]));
     const tbody = $("#users-table-body");
     if (!tbody) return;
     if (!users.length) {
-      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:24px;">No users found.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:24px;">No users found.</td></tr>';
       return;
     }
     tbody.innerHTML = users.map(u => {
@@ -2502,8 +2537,10 @@ async function renderUsers() {
           <td>${esc(u.email)}</td>
           <td><span class="chip ${esc(u.role)}">${esc(u.role.toUpperCase())}</span></td>
           <td>${esc(u.brand_name || "—")}</td>
+          <td>${activitySummary(acts.get(u.id))}</td>
           <td style="text-align:right;">
             <div class="actions" style="justify-content: flex-end;">
+              <button class="btn ghost small btn-activity-user" data-activity-user="${esc(u.id)}">Activity</button>
               <button class="btn ghost small btn-edit-user" data-id="${esc(u.id)}" data-name="${esc(u.name)}" data-email="${esc(u.email)}" data-role="${esc(u.role)}" data-brand="${esc(u.brand_name || "")}">Edit</button>
               ${isSelf ? '<button class="btn ghost small" disabled title="Cannot delete your active account">Active</button>' : `<button class="btn ghost small btn-del-user" data-id="${esc(u.id)}" data-email="${esc(u.email)}" style="color:var(--danger)">Delete</button>`}
             </div>
@@ -2511,6 +2548,17 @@ async function renderUsers() {
         </tr>
       `;
     }).join("");
+
+    // Activity not tied to a current account: deleted users, blind-link reviewers, sessions without an owner.
+    const others = (ov?.users || []).filter((a) => a.kind !== "user");
+    const otherEl = $("#users-other-activity");
+    if (otherEl && others.length) otherEl.innerHTML = `<section class="panel"><h3>Other activity</h3>
+      <ul class="activity-others">${others.map((a) => `<li><b>${esc(a.name || `${a.user_id} (deleted user)`)}</b>
+        <span class="chip muted">${esc(a.kind === "deleted" ? "deleted user" : a.kind)}</span> ${activitySummary(a)}
+        <button class="btn ghost small btn-activity-user" data-activity-user="${esc(a.user_id)}">Activity</button></li>`).join("")}</ul></section>`;
+    main.querySelectorAll(".btn-activity-user").forEach((btn) => {
+      btn.addEventListener("click", () => openActivityDrawer(btn.dataset.activityUser));
+    });
 
     tbody.querySelectorAll(".btn-edit-user").forEach(btn => {
       btn.addEventListener("click", () => openUserModal({
@@ -2535,8 +2583,78 @@ async function renderUsers() {
     });
   } catch (err) {
     const tbody = $("#users-table-body");
-    if (tbody) tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--danger);padding:24px;">Failed to load users: ${esc(err.message)}</td></tr>`;
+    if (tbody) tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--danger);padding:24px;">Failed to load users: ${esc(err.message)}</td></tr>`;
   }
+}
+
+// --- Admin per-user activity (FEAT-014) ---------------------------------------
+// Read-only: GET /api/admin/users/activity (overview) and /api/admin/users/<id>/activity (drawer). Missing values
+// render "not available", never 0. Rows attributed to the session owner from older records are marked "inferred".
+
+const NA_TXT = "not available";
+const agreeRate = (a) => (a?.rate == null ? NA_TXT : `${Math.round(a.rate * 100)}% of ${a.compared}`);
+
+function activitySummary(a) {
+  if (!a) return `<span class="hint">${NA_TXT}</span>`;
+  const d = a.decisions || {};
+  return `<span class="hint activity-summary">${plural(a.sessions_owned ?? 0, "session")} · ${plural(d.total ?? 0, "decision")}
+    · agrees with AI: ${esc(agreeRate(d.agreement))}${d.inferred ? ` · ${d.inferred} inferred` : ""}</span>`;
+}
+
+function verdictCounts(c) {
+  const by = c?.by_verdict || {};
+  return Object.entries(by).filter(([, n]) => n).map(([v, n]) => `${chip(v)} ${n}`).join(" ") || `<span class="hint">no decisions</span>`;
+}
+
+const inferredMark = (x) => (x?.inferred ? ' <span class="chip muted" title="Older record without a user id: attributed to the session owner">inferred</span>' : "");
+const agreeCell = (v) => (v == null ? NA_TXT : v ? "yes" : "no");
+const elapsedCell = (ms) => (ms == null ? NA_TXT : `${(ms / 1000).toFixed(1)} s`);
+
+function activityRunRows(runs) {
+  if (!runs.length) return `<p class="hint">No run started.</p>`;
+  return `<table class="users-table activity-table"><thead><tr><th>Session</th><th>Run</th><th>Prompt</th><th>Provider / model</th>
+      <th>Started</th><th>Status</th></tr></thead><tbody>${runs.map((r) => `<tr>
+      <td>${esc(r.session_name || r.session_id)}</td><td>${r.n == null ? NA_TXT : String(r.n).padStart(3, "0")}</td>
+      <td>${esc(r.prompt_id || NA_TXT)}</td><td>${esc(r.provider || NA_TXT)} / ${esc(r.model || NA_TXT)}</td>
+      <td>${esc(localTime(r.started_at) || NA_TXT)}</td><td>${esc(r.status || NA_TXT)}${inferredMark(r)}</td></tr>`).join("")}</tbody></table>`;
+}
+
+function activitySession(s) {
+  const decs = s.decisions || [];
+  return `<details class="activity-session" data-activity-session="${esc(s.id)}">
+    <summary><b>${esc(s.name || s.id)}</b> ${s.owned ? '<span class="chip">owner</span>' : ""}
+      ${s.collection ? `<span class="chip muted">${esc(s.collection.name || "collection")} · run ${esc(s.collection.index ?? "?")}</span>` : ""}
+      <span class="hint">${s.scored == null ? NA_TXT : s.scored} of ${s.videos == null ? NA_TXT : s.videos} scored ·
+        run ${esc(s.run_status || NA_TXT)} · updated ${esc(localTime(s.updated_at) || NA_TXT)} · ${plural(decs.length, "decision")}</span></summary>
+    ${decs.length ? `<table class="users-table activity-table"><thead><tr><th>Video</th><th>Human</th><th>AI</th><th>Agrees</th>
+        <th>Note</th><th>Time</th><th>Elapsed</th></tr></thead><tbody>${decs.map((d) => `<tr>
+        <td><code>${esc(d.video_id)}</code></td><td>${chip(d.human_verdict)}</td><td>${chip(d.ai_verdict)}</td>
+        <td>${agreeCell(d.agrees_with_ai)}</td><td>${esc(d.note || "—")}</td><td>${esc(localTime(d.ts) || NA_TXT)}</td>
+        <td>${elapsedCell(d.elapsed_ms)}${inferredMark(d)}</td></tr>`).join("")}</tbody></table>`
+      : '<p class="hint">No review decisions in this session.</p>'}
+    ${(s.sheets || []).length ? `<p class="hint">Manual-review sheets: ${s.sheets.map((sh) => `${esc(sh.reviewer)}
+      (${sh.submitted ? `submitted ${esc(localTime(sh.submitted_at) || "")}` : "draft"}, ${plural(sh.rows, "video")})${inferredMark(sh)}`).join(" · ")}</p>` : ""}
+  </details>`;
+}
+
+async function openActivityDrawer(userId) {
+  const el = $("#activity-drawer");
+  if (!el) return;
+  el.hidden = false;
+  el.innerHTML = '<p class="empty">Loading activity…</p>';
+  let d;
+  try { d = await api(`/api/admin/users/${encodeURIComponent(userId)}/activity`); }
+  catch (e) { el.innerHTML = `<p class="msg">Could not load activity: ${esc(e.message)}</p>`; return; }
+  const u = d.user || {};
+  el.innerHTML = `<div class="activity-head"><h3>Activity: ${esc(u.name || `${u.user_id} (deleted user)`)}</h3>
+      <button class="btn-close" id="activity-close" aria-label="Close activity">×</button></div>
+    <p class="hint">${esc(u.email || "")} ${u.role ? `<span class="chip ${esc(u.role)}">${esc(u.role.toUpperCase())}</span>` : ""}
+      · ${plural(d.sessions.length, "session")} · agrees with AI: ${esc(agreeRate(d.counts?.agreement))}</p>
+    <p>${verdictCounts(d.counts)}</p>
+    <h4>Run choices</h4>${activityRunRows(d.runs || [])}
+    <h4>Sessions and decisions</h4>${d.sessions.length ? d.sessions.map(activitySession).join("") : '<p class="hint">No sessions.</p>'}`;
+  $("#activity-close")?.addEventListener("click", () => { el.hidden = true; el.innerHTML = ""; });
+  el.scrollIntoView?.({ block: "nearest" });
 }
 
 function openUserModal(user = null) {

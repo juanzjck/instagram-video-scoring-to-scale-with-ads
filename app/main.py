@@ -15,7 +15,7 @@ from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, collection, config, dataset, evaluate, export, fetch, genmedia, ingest, iterations, jobs, llm, pipeline, recap, runs, scoring
+from . import activity, auth, collection, config, dataset, evaluate, export, fetch, genmedia, ingest, iterations, jobs, llm, pipeline, recap, runs, scoring
 from . import prompt_versions as pv
 from .config import STATIC
 
@@ -141,6 +141,11 @@ def _check_session_access(session_id: str, current_user: Optional[auth.User]):
             pass
 
 
+def _by(user: Optional[auth.User]):
+    """Who made a write: {"user_id", "role"} of the logged-in user, or None without a login."""
+    return {"user_id": user.id, "role": user.role.value} if user else None
+
+
 def _check_current_session_access(current_user: Optional[auth.User]):
     """Ensure Brand users cannot access or run pipeline on active session owned by another brand."""
     if not current_user or current_user.role == auth.Role.ADMIN:
@@ -248,6 +253,26 @@ def admin_delete_user(user_id: str, current_admin: auth.User = Depends(auth.requ
     """Delete a user account. Blocks admin self-deletion."""
     auth.delete_user(user_id, current_admin=current_admin)
     return {"ok": True, "deleted": user_id}
+
+
+@app.get("/api/admin/users/activity")
+def admin_users_activity(_user: auth.User = Depends(auth.require_admin)):
+    """Admin-only, read-only: every user with the sessions they own, decision counts by verdict, agreement with the AI,
+    runs started and review sheets (app/activity.py). Never opens a session; no password hashes or tokens."""
+    return activity.per_user_overview()
+
+
+@app.get("/api/admin/users/{user_id}/activity")
+def admin_user_activity(user_id: str, session_id: Optional[str] = None,
+                        _user: auth.User = Depends(auth.require_admin)):
+    """Admin-only, read-only: one user's sessions, run choices and per-video decisions next to the AI verdict.
+    session_id narrows it to one session. 404 for an unknown user without activity or an unknown session."""
+    if session_id is not None and (not config.DATASET_ID_RE.match(session_id) or not (config.UPLOADS / session_id).is_dir()):
+        raise HTTPException(404, f"Session {session_id} not found")
+    out = activity.user_detail(user_id, session_id)
+    if out is None:
+        raise HTTPException(404, f"no user or activity for {user_id!r}")
+    return out
 
 
 @app.get("/api/dataset")
@@ -674,15 +699,20 @@ def delete_manual_review(reviewer: str):
 
 
 @app.put("/api/manual-review")
-def save_manual_review(body: ManualReviewRows):
-    """Autosave the reviewer's draft. Refused (409) once submitted."""
-    return _gt(lambda: dataset.save_manual_review_draft(body.reviewer, body.rows))
+def save_manual_review(body: ManualReviewRows,
+                       current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
+    """Autosave the reviewer's draft. Refused (409) once submitted. The sheet records the logged-in user's id + role."""
+    with config.pinned(config.current_paths()):          # the whole write lands in the session open at the request
+        return _gt(lambda: dataset.save_manual_review_draft(body.reviewer, body.rows, by=_by(current_user)))
 
 
 @app.post("/api/manual-review/submit")
-def submit_manual_review(body: ManualReviewRows):
-    """Freeze the reviewer's sheet and rewrite manual_review.csv. Evaluation compares it with the AI."""
-    return _gt(lambda: dataset.submit_manual_review(body.reviewer, body.rows))
+def submit_manual_review(body: ManualReviewRows,
+                         current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
+    """Freeze the reviewer's sheet and rewrite manual_review.csv. Evaluation compares it with the AI.
+    The sheet records the logged-in user's id + role (submitted_by)."""
+    with config.pinned(config.current_paths()):
+        return _gt(lambda: dataset.submit_manual_review(body.reviewer, body.rows, by=_by(current_user)))
 
 
 @app.post("/api/dataset/answer-keys")
@@ -773,7 +803,7 @@ def start_pipeline(body: StartJob, current_user: auth.User = Depends(auth.get_cu
     for vid, url in body.urls.items():
         _set_url(vid, url)
     try:
-        started = runs.start(prompt_id, force=body.force, mode=body.mode)
+        started = runs.start(prompt_id, force=body.force, mode=body.mode, started_by=_by(current_user))
     except runs.Conflict as e:
         raise HTTPException(409, str(e)) from e
     except ValueError as e:
@@ -957,7 +987,13 @@ def captions(video_id: str):
 @app.post("/api/videos/{video_id}/decision")
 def decide(video_id: str, body: Decision,
            current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
-    """Step 9 - the human decision, appended to runs/decisions.jsonl."""
+    """Step 9 - the human decision, appended to runs/decisions.jsonl with the logged-in user's id + role
+    (the free-text reviewer stays for display). Append-only: earlier lines are never rewritten."""
+    with config.pinned(config.current_paths()):          # check and write in the same session, whatever opens meanwhile
+        return _decide(video_id, body, current_user)
+
+
+def _decide(video_id: str, body: Decision, current_user: Optional[auth.User]):
     _check(video_id)
     _check_current_session_access(current_user)
     if body.action == "override" and not body.override_verdict:
@@ -971,6 +1007,8 @@ def decide(video_id: str, body: Decision,
         "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "video_id": video_id,
         "reviewer": body.reviewer.strip() or "anonymous",
+        "user_id": current_user.id if current_user else None,
+        "role": current_user.role.value if current_user else None,
         "action": body.action,
         "human_verdict": human,
         "ai_verdict": s.get("verdict"),

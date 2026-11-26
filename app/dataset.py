@@ -848,6 +848,15 @@ def _mr_sheet(session, reviewer):
     return session.setdefault("manual_review", {}).setdefault(name, {"rows": {}, "submitted_at": None}), name
 
 
+def _attribute(sheet, by):
+    """Record who wrote a sheet: by = {"user_id", "role"} of the logged-in user (None: no login, nothing recorded).
+    The first writer owns the sheet (user_id / role are never rewritten); last_user_id follows later edits."""
+    if by and by.get("user_id"):
+        sheet.setdefault("user_id", by["user_id"])
+        sheet.setdefault("role", by.get("role"))
+        sheet["last_user_id"] = by["user_id"]
+
+
 def _open_session():
     session = current_session()
     if session is None:
@@ -877,17 +886,18 @@ def _mr_input(rows):
             for r in rows or [] if str((r or {}).get("video_id") or "") in videos}
 
 
-def save_manual_review_draft(reviewer, rows):
+def save_manual_review_draft(reviewer, rows, by=None):
     session = _open_session()
     sheet, name = _mr_sheet(session, reviewer)
     if sheet.get("submitted_at"):
         raise ReviewSubmitted(f"{name}'s review is submitted and can no longer change")
     sheet["rows"] = _mr_input(rows)
+    _attribute(sheet, by)
     _save_session(session)
     return manual_review(name)
 
 
-def submit_manual_review(reviewer, rows):
+def submit_manual_review(reviewer, rows, by=None):
     """Validate one reviewer's sheet, freeze it and rewrite manual_review.csv from every submitted sheet.
 
     The submit records how many videos were already scored, as the ground-truth lock does: a blind
@@ -898,6 +908,7 @@ def submit_manual_review(reviewer, rows):
     if sheet.get("submitted_at"):
         raise ReviewSubmitted(f"{name}'s review is already submitted")
     sheet["rows"] = _mr_input(rows)
+    _attribute(sheet, by)
     _save_session(session)                   # the draft is kept even when the submit is refused
 
     videos = ingest.load_inputs()[0]
@@ -922,6 +933,8 @@ def submit_manual_review(reviewer, rows):
 
     sheet.update(submitted_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                  scored_at_submit=sum(pipeline.status(v)["scored"] for v in videos))
+    if by and by.get("user_id"):
+        sheet["submitted_by"] = by["user_id"]
     _write_manual_review(session)
     _save_session(session)
     return manual_review(name)

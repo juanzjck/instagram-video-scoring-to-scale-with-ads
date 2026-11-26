@@ -737,3 +737,54 @@ ok(!/<img|<script/.test(h), 'escaped');
 """)
     p = subprocess.run(["node", str(t), str(STATIC / "app.js")], capture_output=True, text=True)
     assert p.returncode == 0, p.stderr + p.stdout
+
+
+def test_admin_sessions_owner_column_and_activity_drawer(uploads, tmp_path):    # noqa: F811
+    """FEAT-014: the admin Sessions list shows each session's owner and filters by user; the Users view has a per-user
+    Activity drawer fed by the admin activity routes. Missing values render 'not available', text is escaped."""
+    import json as _json
+    js = _static("app.js")
+    assert 'id="owner-filter"' in js and "filterByOwner(" in js and "owner: ${esc(ownerLabel(x.owner_id))}" in js
+    assert "/api/admin/users/activity" in js and "/api/admin/users/${encodeURIComponent(userId)}/activity" in js
+    assert 'id="activity-drawer"' in js and "data-activity-user" in js
+    users = js[js.index("async function renderUsers"):js.index("function openUserModal")]
+    assert "<th>Activity</th>" in users and "openActivityDrawer" in users
+    # The session list data carries owner_id, which the Owner column is built from.
+    sp = uploads / SRC / "session.json"
+    sp.write_text(_json.dumps(_json.loads(sp.read_text()) | {"owner_id": "user_nike"}))
+    assert {s["id"]: s["owner_id"] for s in TestClient(app).get("/api/sessions").json()}[SRC] == "user_nike"
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    t = tmp_path / "t.js"
+    t.write_text(r"""
+const src = require('fs').readFileSync(process.argv[2], 'utf8');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const label = (v) => (v ? v.replaceAll('_', ' ') : '—');
+const chip = (v) => `<span class="chip ${v ? esc(v) : 'muted'}">${esc(v ? label(v) : 'not scored')}</span>`;
+const localTime = (iso) => (iso ? 'T' : '');
+let currentUser = {role: 'admin'};
+const state = {userNames: {user_nike: 'Nike <b>'}, ownerFilter: ''};
+const a = src.indexOf('const isAdminUser'), b = src.indexOf('async function loadUserNames');
+const c = src.indexOf('const NA_TXT'), d = src.indexOf('async function openActivityDrawer');
+eval(src.slice(a, b) + src.slice(c, d) + ';globalThis.F = {ownerLabel, filterByOwner, ownerFilterControl, activitySummary, activitySession, activityRunRows}');
+const ok = (x, m) => { if (!x) { console.log('FAIL ' + m); process.exit(1); } };
+const list = [{id: 's1', owner_id: 'user_nike'}, {id: 's2', owner_id: null}, {id: 's3', owner_id: 'user_gone'}];
+ok(F.ownerLabel(null) === 'unowned' && F.ownerLabel('user_gone') === 'user_gone (deleted user)', 'labels');
+state.ownerFilter = 'user_nike'; ok(F.filterByOwner(list).map((x) => x.id).join() === 's1', 'filter user');
+state.ownerFilter = '__unowned'; ok(F.filterByOwner(list).map((x) => x.id).join() === 's2', 'filter unowned');
+const ctl = F.ownerFilterControl(list);
+ok(ctl.includes('Nike &lt;b&gt;') && ctl.includes('user_gone (deleted user)') && !ctl.includes('<b>'), 'control escaped');
+currentUser = {role: 'brand'}; ok(F.ownerFilterControl(list) === '' && F.filterByOwner(list).length === 3, 'brand: no filter');
+ok(F.activitySummary(undefined).includes('not available'), 'summary blank');
+const sum = F.activitySummary({sessions_owned: 1, decisions: {total: 2, inferred: 1, agreement: {rate: null, compared: 0}}});
+ok(sum.includes('not available') && !/NaN|undefined|null/.test(sum), 'summary no rate');
+const h = F.activitySession({id: 's1', name: '<x>', owned: true, scored: null, videos: 3, run_status: null, updated_at: null,
+  decisions: [{video_id: 'v1', human_verdict: 'SCALE', ai_verdict: null, agrees_with_ai: null, note: '<i>n</i>', ts: null,
+               elapsed_ms: null, inferred: true}], sheets: []});
+ok(!/NaN|undefined|null/.test(h) && h.includes('not available') && h.includes('inferred') && !h.includes('<i>n</i>') && !h.includes('<x>'), 'session');
+const r = F.activityRunRows([{session_id: 's1', n: 2, prompt_id: 'P6.2', provider: 'anthropic', model: 'm', started_at: null, status: 'done'}]);
+ok(r.includes('002') && r.includes('P6.2') && r.includes('not available'), 'runs');
+""")
+    p = subprocess.run(["node", str(t), str(STATIC / "app.js")], capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr + p.stdout
