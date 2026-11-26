@@ -4,7 +4,7 @@
 - ingest.load_inputs(): cached per session folder, a pinned thread reads its own folder.
 - Role matrix: tester (non-admin, non-brand) is refused the admin-only LLM routes and prompt override.
 - GET /api/prompts/effective is routed before /api/prompts/{prompt_id} and returns ids only.
-- BUG (xfail, strict): a brand can plan / start the pipeline on another brand's open session.
+- Fixed: a brand cannot plan / start the pipeline on another brand's open session; plan/start require login.
 
 Users are injected with dependency overrides, never data/users.json. No key or network."""
 
@@ -140,10 +140,8 @@ def test_effective_route_is_not_shadowed_and_returns_ids_only(brand_session, as_
     assert c.get("/api/prompts/effective").status_code == 403   # another brand's open session
 
 
-# --- bugs ------------------------------------------------------------------------------------------------------
+# --- pipeline access (were bugs, fixed) ------------------------------------------------------------------------------------------------------
 
-@pytest.mark.xfail(reason="BUG: POST /api/pipeline/start has no session-owner check; a brand can start (and spend on) "
-                          "a run in another brand's open session", strict=True)
 def test_other_brand_cannot_start_pipeline_on_foreign_session(brand_session, as_user):  # noqa: F811
     c = TestClient(app)
     as_user(ADMIN)                                      # the faked claude_code path, as in test_brand_run_uses_admin_model
@@ -156,9 +154,25 @@ def test_other_brand_cannot_start_pipeline_on_foreign_session(brand_session, as_
         _wait()
 
 
-@pytest.mark.xfail(reason="BUG: GET /api/pipeline/plan has no session-owner check; another brand reads the plan "
-                          "(provider, model, video count) of a foreign open session", strict=True)
 def test_other_brand_cannot_plan_on_foreign_session(brand_session, as_user):  # noqa: F811
     c = TestClient(app)
     as_user(OTHER_BRAND)
     assert c.get("/api/pipeline/plan").status_code == 403
+
+
+def test_owner_brand_can_still_plan_on_own_session(brand_session, as_user):  # noqa: F811
+    c = TestClient(app)
+    as_user(BRAND)
+    assert c.get("/api/pipeline/plan").status_code == 200
+
+
+def test_plan_and_start_require_login_so_prompt_rule_cannot_be_bypassed(brand_session):  # noqa: F811
+    """Without a token the admin-only prompt rule used to be skipped (user is None)."""
+    for dep in (auth.get_current_user, auth.get_current_user_optional, auth.require_admin):
+        app.dependency_overrides.pop(dep, None)
+    c = TestClient(app)
+    assert c.get("/api/pipeline/plan?prompt_id=P6").status_code == 401
+    assert c.get("/api/pipeline/plan").status_code == 401
+    assert c.post("/api/pipeline/start", json={"prompt_id": "P6"}).status_code == 401
+    assert c.post("/api/pipeline/start", json={}).status_code == 401
+    assert not jobs.running()
