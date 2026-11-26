@@ -98,8 +98,15 @@ const STEPS = { queued: "queued", downloading: "downloading video…", preproces
 // Seconds as "48s" or "3m 12s".
 const dur = (s) => (s == null ? "—" : s < 60 ? `${s < 10 ? s.toFixed(1) : Math.round(s)}s` : `${Math.floor(s / 60)}m ${String(Math.round(s % 60)).padStart(2, "0")}s`);
 
+// A job is pinned to the session it was started in (status.session_id). Any session can be opened while it runs;
+// only the running session shows the job's per-video states, the others show a banner and stay read-only.
+const jobIsHere = (job) => !job?.session_id || job.session_id === state.session?.id;
+const jobElsewhere = (job) => !!job?.running && !jobIsHere(job);
+state.sessionNames = {};
+const sessionName = (id) => state.sessionNames[id] || id;
+
 function videoStatus(v, job) {
-  const j = job?.videos?.[v.video_id];
+  const j = jobIsHere(job) ? job?.videos?.[v.video_id] : null;
   if (j?.state === "error") return `<span class="err">${esc(j.error)}</span>`;
   if (j && j.state !== "done") return `<span class="busy">${esc(STEPS[j.state] || j.state)}</span>`;
   if (v.scored) return `${chip(v.verdict)}${v.prompt_id !== v.active_prompt ? ` <span class="hint">${esc(v.prompt_id)}</span>` : ""}${v.seconds != null ? ` <span class="hint" title="End-to-end pipeline time of its last full run">${dur(v.seconds)}</span>` : ""}`;
@@ -108,12 +115,29 @@ function videoStatus(v, job) {
 }
 
 function jobLine(job) {
-  if (!job?.started_at) return "";
+  if (!job?.started_at || !jobIsHere(job)) return "";
   const errors = Object.values(job.videos).filter((v) => v.state === "error").length;
   const elapsed = job.running ? (Date.now() - new Date(job.started_at)) / 1000 : job.elapsed_s;
   return job.running ? `Running: ${job.done} / ${job.total} videos done · ${dur(elapsed)} so far`
     : `Finished: ${job.total - errors} of ${job.total} videos processed${errors ? `, ${errors} failed` : ""}${elapsed != null ? ` in ${dur(elapsed)}` : ""}
       (videos already scored reuse their cached steps, so they finish fast).`;
+}
+
+// Banner at the top of the page while a job runs: live progress in its own session, "running in <session>" elsewhere.
+function updateJobBanner(job) {
+  let el = $("#job-banner");
+  if (!job?.running) { el?.remove(); return; }
+  if (!el) {
+    el = document.createElement("p");
+    el.id = "job-banner";
+    el.className = "banner job-running";
+  }
+  if (main.firstChild !== el) main.prepend(el);      // pages re-render main; poll() puts the banner back
+  const progress = `${job.done} / ${job.total} videos done`;
+  el.innerHTML = jobElsewhere(job)
+    ? `Pipeline running in <b>${esc(sessionName(job.session_id))}</b> (${progress}). You can look around here;
+       changes (generate, start, copy, delete, model) are disabled until it finishes.`
+    : `Pipeline running in this session: ${progress}.`;
 }
 
 // The dataset form. One editable table per data-template file (answer keys excluded);
@@ -321,6 +345,7 @@ function collectionGroup(cid, kids, c) {
 
 function sessionItem(x) {
     const current = x.id === state.session?.id;
+    state.sessionNames[x.id] = x.name;
     const r = x.rows || {};
     return `<details class="sess${current ? " current" : ""}" data-session="${esc(x.id)}" ${state.openSessions?.has(x.id) ? "open" : ""}>
       <summary><b>${esc(x.name)}</b>
@@ -350,8 +375,8 @@ function sessionItem(x) {
           title="ZIP: results.csv, decision log, scores and features JSON, dataset; ground truth and evaluation once locked">Download results</a>
         <a class="btn ghost small" href="/api/sessions/${encodeURIComponent(x.id)}/export?media=true" download
           title="Same ZIP plus clips, audio, keyframes and recap videos (can be large)">+ media</a>
-        <button class="btn ghost small" data-copy-session="${esc(x.id)}" title="Duplicate everything: form, clips, scores, reviews, ground truth">Copy session</button>
-        <button class="btn danger small" data-delete-session="${esc(x.id)}">Delete session</button>
+        <button class="btn ghost small" data-copy-session="${esc(x.id)}" ${state.job?.running ? "disabled" : ""} title="Duplicate everything: form, clips, scores, reviews, ground truth">Copy session</button>
+        <button class="btn danger small" data-delete-session="${esc(x.id)}" ${state.job?.running ? "disabled" : ""}>Delete session</button>
         <span class="hint" data-copy-msg="${esc(x.id)}"></span></div>
     </details>`;
 }
@@ -360,10 +385,13 @@ function sessionItem(x) {
 // it, as the parent's dashboard does), else Dataset, where there is nothing to review yet. Review and Recap
 // stay one click away in the session tabs.
 async function openSession(id, then, scored) {
-  await flushDraft();
+  await Promise.resolve(flushDraft()).catch(() => {});   // a refused autosave (e.g. while a job runs) must not block opening
   try {
     const s = await api(`/api/sessions/${encodeURIComponent(id)}/open`, { method: "POST" });
+    clearTimeout(state.saveId); state.dirty = false;     // never write the previous session's unsaved form into this one
     state.session = s;
+    const job = await api("/api/pipeline/status").catch(() => null);
+    if (job) state.job = job;
     await loadForm();            // the landing screen never loaded the form schema; setForm needs it
     setForm(s.form);
     state.videoId = null; state.card = null;
@@ -371,6 +399,7 @@ async function openSession(id, then, scored) {
     const land = then === "eval" || scored > 0 ? "eval" : "setup";
     setView(land);
     await Promise.all([land === "eval" ? renderEval() : renderSetup(), loadList()]);
+    if (job?.running) { updateJobBanner(job); poll(); }   // live progress here, or "running in <session>" elsewhere
   } catch (e) {
     const m = $("#home-msg") || $("#coll-msg");
     if (m) m.textContent = `Could not open: ${e.message}`; else setSaveStatus(`Could not open: ${e.message}`);
@@ -388,11 +417,14 @@ async function renderHome() {
   setView("home");
   clearInterval(state.timerId);
   main.innerHTML = `<p class="empty">Loading…</p>`;
-  let sessions, colls;
-  try { [sessions, colls] = await Promise.all([api("/api/sessions"), api("/api/collections").catch(() => [])]); }
+  let sessions, colls, job;
+  try { [sessions, colls, job] = await Promise.all([api("/api/sessions"), api("/api/collections").catch(() => []),
+    api("/api/pipeline/status").catch(() => null)]); }
   catch (e) { main.innerHTML = `<p class="empty">Error: ${esc(e.message)}</p>`; return; }
   if (state.view !== "home") return;
   state.collections = colls;
+  for (const x of sessions) state.sessionNames[x.id] = x.name;
+  if (job) state.job = job;
   const loose = sessions.filter((x) => !x.collection?.id);
   main.innerHTML = `<section class="panel"><h3>Sessions</h3>
       <div class="row"><button class="btn small" id="home-new">New session</button>
@@ -410,6 +442,7 @@ async function renderHome() {
         <p class="hint">Each child is a full copy of the chosen session (the original is only read). Run the batch on them with
           <code>scripts/run_collection_test.py</code>.</p><p class="msg" id="coll-msg"></p>`
         : `<p class="hint">Save a session first; a parent is made from one.</p>`}</section>`;
+  if (job?.running) { updateJobBanner(job); poll(); }
 }
 
 // A parent session has its own route: #/collections/<id> (Dashboard) and #/collections/<id>/reviews (Reviews),
@@ -792,12 +825,18 @@ async function renderSetup() {
   try {
     [ds, vids, job] = await Promise.all([api("/api/dataset"), listVideos(),
       api("/api/pipeline/status"), loadForm()]);
-    state.promptList = await api("/api/prompts").catch(() => null);
+    const admin = currentUser?.role === "admin";
+    [state.promptList, state.effective, state.llmStatus] = await Promise.all([
+      admin ? api("/api/prompts").catch(() => null) : null,           // the library and model config stay admin-only
+      api("/api/prompts/effective").catch(() => null),
+      admin ? null : api("/api/llm/status").catch(() => null)]);
+    if (!admin) state.runPrompt = "";
     if (state.runPrompt && !(state.promptList?.versions || []).some((v) => v.id === state.runPrompt)) state.runPrompt = "";
   } catch (e) { main.innerHTML = `<p class="empty">Error: ${esc(e.message)}</p>`; return; }
   if (state.view !== "setup") return;
   state.job = job;
   state.session = ds.session;
+  const busy = job.running ? "disabled" : "";
   refreshCrumb();
   const active = ds.files.includes("videos.csv");
   const s = ds.session;
@@ -805,7 +844,7 @@ async function renderSetup() {
     <section class="panel"><h3>Session</h3>
       <div class="row">
         <b id="session-title" class="session-title">${esc(s?.name || "No campaign open")}</b>
-        <button class="btn ghost small" id="ds-reset" ${s ? "" : "disabled"}>New campaign</button>
+        <button class="btn ghost small" id="ds-reset" ${s && !busy ? "" : "disabled"}>New campaign</button>
       </div>
       <p class="hint" id="session-status">${s ? `Saved ${esc(localTime(s.updated_at))} · uploads/${esc(s.id)}/session.json`
         : "Each session is one campaign. A new one starts, and is saved, as soon as you type below."}</p>
@@ -827,7 +866,7 @@ async function renderSetup() {
         title for help. Media details, keyframes and transcripts are not entered here: the pipeline produces them from each video.</p>
       <div id="ds-form"></div>
       <div class="row" style="margin-top:14px">
-        <button class="btn" id="generate">${active ? "Regenerate dataset (re-scores every video)" : "Generate dataset"}</button>
+        <button class="btn" id="generate" ${busy}>${active ? "Regenerate dataset (re-scores every video)" : "Generate dataset"}</button>
       </div>
       <p id="form-msg" class="msg"></p></section>
     ${active ? `<section class="panel"><h3>3 · Video files</h3>
@@ -839,23 +878,37 @@ async function renderSetup() {
         <td class="st" data-id="${esc(v.video_id)}">${videoStatus(v, job)}</td></tr>`).join("")}</table>
       <p class="hint">Each video needs a URL or a file: the pipeline extracts its keyframes, transcript and
         on-screen text from it. Without one, the video is scored on its metrics and comments only.</p></section>
-    <section class="panel"><h3>4 · Run</h3>
+    ${currentUser?.role !== "admin" ? brandRunSection(job, state.llmStatus, state.effective) : `<section class="panel"><h3>4 · Run</h3>
       <div id="llm-picker"><p class="hint" style="margin-top:0">Loading models…</p></div>
       <div class="row" style="margin-top:12px">
         <button class="btn" id="start" ${job.running ? "disabled" : ""}>Start pipeline</button>
         <label><input type="checkbox" id="force"> Re-run videos that are already scored</label>
         <label>Prompt for the next run <select id="run-prompt" title="Which prompt version the next run scores with. Choosing it does not adopt it.">
-          <option value="">Active (${esc(state.promptList?.active || "P6")})</option>
+          <option value="">Active (${esc(state.effective?.effective_prompt_id || "not available")})</option>
           ${(state.promptList?.versions || []).filter((v) => v.id !== state.promptList.baseline).map((v) =>
             `<option value="${esc(v.id)}" ${state.runPrompt === v.id ? "selected" : ""}>${esc(v.id)}${v.builtin ? " (built in)" : ""}</option>`).join("")}
         </select></label>
       </div>
       <p id="run-line" class="hint"></p>
-      <p id="job-msg" class="msg">${esc(jobLine(job))}</p></section>` : ""}`;
+      <p id="job-msg" class="msg">${esc(jobLine(job))}</p></section>`}` : ""}`;
   renderForm();
+  updateJobBanner(job);
   state.vids = vids;
-  if (active) { renderLlmPicker(); refreshRunLine(); }
+  if (active) { if (currentUser?.role === "admin") renderLlmPicker(); refreshRunLine(); }
   if (job.running) poll();
+}
+
+// Brand run section: a read-only badge (model, where it runs, prompt; all chosen by an admin) and the Run button.
+// No provider, base URL, prompt or re-run controls: the server refuses them from non-admins anyway.
+const EXEC_MODE = { cloud_api: "Cloud API", local_machine: "Local machine" };
+function brandRunSection(job, status, eff) {
+  const model = status?.model || "not available", where = EXEC_MODE[status?.execution_mode] || "not available";
+  return `<section class="panel"><h3>4 · Run</h3>
+      <p class="run-badge" id="run-badge">Model: <b>${esc(model)}</b> · ${esc(where)} · Prompt: <b>${esc(eff?.effective_prompt_id || "not available")}</b></p>
+      <div class="row" style="margin-top:12px">
+        <button class="btn" id="start" ${job.running ? "disabled" : ""}>Run Pipeline</button>
+      </div>
+      <p id="job-msg" class="msg">${esc(jobLine(job))}</p></section>`;
 }
 
 // ------------------------------------------------------------------ which LLM runs the pipeline
@@ -916,7 +969,7 @@ async function renderLlmPicker(provider) {
 // What Start pipeline will do for the prompt chosen for the next run (no model call): the run line + button label.
 async function refreshRunLine() {
   const line = $("#run-line"), btn = $("#start");
-  if (!line) return;
+  if (!line) return;                                         // brand view: no run line, the button keeps "Run Pipeline"
   let p;
   try { p = await api(`/api/pipeline/plan${state.runPrompt ? `?prompt_id=${encodeURIComponent(state.runPrompt)}` : ""}`); }
   catch (e) { line.textContent = `Run: ${e.message}`; return; }
@@ -1150,6 +1203,7 @@ function poll() {
     let job, vids;
     try { [job, vids] = await Promise.all([api("/api/pipeline/status"), listVideos()]); } catch (_) { return; }
     state.job = job;
+    updateJobBanner(job);
     const btn = $("#process-all");
     btn.disabled = job.running;
     btn.textContent = job.running ? `Running ${job.done}/${job.total}…` : "Run pipeline";
@@ -1163,6 +1217,9 @@ function poll() {
     }
     if (!job.running) {
       clearInterval(state.pollId);
+      $("#generate")?.removeAttribute("disabled");
+      if (state.session) $("#ds-reset")?.removeAttribute("disabled");
+      if (state.view === "home") main.querySelectorAll("[data-copy-session], [data-delete-session]").forEach((b) => b.removeAttribute("disabled"));
       loadList();
       if (state.view === "review" && state.videoId) openVideo(state.videoId);
     }

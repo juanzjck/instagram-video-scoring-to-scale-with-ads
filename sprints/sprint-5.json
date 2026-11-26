@@ -1,0 +1,231 @@
+{
+  "sprint_id": "sprint-5",
+  "title": "Session-Pinned Jobs, Brand Prompt Visibility & Admin-Controlled Model Governance",
+  "goal": "Let users open any session while a pipeline runs without redirecting the job's writes (BUG-001), make brands see and run the admin-chosen production prompt (BUG-002), and centralize LLM provider/model/execution-target control under admin with a minimal brand Run UI (FEAT-006).",
+  "status": "planned",
+  "branch": "sprint/sprint-5",
+  "created_at": "2026-11-26T21:29:21.409555+00:00",
+  "updated_at": "2026-11-26T21:58:12.393466+00:00",
+  "features": [
+    "BUG-001",
+    "BUG-002",
+    "FEAT-006"
+  ],
+  "tasks": [
+    {
+      "id": "TASK-5-01",
+      "feature_id": "BUG-001",
+      "title": "Pin pipeline/iteration jobs to their starting session",
+      "description": "At jobs.start capture session_id + resolved DATA/RUNS folders; record _state['session_id']. Job thread (pipeline.process, ingest.load_inputs, runs.py run record, iteration freeze, on_finish) resolves paths from the pinned folder, not mutable config globals. Key ingest.load_inputs cache by folder. jobs.reset() stays a no-op while a job of another session runs.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "dev_complete",
+      "target_files": [
+        "app/jobs.py",
+        "app/pipeline.py",
+        "app/ingest.py",
+        "app/config.py",
+        "app/dataset.py",
+        "app/runs.py",
+        "tests/test_session_pinning_offline.py"
+      ],
+      "dependencies": [],
+      "acceptance_criteria": [
+        "Switching the active session mid-run never changes where the running job writes: score caches, run record and iteration freeze land in the job's session",
+        "ingest.load_inputs cache is keyed by folder; no cross-session cache bleed"
+      ],
+      "test_requirements": [
+        "tests/test_session_pinning_offline.py::test_job_writes_stay_in_pinned_session (fake pipeline.process blocks on Event on A, activate B, release, assert files only under uploads/A/runs)"
+      ],
+      "dev_notes": "config session paths are module properties with a thread-local pin (current_paths/pinned); jobs.start captures paths, job thread + on_finish run pinned; status.session_id; ingest.load_inputs cached per folder (_load_inputs(folder), load_inputs.cache_clear kept). runs.py/iterations.py unchanged: they already write via captured sid/folder, now also pinned. Tests: test_job_writes_stay_in_pinned_session, test_iteration_freeze_stays_in_pinned_session (both fail without the pin)."
+    },
+    {
+      "id": "TASK-5-02",
+      "feature_id": "BUG-001",
+      "title": "Allow opening sessions while a job runs; keep mutating routes locked",
+      "description": "Remove _not_while_running() from POST /api/sessions/{id}/open only. Keep 409 on regenerate/upload/copy/delete/adopt/pipeline start. Keep JWT owner/admin access check. Expose running job's session_id in GET /api/pipeline status.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "dev_complete",
+      "target_files": [
+        "app/main.py",
+        "tests/test_session_pinning_offline.py"
+      ],
+      "dependencies": [
+        "TASK-5-01"
+      ],
+      "acceptance_criteria": [
+        "POST /api/sessions/{id}/open returns 200 while jobs.running (fails with 409 before fix)",
+        "Mutating routes still return 409 while running; brand opening a non-owned session still 403"
+      ],
+      "test_requirements": [
+        "tests/test_session_pinning_offline.py::test_open_while_running_200",
+        "tests/test_session_pinning_offline.py::test_mutating_routes_409_while_running"
+      ],
+      "dev_notes": "Removed _not_while_running() from POST /api/sessions/{id}/open only; owner check kept (test_open_while_running_still_checks_owner, 403); GET /api/pipeline/status carries session_id. Tests: test_open_while_running_200, test_mutating_routes_409_while_running (dataset create/reset, copy, delete, adopt, PUT llm, pipeline start)."
+    },
+    {
+      "id": "TASK-5-03",
+      "feature_id": "BUG-001",
+      "title": "UI: session list clickable during a run, running banner and live progress",
+      "description": "app.js: session items not disabled while state.job.running; openSession tolerates flushDraft/PUT /api/session refusal. Inside a non-running session show 'pipeline running in <session>' banner with mutating buttons disabled; inside the running session show live done/total and per-video state.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "dev_complete",
+      "target_files": [
+        "app/static/app.js",
+        "app/static/style.css",
+        "tests/test_sessions_ui.py"
+      ],
+      "dependencies": [
+        "TASK-5-02"
+      ],
+      "acceptance_criteria": [
+        "Clicking any session during a run opens it with no 'pipeline is running' error",
+        "Running session shows live progress; other sessions show banner and disabled mutating buttons"
+      ],
+      "test_requirements": [
+        "tests/test_sessions_ui.py::test_sessions_clickable_while_running"
+      ],
+      "dev_notes": "app.js: jobIsHere/jobElsewhere helpers; videoStatus/jobLine ignore another session's job; updateJobBanner (prepended to main, re-added by poll) shows 'Pipeline running in <session>' or live done/total here; openSession tolerates refused flushDraft and drops the previous unsaved draft; copy/delete/generate/new-campaign disabled while running, re-enabled on finish. style.css .banner.job-running. Test: test_sessions_clickable_while_running (node-executed)."
+    },
+    {
+      "id": "TASK-5-04",
+      "feature_id": "BUG-002",
+      "title": "Isolate prompt library in tests and add brand-safe effective-prompt endpoint",
+      "description": "conftest: point prompt library (uploads/_prompts/library.json) at a tmp path so the suite never mutates the real one. Add GET /api/prompts/effective returning {effective_prompt_id, source: session|production, production_prompt_id} for the open session, ids only, no prompt text; any authenticated role. GET /api/prompts stays admin-only.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "dev_complete",
+      "target_files": [
+        "tests/conftest.py",
+        "app/prompt_versions.py",
+        "app/main.py",
+        "tests/test_mandated_prompt_offline.py"
+      ],
+      "dependencies": [],
+      "acceptance_criteria": [
+        "Suite run leaves sha256 of real library.json unchanged",
+        "Brand gets effective prompt id without prompt text; brand still 403 on GET /api/prompts"
+      ],
+      "test_requirements": [
+        "tests/test_mandated_prompt_offline.py::test_brand_effective_prompt_endpoint",
+        "tests/test_mandated_prompt_offline.py::test_suite_does_not_touch_real_library"
+      ],
+      "dev_notes": "conftest isolate_prompt_library: pv._lib_path -> per-test temp library (empty, migrated, production P6) while config.UPLOADS is the real folder; tests that move UPLOADS keep their own. GET /api/prompts/effective (any authenticated role, session-owner check, declared before /api/prompts/{id}) -> pv.effective(): {effective_prompt_id, source, production_prompt_id}, ids only. Tests: test_brand_effective_prompt_endpoint, test_suite_does_not_touch_real_library (commit 52e2e58)."
+    },
+    {
+      "id": "TASK-5-05",
+      "feature_id": "BUG-002",
+      "title": "Non-admin runs resolve production prompt unless admin adoption logged",
+      "description": "active_in()/run prompt resolution for non-admin scoring (main.py) and runs.plan: use system_default() unless session adoptions log is non-empty; creation-time seed no longer pins. Existing run records and score caches untouched; completed run with different prompt follows child-session rules. P5 still not settable as production.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "dev_complete",
+      "target_files": [
+        "app/prompt_versions.py",
+        "app/runs.py",
+        "app/main.py",
+        "tests/test_mandated_prompt_offline.py"
+      ],
+      "dependencies": [
+        "TASK-5-04"
+      ],
+      "acceptance_criteria": [
+        "Session seeded with P6, admin sets production P6.4: brand /api/pipeline/plan reports P6.4 and start scores with it",
+        "Admin-adopted session keeps its adopted version (source=session); prior run records unchanged"
+      ],
+      "test_requirements": [
+        "tests/test_mandated_prompt_offline.py::test_seeded_session_follows_new_production",
+        "tests/test_mandated_prompt_offline.py::test_admin_adoption_wins_over_production"
+      ],
+      "dev_notes": "pv.active_in(): a session's prompts.active counts only when its adoptions log is non-empty (pv._adopted); else system_default(). Applied globally so admin and brand see the same effective id (listing.active, plan, start, process, export, evaluate). Brand views (/api/videos, card) now show runs.view_prompt() or active, like admin, so a completed run's answers stay visible. Run records/caches/session.json not rewritten. Tests: test_seeded_session_follows_new_production, test_admin_adoption_wins_over_production (commit 52e2e58)."
+    },
+    {
+      "id": "TASK-5-06",
+      "feature_id": "FEAT-006",
+      "title": "Admin-only LLM config and read-only GET /api/llm/status with execution mode",
+      "description": "Protect PUT /api/llm with require_admin (brand/tester 403). Add GET /api/llm/status (any authenticated role): provider, model, execution_mode (cloud_api: anthropic/openai/gemini; local_machine: ollama/openai_compatible local/claude_code), no keys or base URLs. Brand-triggered runs use admin-configured provider/model. app/llm.py unchanged.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "dev_complete",
+      "target_files": [
+        "app/main.py",
+        "app/config.py",
+        "tests/test_model_governance_offline.py"
+      ],
+      "dependencies": [],
+      "acceptance_criteria": [
+        "Admin PUT /api/llm succeeds; brand PUT /api/llm returns 403",
+        "GET /api/llm/status returns model + execution_mode with no secrets; brand run plan uses admin-configured model"
+      ],
+      "test_requirements": [
+        "tests/test_model_governance_offline.py::test_put_llm_admin_only",
+        "tests/test_model_governance_offline.py::test_llm_status_readonly",
+        "tests/test_model_governance_offline.py::test_brand_run_uses_admin_model"
+      ],
+      "dev_notes": "PUT /api/llm, GET /api/llm and GET /api/llm/models require_admin (409-while-running kept). New GET /api/llm/status (any role, session-owner checked): provider, model, execution_mode via config.execution_mode; openai_compatible is local_machine only for localhost/127.0.0.1/::1, otherwise cloud_api. LLM choice stays per session (session.json llm, else env default), only writable via admin PUT /api/llm. plan/start 403 on non-admin prompt_id. Tests: tests/test_model_governance_offline.py (4)."
+    },
+    {
+      "id": "TASK-5-07",
+      "feature_id": "FEAT-006",
+      "title": "Brand minimalist Run UI: model + prompt badge and Run Pipeline only",
+      "description": "For brand role, hide LLM accordion, provider radios, base URL, prompt selector and iterations; render read-only badge 'Model: <model> \u00b7 Cloud API|Local \u00b7 Prompt: <effective id>' from /api/llm/status + /api/prompts/effective, plus primary Run Pipeline button. Remove hardcoded 'Active (P6)' fallback; admin view unchanged.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "dev_complete",
+      "target_files": [
+        "app/static/app.js",
+        "app/static/index.html",
+        "app/static/style.css",
+        "tests/test_sessions_ui.py"
+      ],
+      "dependencies": [
+        "TASK-5-04",
+        "TASK-5-06"
+      ],
+      "acceptance_criteria": [
+        "Brand Dataset/Run section shows only badge + Run Pipeline; no provider/prompt inputs rendered",
+        "Badge shows admin-chosen production prompt id, never hardcoded P6"
+      ],
+      "test_requirements": [
+        "tests/test_sessions_ui.py::test_brand_run_section_minimal"
+      ],
+      "dev_notes": "Brand Run section = brandRunSection(): read-only badge (Model \u00b7 Cloud API|Local machine \u00b7 Prompt from /api/llm/status + /api/prompts/effective) + Run Pipeline; no LLM picker, prompt selector, re-run checkbox; /api/prompts and /api/llm not fetched for brands. Admin prompt selector label uses effective_prompt_id (no P6 fallback). Test: tests/test_sessions_ui.py::test_brand_run_section_minimal."
+    },
+    {
+      "id": "TASK-5-08",
+      "feature_id": "FEAT-006",
+      "title": "Regression sweep, invariant check, codemap refresh",
+      "description": "Full offline suite green; verify invariants (locked GT untouched, evaluate.py sole answer-key reader, blank-not-zero, rule/injection guards, no sampling params). Regenerate documentation/CODEBASE_MAP.md via scripts/codemap.py; --check passes. Live smoke on :8000 with curl for open-while-running, effective prompt, llm status.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [
+        "tests/",
+        "documentation/CODEBASE_MAP.md"
+      ],
+      "dependencies": [
+        "TASK-5-01",
+        "TASK-5-02",
+        "TASK-5-03",
+        "TASK-5-04",
+        "TASK-5-05",
+        "TASK-5-06",
+        "TASK-5-07"
+      ],
+      "acceptance_criteria": [
+        "Full offline pytest suite passes with zero regressions",
+        "scripts/codemap.py --check exits 0"
+      ],
+      "test_requirements": [
+        "../.venv/bin/python -m pytest -q tests"
+      ],
+      "dev_notes": ""
+    }
+  ],
+  "qa_results": {
+    "verdict": null,
+    "pytest_summary": "",
+    "invariants_checked": [],
+    "bugs": []
+  },
+  "deployment": {
+    "needed": false,
+    "deployed": false,
+    "endpoint_checked": "",
+    "status": "pending"
+  }
+}

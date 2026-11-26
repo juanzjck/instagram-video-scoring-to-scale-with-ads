@@ -60,6 +60,7 @@ button { font: inherit; cursor: pointer; }
 .btn.danger { background: var(--bg-card); color: var(--danger); border-color: var(--danger); }
 .btn.danger:hover { background: var(--danger-bg); }
 .btn.small { padding: 5px 10px; font-size: 12px; border-radius: 8px; }
+.run-badge { display: inline-block; margin: 0; padding: 6px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-mint); color: var(--heading); font-size: 13px; }
 
 .chip { display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: .03em; padding: 2px 8px; border-radius: 999px;
   background: var(--icon-bg); color: var(--heading); white-space: nowrap; }
@@ -216,6 +217,7 @@ label.btn, a.btn { display: inline-block; text-decoration: none; }
 /* evaluation: ground truth */
 .subtabs { display: flex; gap: 4px; margin-bottom: 12px; }
 .banner.lock { background: var(--icon-bg); color: var(--heading); margin: 0 0 12px; }
+.banner.job-running { background: var(--warn-bg); color: var(--warn); margin: 0 0 12px; }
 .warn-text { color: var(--warn); font-weight: 600; }
 table.gt td .cap { font-size: 12px; max-width: 220px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 table.gt td .vlinks { display: flex; gap: 10px; font-size: 12px; margin-top: 4px; white-space: nowrap; }

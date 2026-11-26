@@ -648,3 +648,92 @@ def test_recap_ui_button_and_error_rendering():
 
 
 
+
+
+def test_sessions_clickable_while_running(uploads, monkeypatch, tmp_path):   # noqa: F811
+    """BUG-001: while a job runs, every session can still be opened (the server answers 200 and names the job's
+    session); the UI keeps Open enabled, tolerates a refused autosave, shows a banner and disables mutating buttons."""
+    from app import jobs
+    monkeypatch.setattr(jobs, "running", lambda: True)
+    c = TestClient(app)
+    assert c.post(f"/api/sessions/{SRC}/open").status_code == 200
+    assert "session_id" in c.get("/api/pipeline/status").json()
+
+    js = _static("app.js")
+    item = js[js.index("function sessionItem(x)"):js.index("async function openSession(")]
+    open_btn = re.search(r'<button[^>]*data-open-session="[^>]*>', item).group(0)
+    assert "disabled" not in open_btn                                         # Open stays clickable mid-run
+    assert re.search(r'data-copy-session="[^>]*state\.job\?\.running \? "disabled"', item)
+    assert re.search(r'data-delete-session="[^>]*state\.job\?\.running \? "disabled"', item)
+    opener = js[js.index("async function openSession("):js.index("async function renderHome(")]
+    assert "flushDraft()).catch(" in opener and opener.index("flushDraft") < opener.index("/open")
+    assert "state.dirty = false" in opener                                    # old draft never lands in the new session
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    t = tmp_path / "t.js"
+    t.write_text(r"""
+const src = require('fs').readFileSync(process.argv[2], 'utf8');
+const body = src.slice(src.indexOf('// A job is pinned to the session'), src.indexOf('// The dataset form.'));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const STEPS = { scoring: 'scoring…' }, chip = (v) => `[${v}]`, dur = (s) => `${s}s`;
+const state = { session: { id: 'B' } };
+let banner = null;
+const main = { firstChild: null, prepend(el) { this.firstChild = el; banner = el; } };
+const document = { createElement: () => ({ remove() { banner = null; main.firstChild = null; } }) };
+const $ = (sel) => (sel === '#job-banner' ? banner : null);
+eval(body + ';Object.assign(globalThis, {videoStatus, jobLine, updateJobBanner, jobElsewhere})');
+const ok = (x, m) => { if (!x) { console.log('FAIL', m); process.exit(1); } };
+state.sessionNames.A = 'Nike <Q4>';
+const job = { running: true, session_id: 'A', done: 1, total: 3, started_at: new Date().toISOString(),
+              videos: { v1: { state: 'scoring' } } };
+ok(jobElsewhere(job), 'job in A is elsewhere when B is open');
+ok(videoStatus({ video_id: 'v1', scored: false, has_clip: true }, job) === 'clip in dataset, not scored', 'no bleed of A states into B');
+ok(jobLine(job) === '', 'no job line for another session');
+updateJobBanner(job);
+ok(banner && banner.innerHTML.includes('Pipeline running in <b>Nike &lt;Q4&gt;</b>') && banner.innerHTML.includes('1 / 3'), 'banner names the running session');
+state.session = { id: 'A' };
+ok(!jobElsewhere(job) && videoStatus({ video_id: 'v1' }, job).includes('scoring'), 'running session shows per-video state');
+ok(jobLine(job).startsWith('Running: 1 / 3'), 'running session shows live done/total');
+updateJobBanner(job);
+ok(banner.innerHTML.includes('this session: 1 / 3'), 'banner shows progress in the running session');
+updateJobBanner({ ...job, running: false });
+ok(banner === null, 'banner removed when the job ends');
+""")
+    p = subprocess.run(["node", str(t), str(STATIC / "app.js")], capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr + p.stdout
+
+
+def test_brand_run_section_minimal(tmp_path):
+    # FEAT-006: a brand sees a read-only model + prompt badge and Run Pipeline; no provider/prompt/re-run inputs.
+    js = _static("app.js")
+    setup = js[js.index("async function renderSetup"):js.index("// Brand run section")]
+    assert 'state.promptList?.active || "P6"' not in js                         # no hardcoded prompt fallback
+    assert 'Active (${esc(state.effective?.effective_prompt_id' in setup        # admins see the real effective id
+    assert 'api("/api/prompts/effective")' in setup and 'api("/api/llm/status")' in setup
+    assert 'currentUser?.role !== "admin" ? brandRunSection(' in setup
+    assert 'if (currentUser?.role === "admin") renderLlmPicker()' in setup     # no /api/llm call for brands
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    t = tmp_path / "t.js"
+    t.write_text(r"""
+const src = require('fs').readFileSync(process.argv[2], 'utf8');
+const body = src.slice(src.indexOf('const EXEC_MODE'), src.indexOf('// ------------------------------------------------------------------ which LLM runs the pipeline'));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const jobLine = (j) => (j.running ? 'running' : '');
+eval(body + ';globalThis.f = brandRunSection');
+const ok = (x, m) => { if (!x) { console.log('FAIL', m); process.exit(1); } };
+let h = f({running: false}, {provider: 'anthropic', model: 'claude-opus-5-5', execution_mode: 'cloud_api'},
+          {effective_prompt_id: 'P6.4', source: 'production', production_prompt_id: 'P6.4'});
+ok(h.includes('Model: <b>claude-opus-5-5</b> · Cloud API · Prompt: <b>P6.4</b>'), 'badge: ' + h);
+ok(/id="start"\s*>Run Pipeline</.test(h), 'run button enabled');
+for (const bad of ['llm-picker', 'llm-provider', 'llm-which', 'llm-model', 'run-prompt', 'id="force"', 'base_url', '<select', '<input', 'P6"'])
+  ok(!h.includes(bad), 'no ' + bad);
+h = f({running: true}, {model: 'qwen', execution_mode: 'local_machine'}, {effective_prompt_id: 'P6'});
+ok(h.includes('Local machine') && /id="start"\s*disabled/.test(h), 'local + disabled while running');
+h = f({running: false}, null, null);
+ok(h.includes('Model: <b>not available</b> · not available · Prompt: <b>not available</b>') && !/undefined|null/.test(h), 'blank is not available');
+h = f({running: false}, {model: '<img src=x onerror=1>', execution_mode: 'cloud_api'}, {effective_prompt_id: '<script>'});
+ok(!/<img|<script/.test(h), 'escaped');
+""")
+    p = subprocess.run(["node", str(t), str(STATIC / "app.js")], capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr + p.stdout
