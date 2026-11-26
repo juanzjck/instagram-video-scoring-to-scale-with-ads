@@ -15,7 +15,7 @@ from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, collection, config, dataset, evaluate, export, fetch, genmedia, ingest, iterations, jobs, llm, pipeline, recap, runs, scoring
+from . import activity, auth, collection, config, dataset, evaluate, export, fetch, genmedia, guard, ingest, iterations, jobs, llm, pipeline, recap, runs, scoring
 from . import prompt_versions as pv
 from .config import STATIC
 
@@ -79,6 +79,13 @@ class BlindDecision(BaseModel):
     elapsed_ms: Optional[int] = None
 
 
+class AssignTester(BaseModel):
+    user_id: str = Field(min_length=1, max_length=200)
+
+
+class TesterSheet(BaseModel):
+    rows: list[dict[str, Optional[str | int | float]]]   # one per video: video_id + decision, reason, minutes_spent
+
 
 
 class StartIteration(BaseModel):
@@ -125,8 +132,12 @@ def _not_while_running():
 
 
 def _check_session_access(session_id: str, current_user: Optional[auth.User]):
-    """Ensure Brand users cannot access sessions owned by another brand."""
+    """Ensure Brand users cannot access sessions owned by another brand, and testers reach only assigned sessions."""
     if not current_user or current_user.role == auth.Role.ADMIN:
+        return
+    if current_user.role == auth.Role.TESTER:
+        if not dataset.is_assigned(session_id, current_user.id):
+            raise HTTPException(403, f"Forbidden: session {session_id} is not assigned to you")
         return
     sess_file = config.UPLOADS / session_id / "session.json"
     if sess_file.exists():
@@ -141,11 +152,31 @@ def _check_session_access(session_id: str, current_user: Optional[auth.User]):
             pass
 
 
+def _by(user: Optional[auth.User]):
+    """Who made a write: {"user_id", "role"} of the logged-in user, or None without a login."""
+    return {"user_id": user.id, "role": user.role.value} if user else None
+
+
+def _deny_tester(current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
+    """Testers see no AI output and change nothing outside their own blind review (FEAT-012): every route that shows
+    scores, verdicts, prompts, ground truth or evaluation, or edits a dataset, refuses a tester login with 403.
+    Testers use the session-scoped /api/tester/sessions/{id}/... routes instead."""
+    if current_user and current_user.role == auth.Role.TESTER:
+        raise HTTPException(403, "Forbidden: testers review blind through /api/tester/sessions/{id}/... only")
+
+
+NO_TESTER = [Depends(_deny_tester)]
+
+
 def _check_current_session_access(current_user: Optional[auth.User]):
     """Ensure Brand users cannot access or run pipeline on active session owned by another brand."""
     if not current_user or current_user.role == auth.Role.ADMIN:
         return
     cur = dataset.current_session()
+    if current_user.role == auth.Role.TESTER:
+        if not cur or not dataset.is_assigned(cur.get("id"), current_user.id):
+            raise HTTPException(403, "Forbidden: the active session is not assigned to you")
+        return
     if cur:
         owner = cur.get("owner_id")
         if owner and owner != current_user.id:
@@ -250,7 +281,27 @@ def admin_delete_user(user_id: str, current_admin: auth.User = Depends(auth.requ
     return {"ok": True, "deleted": user_id}
 
 
-@app.get("/api/dataset")
+@app.get("/api/admin/users/activity")
+def admin_users_activity(_user: auth.User = Depends(auth.require_admin)):
+    """Admin-only, read-only: every user with the sessions they own, decision counts by verdict, agreement with the AI,
+    runs started and review sheets (app/activity.py). Never opens a session; no password hashes or tokens."""
+    return activity.per_user_overview()
+
+
+@app.get("/api/admin/users/{user_id}/activity")
+def admin_user_activity(user_id: str, session_id: Optional[str] = None,
+                        _user: auth.User = Depends(auth.require_admin)):
+    """Admin-only, read-only: one user's sessions, run choices and per-video decisions next to the AI verdict.
+    session_id narrows it to one session. 404 for an unknown user without activity or an unknown session."""
+    if session_id is not None and (not config.DATASET_ID_RE.match(session_id) or not (config.UPLOADS / session_id).is_dir()):
+        raise HTTPException(404, f"Session {session_id} not found")
+    out = activity.user_detail(user_id, session_id)
+    if out is None:
+        raise HTTPException(404, f"no user or activity for {user_id!r}")
+    return out
+
+
+@app.get("/api/dataset", dependencies=NO_TESTER)
 def get_dataset():
     return dataset.describe()
 
@@ -261,7 +312,7 @@ def get_schema():
     return dataset.schema()
 
 
-@app.post("/api/dataset")
+@app.post("/api/dataset", dependencies=NO_TESTER)
 def create_dataset(body: DatasetForm, current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """Build a dataset from the form rows. It becomes the active dataset, with a fresh runs/ folder."""
     _not_while_running()
@@ -272,8 +323,8 @@ def create_dataset(body: DatasetForm, current_user: Optional[auth.User] = Depend
         raise HTTPException(422, {"message": str(e), "errors": e.errors}) from e
 
 
-@app.post("/api/sessions/upload")
-@app.post("/api/dataset/upload")
+@app.post("/api/sessions/upload", dependencies=NO_TESTER)
+@app.post("/api/dataset/upload", dependencies=NO_TESTER)
 def upload_dataset(
     files: list[UploadFile] = File(...),
     name: Optional[str] = Form(None),
@@ -321,7 +372,7 @@ def upload_dataset(
         raise HTTPException(422, {"message": str(e), "errors": e.errors}) from e
 
 
-@app.post("/api/dataset/reset")
+@app.post("/api/dataset/reset", dependencies=NO_TESTER)
 def reset_dataset():
     """New session: close the open one (it stays saved) and start from an empty form."""
     _not_while_running()
@@ -330,18 +381,237 @@ def reset_dataset():
 
 @app.get("/api/sessions")
 def list_sessions(current_user: auth.User = Depends(auth.get_current_user)):
-    """Saved sessions, most recently changed first. Filtered by owner if brand user."""
+    """Saved sessions, most recently changed first. A brand sees the sessions it owns; a tester only the sessions
+    assigned to them, reduced to what a blind reviewer may see (no counts of scores, decisions or ground truth)."""
+    if current_user.role == auth.Role.TESTER:
+        return [_tester_summary(x, current_user.id) for x in dataset.list_sessions(assignee_id=current_user.id)]
     owner_id = current_user.id if current_user.role == auth.Role.BRAND else None
-    return dataset.list_sessions(owner_id=owner_id)
+    out = dataset.list_sessions(owner_id=owner_id)
+    if current_user.role != auth.Role.ADMIN:
+        for x in out:
+            x.pop("assignees", None)                     # who reviews a session is the admin's business
+    return out
 
 
-@app.get("/api/collections")
+_TESTER_SUMMARY = ("id", "name", "created_at", "updated_at", "videos_in_form", "collection", "campaign")
+
+
+def _tester_summary(x, user_id):
+    """One session list entry for a tester: the campaign and their own sheet's state, nothing about the AI."""
+    mine = (x.get("manual_review") or {}).get(user_id)
+    return {k: x.get(k) for k in _TESTER_SUMMARY} | {"my_review": mine}
+
+
+# --- Tester assignment (FEAT-012) ------------------------------------------------------------------------------
+
+def _saved_session_or_404(session_id):
+    if not config.DATASET_ID_RE.match(session_id or "") or not (config.UPLOADS / session_id / "session.json").is_file():
+        raise HTTPException(404, f"Session {session_id} not found")
+
+
+@app.post("/api/sessions/{session_id}/assignees")
+def assign_tester(session_id: str, body: AssignTester, admin: auth.User = Depends(auth.require_admin)):
+    """Admin-only: assign a tester account to a session. The user must exist with role tester (else 422).
+    Assigning twice is a no-op. Child runs and copies of the session do not inherit assignees."""
+    _saved_session_or_404(session_id)
+    user = auth.get_user_by_id(body.user_id)
+    if user is None or user.role != auth.Role.TESTER:
+        raise HTTPException(422, f"{body.user_id!r} is not a tester account")
+    return {"session_id": session_id, "assignees": dataset.assign(session_id, user.id, assigned_by=admin.id)}
+
+
+@app.delete("/api/sessions/{session_id}/assignees/{user_id}")
+def unassign_tester(session_id: str, user_id: str, _admin: auth.User = Depends(auth.require_admin)):
+    """Admin-only: remove a tester's assignment. Their submitted inputs stay (GET .../tester-inputs); new writes 403."""
+    _saved_session_or_404(session_id)
+    try:
+        return {"session_id": session_id, "assignees": dataset.unassign(session_id, user_id)}
+    except KeyError:
+        raise HTTPException(404, f"{user_id!r} is not assigned to session {session_id}") from None
+
+
+@app.get("/api/sessions/{session_id}/tester-inputs")
+def session_tester_inputs(session_id: str, user_id: Optional[str] = None,
+                          _admin: auth.User = Depends(auth.require_admin)):
+    """Admin-only, read-only: a tester's inputs in one session (sheet decision, reason, minutes, submitted status,
+    blind decisions with note and elapsed time) per video, next to the AI verdict (app/activity.py). Still visible
+    after the tester is unassigned. Without user_id: every tester assigned now or with inputs in the session."""
+    _saved_session_or_404(session_id)
+    assigned = {a.get("user_id") for a in dataset.assignees(session_id)}
+    ids = [user_id] if user_id else activity.session_tester_ids(session_id) or []
+    testers = [activity.per_session_reviewer_inputs(session_id, uid) | {"assigned": uid in assigned} for uid in ids]
+    if user_id:
+        return testers[0]
+    return {"session_id": session_id, "testers": testers}
+
+
+# Testers address a session by its id in the path, never through the server's single "open" session: a tester's
+# review lands in the assigned session's folder (config.pinned(config.session_paths(id))) whatever an admin has open,
+# and opening nothing means a tester never switches the session other users are looking at.
+
+_AI_KEYS = frozenset({"score", "verdict", "model_verdict", "explanation", "prompt", "prompt_id", "active_prompt",
+                      "prompt_sha256", "spoken_summary", "features", "ai_verdict", "ai_model_verdict", "ai_score",
+                      "ai_prompt", "agrees_with_ai"})
+
+
+def _strip_ai(x):
+    """Server-side blinding for tester payloads: drop every AI field at any depth."""
+    if isinstance(x, dict):
+        return {k: _strip_ai(v) for k, v in x.items() if k not in _AI_KEYS}
+    if isinstance(x, list):
+        return [_strip_ai(v) for v in x]
+    return x
+
+
+def _tester_paths(session_id: str, user: auth.User):
+    """The folders of a session a tester may review: 403 unless assigned (admins may preview any), 404 if unknown."""
+    if user.role not in (auth.Role.TESTER, auth.Role.ADMIN):
+        raise HTTPException(403, "Forbidden: blind review by login is for tester accounts")
+    if user.role == auth.Role.TESTER and not dataset.is_assigned(session_id, user.id):
+        raise HTTPException(403, f"Forbidden: session {session_id} is not assigned to you")
+    _saved_session_or_404(session_id)
+    return config.session_paths(session_id)
+
+
+def _check_own_sheet(user: auth.User):
+    """A tester's sheet is keyed by their user id; refuse one already written by someone else under that name."""
+    sheet = ((dataset.current_session() or {}).get("manual_review") or {}).get(user.id) or {}
+    if sheet.get("user_id") not in (None, user.id):
+        raise HTTPException(409, "a review sheet with your user id already belongs to another user")
+
+
+def _scan_notes(*texts):
+    if any(t and guard.scan(str(t)) for t in texts):
+        raise HTTPException(422, "Review note contains blocked injection patterns")
+
+
+def _tester_sheet(m):
+    m.pop("reviewers", None)                             # other reviewers' names and progress are not shown
+    return _strip_ai(m)
+
+
+@app.get("/api/tester/sessions/{session_id}/videos")
+def tester_videos(session_id: str, user: auth.User = Depends(auth.get_current_user)):
+    """Tester: the assigned session's videos for blind review (no AI output), and which ones they decided."""
+    with config.pinned(_tester_paths(session_id, user)):
+        decided = {d.get("video_id") for d in evaluate.read_decisions() if d.get("user_id") == user.id}
+        out = [{"video_id": vid, "brand": row.get("brand"), "creator": row.get("handle"), "caption": row.get("caption"),
+                "decided": vid in decided, "hours_since_post": pipeline.num(row.get("hours_since_post")),
+                "duration_s": pipeline.num(row.get("duration_s"))}
+               for vid, row in ingest.load_inputs()[0].items()]
+    return {"session_id": session_id, "reviewer": user.id, "videos": out}
+
+
+@app.get("/api/tester/sessions/{session_id}/videos/{video_id}/card")
+def tester_card(session_id: str, video_id: str, user: auth.User = Depends(auth.get_current_user)):
+    """Tester: the blind review card (pipeline.blind_card, then every AI field stripped). Media URLs point at the
+    session-scoped tester routes, so they serve this session's files whatever session is open."""
+    with config.pinned(_tester_paths(session_id, user)):
+        _check(video_id)
+        c = _strip_ai(pipeline.blind_card(video_id))
+    base = f"/api/tester/sessions/{session_id}"
+    if c.get("video_url"):
+        c["video_url"] = f"{base}/videos/{video_id}/clip" + ("?" + c["video_url"].split("?", 1)[1] if "?" in c["video_url"] else "")
+    if c.get("captions_url"):
+        c["captions_url"] = f"{base}/videos/{video_id}/captions.vtt"
+    for f in c.get("frames") or []:
+        if f.get("url", "").startswith("/artifacts/"):
+            f["url"] = f"{base}/artifacts/" + f["url"][len("/artifacts/"):]
+    return c
+
+
+@app.get("/api/tester/sessions/{session_id}/videos/{video_id}/clip")
+def tester_clip(session_id: str, video_id: str, user: auth.User = Depends(auth.get_current_user)):
+    with config.pinned(_tester_paths(session_id, user)):
+        _check(video_id)
+        p = ingest.clip_path(video_id)
+    if p is None:
+        raise HTTPException(404, "no clip for this video")
+    return FileResponse(p, media_type="video/mp4", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/tester/sessions/{session_id}/videos/{video_id}/captions.vtt")
+def tester_captions(session_id: str, video_id: str, user: auth.User = Depends(auth.get_current_user)):
+    with config.pinned(_tester_paths(session_id, user)):
+        _check(video_id)
+        return PlainTextResponse(pipeline.captions_vtt(video_id), media_type="text/vtt")
+
+
+@app.get("/api/tester/sessions/{session_id}/artifacts/{video_id}/frames/{file}")
+def tester_frame(session_id: str, video_id: str, file: str, user: auth.User = Depends(auth.get_current_user)):
+    """Tester: a keyframe of the assigned session. Only frames: recaps (which show AI verdicts) are not reachable."""
+    paths = _tester_paths(session_id, user)
+    root = (paths["RUNS"] / video_id / "frames").resolve()
+    p = (root / file).resolve()
+    if not p.is_relative_to(paths["RUNS"].resolve()) or p.parent != root or not p.is_file():
+        raise HTTPException(404, "not found")
+    return FileResponse(p, headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/tester/sessions/{session_id}/manual-review")
+def tester_manual_review(session_id: str, user: auth.User = Depends(auth.get_current_user)):
+    """Tester: their own blind sheet in the assigned session (reviewer = their user id), videos.csv signals only."""
+    with config.pinned(_tester_paths(session_id, user)):
+        _check_own_sheet(user)
+        return _tester_sheet(_gt(lambda: dataset.manual_review(user.id)))
+
+
+@app.put("/api/tester/sessions/{session_id}/manual-review")
+def tester_save_manual_review(session_id: str, body: TesterSheet, user: auth.User = Depends(auth.get_current_user)):
+    """Tester: autosave their draft into the assigned session's session.json, attributed to their user id + role."""
+    _scan_notes(*(r.get("reason") for r in body.rows))
+    with config.pinned(_tester_paths(session_id, user)):
+        _check_own_sheet(user)
+        return _tester_sheet(_gt(lambda: dataset.save_manual_review_draft(user.id, body.rows, by=_by(user))))
+
+
+@app.post("/api/tester/sessions/{session_id}/manual-review/submit")
+def tester_submit_manual_review(session_id: str, body: TesterSheet, user: auth.User = Depends(auth.get_current_user)):
+    """Tester: freeze their sheet in the assigned session and rewrite that session's manual_review.csv."""
+    _scan_notes(*(r.get("reason") for r in body.rows))
+    with config.pinned(_tester_paths(session_id, user)):
+        _check_own_sheet(user)
+        return _tester_sheet(_gt(lambda: dataset.submit_manual_review(user.id, body.rows, by=_by(user))))
+
+
+@app.post("/api/tester/sessions/{session_id}/videos/{video_id}/decision")
+def tester_decision(session_id: str, video_id: str, body: BlindDecision,
+                    user: auth.User = Depends(auth.get_current_user)):
+    """Tester: one blind decision, appended to the assigned session's runs/decisions.jsonl with their user id + role.
+    The AI verdict is logged next to it for the admin's comparison but never returned to the tester."""
+    _scan_notes(body.note)
+    with config.pinned(_tester_paths(session_id, user)):
+        _check(video_id)
+        s = pipeline.load(video_id, pipeline.active_stage()) or {}
+        record = {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "video_id": video_id,
+            "reviewer": user.id,
+            "user_id": user.id,
+            "role": user.role.value,
+            "action": body.verdict.lower(),
+            "human_verdict": body.verdict,
+            "ai_verdict": s.get("verdict"),
+            "ai_model_verdict": s.get("model_verdict"),
+            "ai_score": s.get("score"),
+            "ai_prompt": s.get("prompt_id"),
+            "agrees_with_ai": body.verdict == s.get("verdict") if s.get("verdict") else None,
+            "note": body.note.strip(),
+            "mode": "blind_card",
+            "elapsed_ms": body.elapsed_ms,
+        }
+        with config.DECISIONS_LOG.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    return {"status": "ok", "video_id": video_id, "human_verdict": body.verdict, "reviewer": user.id}
+
+
+@app.get("/api/collections", dependencies=NO_TESTER)
 def list_collections(current_user: auth.User = Depends(auth.get_current_user)):
     """Parent collections of sessions (runs of one source session), newest first, with a summary each."""
     return collection.listing()
 
 
-@app.post("/api/collections")
+@app.post("/api/collections", dependencies=NO_TESTER)
 def create_collection(body: NewCollection):
     """New collection of a saved session, with `children` copies of it ("<name> · run 001", ...).
     The source is only read. Copies are APFS clones on macOS, plain copies elsewhere."""
@@ -352,7 +622,7 @@ def create_collection(body: NewCollection):
         raise HTTPException(422, str(e)) from e
 
 
-@app.get("/api/collections/{cid}")
+@app.get("/api/collections/{cid}", dependencies=NO_TESTER)
 def get_collection(cid: str):
     """One collection: its runs' session ids and, once a batch has run, its test summary and report."""
     try:
@@ -361,7 +631,7 @@ def get_collection(cid: str):
         raise HTTPException(404, f"unknown collection {cid!r}") from e
 
 
-@app.get("/api/collections/{cid}/evaluation")
+@app.get("/api/collections/{cid}/evaluation", dependencies=NO_TESTER)
 def evaluate_collection(cid: str):
     """The evaluation of every run (child session) of a collection, plus the mean across runs.
     Reads cached scores only: no model call. Whichever session was open stays open."""
@@ -372,7 +642,7 @@ def evaluate_collection(cid: str):
         raise HTTPException(404, f"unknown collection {cid!r}") from e
 
 
-@app.get("/api/collections/{cid}/reviews")
+@app.get("/api/collections/{cid}/reviews", dependencies=NO_TESTER)
 def collection_reviews(cid: str, unique: bool = False):
     """Submitted manual reviews of every run of a collection, per video; identical calls merged."""
     _not_while_running()
@@ -382,7 +652,7 @@ def collection_reviews(cid: str, unique: bool = False):
         raise HTTPException(404, f"unknown collection {cid!r}") from e
 
 
-@app.post("/api/collections/{cid}/children")
+@app.post("/api/collections/{cid}/children", dependencies=NO_TESTER)
 def add_collection_children(cid: str, body: MoreChildren):
     """Add n more runs to a collection."""
     _not_while_running()
@@ -395,13 +665,13 @@ def add_collection_children(cid: str, body: MoreChildren):
         raise HTTPException(422, str(e)) from e
 
 
-@app.get("/api/session")
+@app.get("/api/session", dependencies=NO_TESTER)
 def get_session():
     """The open session's memory (name, timestamps, form rows), or null."""
     return dataset.current_session()
 
 
-@app.api_route("/api/session", methods=["PUT", "POST"])
+@app.api_route("/api/session", methods=["PUT", "POST"], dependencies=NO_TESTER)
 def save_session(body: DatasetForm):
     """Autosave the form. Opens a new session when none is open. POST is for sendBeacon on page close."""
     if dataset.current_session() is None:
@@ -409,7 +679,7 @@ def save_session(body: DatasetForm):
     return dataset.save_draft(body.tables, body.name)
 
 
-@app.post("/api/sessions/{session_id}/copy")
+@app.post("/api/sessions/{session_id}/copy", dependencies=NO_TESTER)
 def copy_session(session_id: str, current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """Duplicate a saved session, results included. The open session stays open."""
     _not_while_running()
@@ -420,7 +690,7 @@ def copy_session(session_id: str, current_user: Optional[auth.User] = Depends(au
         raise HTTPException(404, str(e)) from e
 
 
-@app.delete("/api/sessions/{session_id}")
+@app.delete("/api/sessions/{session_id}", dependencies=NO_TESTER)
 def delete_session(session_id: str, current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """Delete a saved session and everything in its folder. Closes it if it is open."""
     _not_while_running()
@@ -431,7 +701,7 @@ def delete_session(session_id: str, current_user: Optional[auth.User] = Depends(
         raise HTTPException(404, str(e)) from e
 
 
-@app.get("/api/sessions/{session_id}/export")
+@app.get("/api/sessions/{session_id}/export", dependencies=NO_TESTER)
 def export_session(session_id: str, media: bool = False, current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """Download a session's results as a ZIP: results.csv (one row per video), the decision log,
     every stage's JSON, the dataset, and - once locked - ground truth and the evaluation report.
@@ -592,7 +862,7 @@ def submit_blind_decision(token: str, video_id: str, body: BlindDecision):
     return {"status": "ok", "video_id": video_id, "verdict": body.verdict, "reviewer": record["reviewer"]}
 
 
-@app.get("/api/sessions/{session_id}/prompt-pack", response_class=PlainTextResponse)
+@app.get("/api/sessions/{session_id}/prompt-pack", response_class=PlainTextResponse, dependencies=NO_TESTER)
 def prompt_pack(session_id: str, current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """One Markdown file to hand another AI for tuning P6: the brief and constraints, the current P6,
     the evaluation, and per video the exact input, the model's answer, human decisions and the real
@@ -608,7 +878,7 @@ def prompt_pack(session_id: str, current_user: Optional[auth.User] = Depends(aut
                              headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
-@app.post("/api/sessions/{session_id}/open")
+@app.post("/api/sessions/{session_id}/open", dependencies=NO_TESTER)
 def open_session(session_id: str, current_user: auth.User = Depends(auth.get_current_user)):
     # Allowed while a job runs: the job is pinned to its own session (app/jobs.py), so switching the
     # open session only changes what this user views. Mutating routes stay locked (409).
@@ -637,7 +907,7 @@ def _gt(call):
         raise HTTPException(404, str(e)) from e
 
 
-@app.get("/api/ground-truth")
+@app.get("/api/ground-truth", dependencies=NO_TESTER)
 def get_ground_truth():
     """The open campaign's real results per video: draft, or locked with its SHA-256."""
     return _gt(dataset.ground_truth)
@@ -655,34 +925,39 @@ def lock_ground_truth(body: GroundTruthRows, _user: auth.User = Depends(auth.req
     return _gt(lambda: dataset.lock_ground_truth(body.rows))
 
 
-@app.get("/api/manual-review")
+@app.get("/api/manual-review", dependencies=NO_TESTER)
 def get_manual_review(reviewer: str):
     """One reviewer's blind sheet: each video's videos.csv signals (no AI output) and their decisions."""
     return _gt(lambda: dataset.manual_review(reviewer))
 
 
-@app.get("/api/reviews")
+@app.get("/api/reviews", dependencies=NO_TESTER)
 def get_reviews():
     """Every reviewer of the open campaign, with their submitted decisions per video."""
     return _gt(dataset.reviews)
 
 
-@app.delete("/api/manual-review")
+@app.delete("/api/manual-review", dependencies=NO_TESTER)
 def delete_manual_review(reviewer: str):
     """Delete one reviewer's sheet (draft or submitted); manual_review.csv is rewritten without it."""
     return _gt(lambda: dataset.delete_manual_review(reviewer))
 
 
-@app.put("/api/manual-review")
-def save_manual_review(body: ManualReviewRows):
-    """Autosave the reviewer's draft. Refused (409) once submitted."""
-    return _gt(lambda: dataset.save_manual_review_draft(body.reviewer, body.rows))
+@app.put("/api/manual-review", dependencies=NO_TESTER)
+def save_manual_review(body: ManualReviewRows,
+                       current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
+    """Autosave the reviewer's draft. Refused (409) once submitted. The sheet records the logged-in user's id + role."""
+    with config.pinned(config.current_paths()):          # the whole write lands in the session open at the request
+        return _gt(lambda: dataset.save_manual_review_draft(body.reviewer, body.rows, by=_by(current_user)))
 
 
-@app.post("/api/manual-review/submit")
-def submit_manual_review(body: ManualReviewRows):
-    """Freeze the reviewer's sheet and rewrite manual_review.csv. Evaluation compares it with the AI."""
-    return _gt(lambda: dataset.submit_manual_review(body.reviewer, body.rows))
+@app.post("/api/manual-review/submit", dependencies=NO_TESTER)
+def submit_manual_review(body: ManualReviewRows,
+                         current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
+    """Freeze the reviewer's sheet and rewrite manual_review.csv. Evaluation compares it with the AI.
+    The sheet records the logged-in user's id + role (submitted_by)."""
+    with config.pinned(config.current_paths()):
+        return _gt(lambda: dataset.submit_manual_review(body.reviewer, body.rows, by=_by(current_user)))
 
 
 @app.post("/api/dataset/answer-keys")
@@ -694,7 +969,7 @@ def upload_answer_keys(files: list[UploadFile] = File(...), _user: auth.User = D
         raise HTTPException(422, str(e)) from e
 
 
-@app.post("/api/videos/{video_id}/clip")
+@app.post("/api/videos/{video_id}/clip", dependencies=NO_TESTER)
 def upload_clip(video_id: str, file: UploadFile = File(...)):
     """Upload the video file itself, instead of giving a URL. Re-scores the video on the next run."""
     _check(video_id)
@@ -707,7 +982,7 @@ def upload_clip(video_id: str, file: UploadFile = File(...)):
     return pipeline.status(video_id)
 
 
-@app.post("/api/video-files")
+@app.post("/api/video-files", dependencies=NO_TESTER)
 def upload_video_file(file: UploadFile = File(...)):
     """Upload a video to this machine instead of linking it. Returns a file:// URL for the
     form's Video URL column; the pipeline reads the file from there like any other URL."""
@@ -717,7 +992,7 @@ def upload_video_file(file: UploadFile = File(...)):
         raise HTTPException(422, f"{file.filename}: {e}") from e
 
 
-@app.put("/api/videos/{video_id}/url")
+@app.put("/api/videos/{video_id}/url", dependencies=NO_TESTER)
 def set_url(video_id: str, body: VideoUrl):
     """The URL this video is downloaded from when the pipeline runs."""
     _set_url(video_id, body.url)
@@ -745,7 +1020,7 @@ def _admin_only_prompt(prompt_id, user):
         raise HTTPException(403, "Forbidden: Non-admin users cannot override the prompt version")
 
 
-@app.get("/api/pipeline/plan")
+@app.get("/api/pipeline/plan", dependencies=NO_TESTER)
 def pipeline_plan(prompt_id: Optional[str] = None,
                   current_user: auth.User = Depends(auth.get_current_user)):
     """What Start pipeline would do now (first run, resume, or a new child run) and the text to confirm. No model call.
@@ -759,7 +1034,7 @@ def pipeline_plan(prompt_id: Optional[str] = None,
         raise HTTPException(409, str(e)) from e
 
 
-@app.post("/api/pipeline/start")
+@app.post("/api/pipeline/start", dependencies=NO_TESTER)
 def start_pipeline(body: StartJob, current_user: auth.User = Depends(auth.get_current_user)):
     """Start a run (see app/runs.py): the first run in place, a resume of an unfinished one, or a new child run when
     the session already has a completed run (the response names the session to open). Poll /api/pipeline/status.
@@ -773,7 +1048,7 @@ def start_pipeline(body: StartJob, current_user: auth.User = Depends(auth.get_cu
     for vid, url in body.urls.items():
         _set_url(vid, url)
     try:
-        started = runs.start(prompt_id, force=body.force, mode=body.mode)
+        started = runs.start(prompt_id, force=body.force, mode=body.mode, started_by=_by(current_user))
     except runs.Conflict as e:
         raise HTTPException(409, str(e)) from e
     except ValueError as e:
@@ -781,7 +1056,7 @@ def start_pipeline(body: StartJob, current_user: auth.User = Depends(auth.get_cu
     return jobs.snapshot() | {"session_id": started["session_id"], "created_child": started["created_child"], "run": started["run"]}
 
 
-@app.get("/api/pipeline/status")
+@app.get("/api/pipeline/status", dependencies=NO_TESTER)       # the snapshot carries per-video verdicts
 def pipeline_status():
     """The job's progress; session_id names the session it runs in (it may differ from the open one)."""
     return jobs.snapshot()
@@ -793,7 +1068,7 @@ def health():
             "tts": genmedia.tts_engine(), "image_generation": genmedia.available()}
 
 
-@app.get("/api/videos")
+@app.get("/api/videos", dependencies=NO_TESTER)
 def list_videos(prompt: Optional[str] = None,
                 current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """Step 1 - what was ingested, and how far each video is through the pipeline. `prompt` lists the
@@ -816,7 +1091,7 @@ def list_videos(prompt: Optional[str] = None,
     return out
 
 
-@app.post("/api/videos/{video_id}/process")
+@app.post("/api/videos/{video_id}/process", dependencies=NO_TESTER)
 def process(video_id: str, force: bool = False, prompt: Optional[str] = None,
             current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """Steps 2-7 for one video: preprocess, visual analysis, merge, P6 (or the chosen version), rule guard."""
@@ -837,7 +1112,7 @@ def process(video_id: str, force: bool = False, prompt: Optional[str] = None,
         raise HTTPException(502, f"{type(e).__name__}: {e}") from e
 
 
-@app.post("/api/process-all")
+@app.post("/api/process-all", dependencies=NO_TESTER)
 def process_all(force: bool = False, prompt: Optional[str] = None,
                 current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     _check_current_session_access(current_user)
@@ -856,7 +1131,7 @@ def process_all(force: bool = False, prompt: Optional[str] = None,
     return results
 
 
-@app.get("/api/videos/{video_id}/card")
+@app.get("/api/videos/{video_id}/card", dependencies=NO_TESTER)
 def get_card(video_id: str, prompt: Optional[str] = None,
              current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """Step 8 - the review card payload (the answer of `prompt`, default the active version)."""
@@ -869,7 +1144,7 @@ def get_card(video_id: str, prompt: Optional[str] = None,
     return pipeline.card(video_id, prompt)
 
 
-@app.get("/api/videos/{video_id}/summary", response_class=PlainTextResponse)
+@app.get("/api/videos/{video_id}/summary", response_class=PlainTextResponse, dependencies=NO_TESTER)
 def get_summary(video_id: str, multimodal: bool = True):
     """Step 4 - the flatten() text: 6 sections, or 7 with CONTENT FEATURES."""
     _check(video_id)
@@ -893,7 +1168,7 @@ def _check_campaign(campaign_id):
         raise HTTPException(404, f"unknown campaign_id {campaign_id!r}")
 
 
-@app.get("/api/campaigns")
+@app.get("/api/campaigns", dependencies=NO_TESTER)
 def list_campaigns(prompt_id: Optional[str] = None):
     """Step 10 - campaigns, how many of their videos are scored, and their recap if generated."""
     out = {}
@@ -915,7 +1190,7 @@ def list_campaigns(prompt_id: Optional[str] = None):
     return list(out.values())
 
 
-@app.post("/api/campaigns/{campaign_id}/recap")
+@app.post("/api/campaigns/{campaign_id}/recap", dependencies=NO_TESTER)
 def make_recap(campaign_id: str, force: bool = False, language: Optional[Literal["en", "es"]] = None,
                prompt_id: Optional[str] = None):
     """Step 10 - build the ~45 s recap video for a campaign (script, voice, overlays, captions).
@@ -930,7 +1205,7 @@ def make_recap(campaign_id: str, force: bool = False, language: Optional[Literal
     return _recap_payload(campaign_id)
 
 
-@app.get("/api/campaigns/{campaign_id}/recap")
+@app.get("/api/campaigns/{campaign_id}/recap", dependencies=NO_TESTER)
 def get_recap(campaign_id: str):
     _check_campaign(campaign_id)
     payload = _recap_payload(campaign_id)
@@ -954,10 +1229,16 @@ def captions(video_id: str):
     return PlainTextResponse(pipeline.captions_vtt(video_id), media_type="text/vtt")
 
 
-@app.post("/api/videos/{video_id}/decision")
+@app.post("/api/videos/{video_id}/decision", dependencies=NO_TESTER)
 def decide(video_id: str, body: Decision,
            current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
-    """Step 9 - the human decision, appended to runs/decisions.jsonl."""
+    """Step 9 - the human decision, appended to runs/decisions.jsonl with the logged-in user's id + role
+    (the free-text reviewer stays for display). Append-only: earlier lines are never rewritten."""
+    with config.pinned(config.current_paths()):          # check and write in the same session, whatever opens meanwhile
+        return _decide(video_id, body, current_user)
+
+
+def _decide(video_id: str, body: Decision, current_user: Optional[auth.User]):
     _check(video_id)
     _check_current_session_access(current_user)
     if body.action == "override" and not body.override_verdict:
@@ -971,6 +1252,8 @@ def decide(video_id: str, body: Decision,
         "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "video_id": video_id,
         "reviewer": body.reviewer.strip() or "anonymous",
+        "user_id": current_user.id if current_user else None,
+        "role": current_user.role.value if current_user else None,
         "action": body.action,
         "human_verdict": human,
         "ai_verdict": s.get("verdict"),
@@ -987,7 +1270,7 @@ def decide(video_id: str, body: Decision,
     return record
 
 
-@app.get("/api/decisions")
+@app.get("/api/decisions", dependencies=NO_TESTER)
 def decisions():
     return evaluate.read_decisions()
 
@@ -998,7 +1281,7 @@ def get_thresholds():
     return dataset.get_thresholds()
 
 
-@app.put("/api/thresholds")
+@app.put("/api/thresholds", dependencies=NO_TESTER)
 def put_thresholds(body: dict):
     """Change the rule guard thresholds; cached P5/P6 verdicts follow at once, no model call."""
     try:
@@ -1084,14 +1367,14 @@ def set_production_prompt(body: SetProductionPrompt, _user: auth.User = Depends(
     return _pv(lambda: pv.set_system_default(body.id))
 
 
-@app.get("/api/prompts/production")
-@app.get("/api/prompt-versions/production")
+@app.get("/api/prompts/production", dependencies=NO_TESTER)
+@app.get("/api/prompt-versions/production", dependencies=NO_TESTER)
 def get_production_prompt(_user: auth.User = Depends(auth.get_current_user)):
     """Get the current system-wide production prompt version."""
     return {"system_default_prompt": pv.system_default()}
 
 
-@app.get("/api/prompts/effective")
+@app.get("/api/prompts/effective", dependencies=NO_TESTER)
 def get_effective_prompt(user: auth.User = Depends(auth.get_current_user)):
     """The prompt the open session's next run uses, ids only (no text), for any role:
     {effective_prompt_id, source: "session" (logged admin adoption) | "production", production_prompt_id}."""

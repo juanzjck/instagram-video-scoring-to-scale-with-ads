@@ -417,6 +417,7 @@ def _summary(session, details=False):
     form = session.get("form", {})
     vid_count = _session_video_count(session)
     out = {k: session.get(k) for k in ("id", "name", "created_at", "updated_at", "generated_at", "collection", "owner_id")} | {
+        "assignees": [a for a in session.get("assignees") or [] if isinstance(a, dict)],
         "generated": bool(session.get("generated_at") or session.get("generated")),
         "videos_in_form": vid_count}
     if details:                              # what the session list shows when a row is expanded
@@ -537,7 +538,8 @@ def set_llm(values):
     return get_llm()
 
 
-def list_sessions(owner_id=None):
+def list_sessions(owner_id=None, assignee_id=None):
+    """Saved sessions, newest first. owner_id keeps a brand's own; assignee_id keeps those assigned to a tester."""
     if not config.UPLOADS.is_dir():
         return []
     out = [_summary(_load_session(f), details=True) for f in config.UPLOADS.iterdir()
@@ -545,7 +547,55 @@ def list_sessions(owner_id=None):
     out = [s for s in out if s.get("videos_in_form") != 1]
     if owner_id:
         out = [s for s in out if s.get("owner_id") == owner_id]
+    if assignee_id:
+        out = [s for s in out if any(a.get("user_id") == assignee_id for a in s["assignees"])]
     return sorted(out, key=lambda s: s["updated_at"] or s["id"], reverse=True)
+
+
+# --- Tester assignment (FEAT-012): session.json "assignees" = [{user_id, assigned_by, assigned_at}] --------------
+# Read and written by path, never by opening the session. A copy or a child run starts without assignees.
+
+def _saved_session(session_id):
+    folder = config.UPLOADS / str(session_id or "")
+    if not config.DATASET_ID_RE.match(session_id or "") or not (folder / SESSION_FILE).is_file():
+        raise ValueError(f"unknown session {session_id!r}")
+    return _load_session(folder)
+
+
+def assignees(session_id):
+    """The tester assignments of a saved session (ValueError for an unknown one)."""
+    return [a for a in _saved_session(session_id).get("assignees") or [] if isinstance(a, dict)]
+
+
+def is_assigned(session_id, user_id):
+    try:
+        return any(a.get("user_id") == user_id for a in assignees(session_id))
+    except ValueError:
+        return False
+
+
+def assign(session_id, user_id, assigned_by=None):
+    """Assign a tester to a session. Assigning twice keeps the first record."""
+    session = _saved_session(session_id)
+    rows = [a for a in session.get("assignees") or [] if isinstance(a, dict)]
+    if not any(a.get("user_id") == user_id for a in rows):
+        rows.append({"user_id": user_id, "assigned_by": assigned_by, "assigned_at": _now()})
+        session["assignees"] = rows
+        _save_session(session)
+    return rows
+
+
+def unassign(session_id, user_id):
+    """Remove a tester's assignment. Their sheet and decisions stay in the session (audit trail). KeyError when the
+    tester was not assigned."""
+    session = _saved_session(session_id)
+    rows = [a for a in session.get("assignees") or [] if isinstance(a, dict)]
+    kept = [a for a in rows if a.get("user_id") != user_id]
+    if len(kept) == len(rows):
+        raise KeyError(user_id)
+    session["assignees"] = kept
+    _save_session(session)
+    return kept
 
 
 def open_session(session_id):
@@ -626,6 +676,7 @@ def _copy_into(src, dst, new_id, session_id, for_run, keep_features):
                 p.write_text(text.replace(old_uri, new_uri), encoding="utf-8")
     session = _load_session(dst)
     session.pop("collection", None)          # a copy of a collection's run is a plain session
+    session.pop("assignees", None)           # testers are assigned per session by an admin, never inherited
     if for_run:
         session.pop("run", None)
         session.pop("prompts", None)
@@ -848,6 +899,15 @@ def _mr_sheet(session, reviewer):
     return session.setdefault("manual_review", {}).setdefault(name, {"rows": {}, "submitted_at": None}), name
 
 
+def _attribute(sheet, by):
+    """Record who wrote a sheet: by = {"user_id", "role"} of the logged-in user (None: no login, nothing recorded).
+    The first writer owns the sheet (user_id / role are never rewritten); last_user_id follows later edits."""
+    if by and by.get("user_id"):
+        sheet.setdefault("user_id", by["user_id"])
+        sheet.setdefault("role", by.get("role"))
+        sheet["last_user_id"] = by["user_id"]
+
+
 def _open_session():
     session = current_session()
     if session is None:
@@ -877,17 +937,18 @@ def _mr_input(rows):
             for r in rows or [] if str((r or {}).get("video_id") or "") in videos}
 
 
-def save_manual_review_draft(reviewer, rows):
+def save_manual_review_draft(reviewer, rows, by=None):
     session = _open_session()
     sheet, name = _mr_sheet(session, reviewer)
     if sheet.get("submitted_at"):
         raise ReviewSubmitted(f"{name}'s review is submitted and can no longer change")
     sheet["rows"] = _mr_input(rows)
+    _attribute(sheet, by)
     _save_session(session)
     return manual_review(name)
 
 
-def submit_manual_review(reviewer, rows):
+def submit_manual_review(reviewer, rows, by=None):
     """Validate one reviewer's sheet, freeze it and rewrite manual_review.csv from every submitted sheet.
 
     The submit records how many videos were already scored, as the ground-truth lock does: a blind
@@ -898,6 +959,7 @@ def submit_manual_review(reviewer, rows):
     if sheet.get("submitted_at"):
         raise ReviewSubmitted(f"{name}'s review is already submitted")
     sheet["rows"] = _mr_input(rows)
+    _attribute(sheet, by)
     _save_session(session)                   # the draft is kept even when the submit is refused
 
     videos = ingest.load_inputs()[0]
@@ -922,6 +984,8 @@ def submit_manual_review(reviewer, rows):
 
     sheet.update(submitted_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                  scored_at_submit=sum(pipeline.status(v)["scored"] for v in videos))
+    if by and by.get("user_id"):
+        sheet["submitted_by"] = by["user_id"]
     _write_manual_review(session)
     _save_session(session)
     return manual_review(name)

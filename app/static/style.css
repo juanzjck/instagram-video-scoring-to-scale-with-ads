@@ -328,3 +328,30 @@ table.users-table .actions { display: flex; gap: 6px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .msg.error-alert { color: var(--danger); background: var(--warn-bg); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--danger); }
 
+
+/* Admin per-user activity (FEAT-014) */
+.chip.tester { background: #FFF4E5; color: #B26A00; }
+.chip.owner { font-weight: 500; }
+.owner-filter { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; margin: 6px 0; }
+.activity-drawer { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-top: 16px; }
+.activity-drawer[hidden] { display: none !important; }
+.activity-head { display: flex; justify-content: space-between; align-items: center; }
+.activity-head h3 { margin: 0; text-transform: none; letter-spacing: normal; }
+.activity-drawer h4 { margin: 16px 0 8px; font-size: 13px; }
+.activity-session { border-top: 1px solid var(--border); padding: 8px 0; }
+.activity-session > summary { cursor: pointer; }
+table.activity-table { margin-top: 8px; border: 1px solid var(--border); border-radius: 8px; }
+.activity-others { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; font-size: 13px; }
+
+/* Tester assignment and blind review by login (FEAT-012) */
+.assignees { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; font-size: 13px; }
+.assignees .chip-x { border: 0; background: transparent; color: inherit; cursor: pointer; padding: 0 0 0 4px; font-size: 14px; line-height: 1; }
+.tester-inputs { flex-basis: 100%; }
+.tester-inputs[hidden] { display: none !important; }
+.tester-inputs-block h4 { margin: 12px 0 4px; font-size: 13px; }
+.tester-sessions { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+.tester-session { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; }
+.tester-session button { margin-left: auto; }
+.tester-clip { width: 100%; max-height: 60vh; border-radius: 8px; background: #000; }
+.tester-frames { display: flex; gap: 6px; overflow-x: auto; }
+.tester-frames img { height: 96px; border-radius: 6px; }

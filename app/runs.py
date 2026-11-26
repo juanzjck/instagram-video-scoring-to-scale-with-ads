@@ -163,13 +163,16 @@ def collection_next(run):
 
 
 def _start_job(pid, force, extra):
-    """Record the run (status running) and start the job in the open session. False when a job is running."""
+    """Record the run (status running) and start the job in the open session. False when a job is running.
+    extra["started_by"] ({"user_id", "role"} or None) is who pressed Start; recorded as started_by / started_by_role."""
     sid, llm = config.DATASET_ID, config.llm_choice()
     videos = list(ingest.load_inputs()[0])
     rec = {"n": extra["n"], "prompt_id": pid, "prompt_sha256": pv.get(pid)["sha256"], "provider": llm["provider"],
            "model": llm["model"], "started_at": _now(), "finished_at": None, "status": "running", "scored": 0,
            "videos": len(videos), "errors": 0, "vision_reused": extra.get("vision_reused", False),
-           "repeat_of": extra.get("repeat_of", [])}
+           "repeat_of": extra.get("repeat_of", []),
+           "started_by": (extra.get("started_by") or {}).get("user_id"),
+           "started_by_role": (extra.get("started_by") or {}).get("role")}
 
     def finish(job):
         vs = job.get("videos") or {}
@@ -194,18 +197,19 @@ def _start_job(pid, force, extra):
     return rec
 
 
-def start(prompt_id=None, force=False, mode="auto"):
+def start(prompt_id=None, force=False, mode="auto", started_by=None):
     """Start the pipeline per plan(). Returns {"session_id", "created_child", "run"} after the job has started.
-    A second Start while one is in progress gets a Conflict (one lock covers the check, the child and the job start)."""
+    A second Start while one is in progress gets a Conflict (one lock covers the check, the child and the job start).
+    started_by: {"user_id", "role"} of the logged-in user, recorded on the run (None: no login)."""
     if not _start_lock.acquire(blocking=False):
         raise Conflict("a start is already in progress")
     try:
-        return _start(prompt_id, force, mode)
+        return _start(prompt_id, force, mode, started_by)
     finally:
         _start_lock.release()
 
 
-def _start(prompt_id, force, mode):
+def _start(prompt_id, force, mode, started_by=None):
     p = plan(prompt_id)
     if jobs.running():
         raise Conflict("the pipeline is already running")
@@ -217,18 +221,18 @@ def _start(prompt_id, force, mode):
     if mode == "resume" and (run is None or _completed(run)):
         raise Conflict("there is no unfinished run to resume")
     if mode == "child" or (mode == "auto" and act == "child"):
-        return _start_child(p, force)
+        return _start_child(p, force, started_by)
     if mode == "resume" and act == "ask":                      # resume with the unfinished run's own prompt and model
         pid = run["prompt_id"]
         dataset.set_llm({"provider": run["provider"], "model": run["model"]})
     n = (run or {}).get("n", 1) if act in ("resume", "ask") else 1
-    rec = _start_job(pid, force, {"n": n})
+    rec = _start_job(pid, force, {"n": n, "started_by": started_by})
     if not rec:
         raise Conflict("the pipeline is already running")
     return {"session_id": config.DATASET_ID, "created_child": False, "run": rec}
 
 
-def _start_child(p, force):
+def _start_child(p, force, started_by=None):
     src = config.DATASET_ID
     llm = config.llm_choice()
     run = p["run"]
@@ -241,7 +245,8 @@ def _start_child(p, force):
         if run.get("provider") and not run.get("inferred"):    # the source stays on the model its run used
             _patch(src, lambda s: s.__setitem__("llm", {"provider": run["provider"], "model": run["model"]}))
         dataset._activate(child)
-        rec = _start_job(p["prompt_id"], force, {"n": index, "vision_reused": bool(keep), "repeat_of": p["repeat_of"]})
+        rec = _start_job(p["prompt_id"], force, {"n": index, "vision_reused": bool(keep), "repeat_of": p["repeat_of"],
+                                                    "started_by": started_by})
         if not rec:
             raise Conflict("the pipeline is already running")
     except BaseException:
