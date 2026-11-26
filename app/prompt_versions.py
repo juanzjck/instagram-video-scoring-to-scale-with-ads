@@ -221,10 +221,27 @@ def set_system_default(pid):
     return {"system_default_prompt": pid}
 
 
+def _adopted(session):
+    """The id an admin explicitly adopted for this session (adoptions log non-empty), if it still exists.
+    The `active` id seeded at creation is not an adoption: without a logged one the session follows production."""
+    st = session.get("prompts") or {}
+    a = st.get("active")
+    return a if a and st.get("adoptions") and any(v["id"] == a for v in _all()) else None
+
+
 def active_in(session):
-    """The prompt id a session's review card uses (a session.json dict, open or not)."""
-    a = (session.get("prompts") or {}).get("active")
-    return a if a and any(v["id"] == a for v in _all()) else system_default()
+    """The prompt id a session's review card and next run use (a session.json dict, open or not): its logged
+    admin adoption, else the production prompt (system_default())."""
+    return _adopted(session) or system_default()
+
+
+def effective():
+    """The open session's effective prompt, ids only (safe for any role): {effective_prompt_id, source, production_prompt_id}.
+    source is "session" when an admin adoption is logged for it, else "production"."""
+    prod = system_default()
+    adopted = _adopted(_load()) if config.DATA is not None else None
+    return {"effective_prompt_id": adopted or prod, "source": "session" if adopted else "production",
+            "production_prompt_id": prod}
 
 
 def active():

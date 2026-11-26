@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import pytest
 from fastapi.testclient import TestClient
 
-from app import auth, config
+from app import auth, config, prompt_versions as pv
 from app.auth import Role, User
 from app.main import app
 
@@ -93,6 +94,20 @@ def isolate_users_file(tmp_path, monkeypatch):
     if orig_users_file.exists():
         test_users_file.write_text(orig_users_file.read_text(encoding="utf-8"), encoding="utf-8")
     monkeypatch.setattr(auth, "USERS_FILE", test_users_file)
+
+
+@pytest.fixture(autouse=True)
+def isolate_prompt_library(tmp_path_factory, monkeypatch):
+    """Point the global prompt library (uploads/_prompts/library.json) at a temp file so no test reads or
+    mutates the real one (e.g. setting the production prompt). It starts empty and already migrated, so the
+    one-time import never rewrites real sessions; production is the built-in P6. Tests that move
+    config.UPLOADS to their own temp folder keep their library under it, as before."""
+    real_uploads = config.UPLOADS
+    test_lib = tmp_path_factory.mktemp("prompt_library") / "library.json"   # outside tmp_path: tests use it as UPLOADS
+    test_lib.write_text(json.dumps({"next": 2, "versions": [], "migrated": True,
+                                    "system_default_prompt": pv.DEFAULT_ACTIVE}), encoding="utf-8")
+    monkeypatch.setattr(pv, "_lib_path", lambda: test_lib if config.UPLOADS == real_uploads
+                        else config.UPLOADS / "_prompts" / "library.json")
 
 
 @pytest.fixture(autouse=True)

@@ -786,7 +786,7 @@ def list_videos(prompt: Optional[str] = None,
     answers of that version (as chosen for a run); default: the active one. Unknown id or P5: 422."""
     _check_current_session_access(current_user)
     if current_user and current_user.role != auth.Role.ADMIN:
-        prompt = pipeline.pv.active()
+        prompt = runs.view_prompt() or pipeline.pv.active()   # its run's answers; else what the next run uses
     else:
         prompt = _run_prompt(prompt) or runs.view_prompt()
     decided = {d["video_id"] for d in evaluate.read_decisions()}
@@ -849,7 +849,7 @@ def get_card(video_id: str, prompt: Optional[str] = None,
     _check(video_id)
     _check_current_session_access(current_user)
     if current_user and current_user.role != auth.Role.ADMIN:
-        prompt = pipeline.pv.active()
+        prompt = runs.view_prompt() or pipeline.pv.active()
     else:
         prompt = _run_prompt(prompt) or runs.view_prompt()
     return pipeline.card(video_id, prompt)
@@ -1064,6 +1064,14 @@ def set_production_prompt(body: SetProductionPrompt, _user: auth.User = Depends(
 def get_production_prompt(_user: auth.User = Depends(auth.get_current_user)):
     """Get the current system-wide production prompt version."""
     return {"system_default_prompt": pv.system_default()}
+
+
+@app.get("/api/prompts/effective")
+def get_effective_prompt(user: auth.User = Depends(auth.get_current_user)):
+    """The prompt the open session's next run uses, ids only (no text), for any role:
+    {effective_prompt_id, source: "session" (logged admin adoption) | "production", production_prompt_id}."""
+    _check_current_session_access(user)
+    return _pv(pv.effective)
 
 
 @app.get("/api/prompts/{prompt_id}")
