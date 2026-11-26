@@ -4,7 +4,7 @@
 - **Sprint Goal:** Let users open any session while a pipeline runs without redirecting the job's writes (BUG-001), make brands see and run the admin-chosen production prompt (BUG-002), and centralize LLM provider/model/execution-target control under admin with a minimal brand Run UI (FEAT-006).
 - **Features:** BUG-001, BUG-002, FEAT-006
 - **Branch:** `sprint/sprint-5` (branched from `develop`, merges to `develop` only; never merge to `main`/`master`)
-- **Last Updated:** 2026-11-26T21:47:29.038957+00:00
+- **Last Updated:** 2026-11-26T21:53:42.859922+00:00
 
 ## Tasks Breakdown
 
@@ -13,8 +13,8 @@
 | **TASK-5-01** | BUG-001 | Pin pipeline/iteration jobs to their starting session | `senior-ai-system-developer` | `dev_complete` | `app/jobs.py`, `app/pipeline.py`, `app/ingest.py`, `app/config.py`, `app/dataset.py`, `app/runs.py`, `tests/test_session_pinning_offline.py` |
 | **TASK-5-02** | BUG-001 | Allow opening sessions while a job runs; keep mutating routes locked | `senior-ai-system-developer` | `dev_complete` | `app/main.py`, `tests/test_session_pinning_offline.py` |
 | **TASK-5-03** | BUG-001 | UI: session list clickable during a run, running banner and live progress | `senior-ai-system-developer` | `dev_complete` | `app/static/app.js`, `app/static/style.css`, `tests/test_sessions_ui.py` |
-| **TASK-5-04** | BUG-002 | Isolate prompt library in tests and add brand-safe effective-prompt endpoint | `senior-ai-system-developer` | `pending` | `tests/conftest.py`, `app/prompt_versions.py`, `app/main.py`, `tests/test_mandated_prompt_offline.py` |
-| **TASK-5-05** | BUG-002 | Non-admin runs resolve production prompt unless admin adoption logged | `senior-ai-system-developer` | `pending` | `app/prompt_versions.py`, `app/runs.py`, `app/main.py`, `tests/test_mandated_prompt_offline.py` |
+| **TASK-5-04** | BUG-002 | Isolate prompt library in tests and add brand-safe effective-prompt endpoint | `senior-ai-system-developer` | `dev_complete` | `tests/conftest.py`, `app/prompt_versions.py`, `app/main.py`, `tests/test_mandated_prompt_offline.py` |
+| **TASK-5-05** | BUG-002 | Non-admin runs resolve production prompt unless admin adoption logged | `senior-ai-system-developer` | `dev_complete` | `app/prompt_versions.py`, `app/runs.py`, `app/main.py`, `tests/test_mandated_prompt_offline.py` |
 | **TASK-5-06** | FEAT-006 | Admin-only LLM config and read-only GET /api/llm/status with execution mode | `senior-ai-system-developer` | `pending` | `app/main.py`, `app/config.py`, `tests/test_model_governance_offline.py` |
 | **TASK-5-07** | FEAT-006 | Brand minimalist Run UI: model + prompt badge and Run Pipeline only | `senior-ai-system-developer` | `pending` | `app/static/app.js`, `app/static/index.html`, `app/static/style.css`, `tests/test_sessions_ui.py` |
 | **TASK-5-08** | FEAT-006 | Regression sweep, invariant check, codemap refresh | `senior-ai-system-developer` | `pending` | `tests/`, `documentation/CODEBASE_MAP.md` |
@@ -68,7 +68,7 @@
 ---
 
 ### TASK-5-04: Isolate prompt library in tests and add brand-safe effective-prompt endpoint
-- **Status:** `pending`
+- **Status:** `dev_complete`
 - **Description:** conftest: point prompt library (uploads/_prompts/library.json) at a tmp path so the suite never mutates the real one. Add GET /api/prompts/effective returning {effective_prompt_id, source: session|production, production_prompt_id} for the open session, ids only, no prompt text; any authenticated role. GET /api/prompts stays admin-only.
 
 #### Acceptance Criteria
@@ -79,10 +79,12 @@
 - tests/test_mandated_prompt_offline.py::test_brand_effective_prompt_endpoint
 - tests/test_mandated_prompt_offline.py::test_suite_does_not_touch_real_library
 
+**Dev Notes:** conftest isolate_prompt_library: pv._lib_path -> per-test temp library (empty, migrated, production P6) while config.UPLOADS is the real folder; tests that move UPLOADS keep their own. GET /api/prompts/effective (any authenticated role, session-owner check, declared before /api/prompts/{id}) -> pv.effective(): {effective_prompt_id, source, production_prompt_id}, ids only. Tests: test_brand_effective_prompt_endpoint, test_suite_does_not_touch_real_library (commit 52e2e58).
+
 ---
 
 ### TASK-5-05: Non-admin runs resolve production prompt unless admin adoption logged
-- **Status:** `pending`
+- **Status:** `dev_complete`
 - **Description:** active_in()/run prompt resolution for non-admin scoring (main.py) and runs.plan: use system_default() unless session adoptions log is non-empty; creation-time seed no longer pins. Existing run records and score caches untouched; completed run with different prompt follows child-session rules. P5 still not settable as production.
 
 #### Acceptance Criteria
@@ -92,6 +94,8 @@
 #### Test Requirements
 - tests/test_mandated_prompt_offline.py::test_seeded_session_follows_new_production
 - tests/test_mandated_prompt_offline.py::test_admin_adoption_wins_over_production
+
+**Dev Notes:** pv.active_in(): a session's prompts.active counts only when its adoptions log is non-empty (pv._adopted); else system_default(). Applied globally so admin and brand see the same effective id (listing.active, plan, start, process, export, evaluate). Brand views (/api/videos, card) now show runs.view_prompt() or active, like admin, so a completed run's answers stay visible. Run records/caches/session.json not rewritten. Tests: test_seeded_session_follows_new_production, test_admin_adoption_wins_over_production (commit 52e2e58).
 
 ---
 
