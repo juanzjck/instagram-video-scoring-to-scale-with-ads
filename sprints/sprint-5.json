@@ -2,10 +2,10 @@
   "sprint_id": "sprint-5",
   "title": "Session-Pinned Jobs, Brand Prompt Visibility & Admin-Controlled Model Governance",
   "goal": "Let users open any session while a pipeline runs without redirecting the job's writes (BUG-001), make brands see and run the admin-chosen production prompt (BUG-002), and centralize LLM provider/model/execution-target control under admin with a minimal brand Run UI (FEAT-006).",
-  "status": "planned",
+  "status": "completed",
   "branch": "sprint/sprint-5",
   "created_at": "2026-11-26T21:29:21.409555+00:00",
-  "updated_at": "2026-11-26T21:58:12.393466+00:00",
+  "updated_at": "2026-11-26T22:10:58.888740+00:00",
   "features": [
     "BUG-001",
     "BUG-002",
@@ -18,7 +18,7 @@
       "title": "Pin pipeline/iteration jobs to their starting session",
       "description": "At jobs.start capture session_id + resolved DATA/RUNS folders; record _state['session_id']. Job thread (pipeline.process, ingest.load_inputs, runs.py run record, iteration freeze, on_finish) resolves paths from the pinned folder, not mutable config globals. Key ingest.load_inputs cache by folder. jobs.reset() stays a no-op while a job of another session runs.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/jobs.py",
         "app/pipeline.py",
@@ -44,7 +44,7 @@
       "title": "Allow opening sessions while a job runs; keep mutating routes locked",
       "description": "Remove _not_while_running() from POST /api/sessions/{id}/open only. Keep 409 on regenerate/upload/copy/delete/adopt/pipeline start. Keep JWT owner/admin access check. Expose running job's session_id in GET /api/pipeline status.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/main.py",
         "tests/test_session_pinning_offline.py"
@@ -68,7 +68,7 @@
       "title": "UI: session list clickable during a run, running banner and live progress",
       "description": "app.js: session items not disabled while state.job.running; openSession tolerates flushDraft/PUT /api/session refusal. Inside a non-running session show 'pipeline running in <session>' banner with mutating buttons disabled; inside the running session show live done/total and per-video state.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/static/app.js",
         "app/static/style.css",
@@ -92,7 +92,7 @@
       "title": "Isolate prompt library in tests and add brand-safe effective-prompt endpoint",
       "description": "conftest: point prompt library (uploads/_prompts/library.json) at a tmp path so the suite never mutates the real one. Add GET /api/prompts/effective returning {effective_prompt_id, source: session|production, production_prompt_id} for the open session, ids only, no prompt text; any authenticated role. GET /api/prompts stays admin-only.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "tests/conftest.py",
         "app/prompt_versions.py",
@@ -116,7 +116,7 @@
       "title": "Non-admin runs resolve production prompt unless admin adoption logged",
       "description": "active_in()/run prompt resolution for non-admin scoring (main.py) and runs.plan: use system_default() unless session adoptions log is non-empty; creation-time seed no longer pins. Existing run records and score caches untouched; completed run with different prompt follows child-session rules. P5 still not settable as production.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/prompt_versions.py",
         "app/runs.py",
@@ -142,7 +142,7 @@
       "title": "Admin-only LLM config and read-only GET /api/llm/status with execution mode",
       "description": "Protect PUT /api/llm with require_admin (brand/tester 403). Add GET /api/llm/status (any authenticated role): provider, model, execution_mode (cloud_api: anthropic/openai/gemini; local_machine: ollama/openai_compatible local/claude_code), no keys or base URLs. Brand-triggered runs use admin-configured provider/model. app/llm.py unchanged.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/main.py",
         "app/config.py",
@@ -166,7 +166,7 @@
       "title": "Brand minimalist Run UI: model + prompt badge and Run Pipeline only",
       "description": "For brand role, hide LLM accordion, provider radios, base URL, prompt selector and iterations; render read-only badge 'Model: <model> \u00b7 Cloud API|Local \u00b7 Prompt: <effective id>' from /api/llm/status + /api/prompts/effective, plus primary Run Pipeline button. Remove hardcoded 'Active (P6)' fallback; admin view unchanged.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/static/app.js",
         "app/static/index.html",
@@ -192,7 +192,7 @@
       "title": "Regression sweep, invariant check, codemap refresh",
       "description": "Full offline suite green; verify invariants (locked GT untouched, evaluate.py sole answer-key reader, blank-not-zero, rule/injection guards, no sampling params). Regenerate documentation/CODEBASE_MAP.md via scripts/codemap.py; --check passes. Live smoke on :8000 with curl for open-while-running, effective prompt, llm status.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "pending",
+      "status": "qa_passed",
       "target_files": [
         "tests/",
         "documentation/CODEBASE_MAP.md"
@@ -217,10 +217,45 @@
     }
   ],
   "qa_results": {
-    "verdict": null,
-    "pytest_summary": "",
-    "invariants_checked": [],
-    "bugs": []
+    "verdict": "PASS_WITH_ISSUES",
+    "pytest_summary": "Offline suite (data/users.json stashed): 378 passed, 2 xfailed in 51.8s (372 sprint baseline + 6 new QA tests; 2 strict xfails document pre-existing access bugs). With the local uncommitted data/users.json: 7 failed, 367 passed, 2 xfailed, 4 errors - all in auth seed-user tests (pre-existing, environment). codemap --check exit 0. Real uploads/_prompts/library.json sha256 unchanged by suite. Live smoke on :8011 (throwaway JWT secret, local fake openai_compatible + stalled local clip server, no paid calls): role matrix for /api/llm*, /api/prompts*, plan as specified; open-while-running 200 (owner 403 kept), mutating routes 409, job status session_id stays on job session, in-flight download written only in the job's session.",
+    "invariants_checked": [
+      "P5 baseline unchanged (app/p5_template.txt, app/flatten.py: no diff since 794806f)",
+      "app/llm.py unchanged; no sampling params in app/",
+      "Blank is not zero (blank tests green)",
+      "Rule guard active (< 48h, reach < 1k, missing core metric) - test_rule_guard_overrides_the_model, non-Anthropic guard test green",
+      "Injection guard tests green; guard.py unchanged",
+      "Ground truth locked (SHA-256) / 409 tests green; no answer-key reader added by the sprint",
+      "Real prompt library sha256 unchanged by the suite",
+      "Job pinned to its session (offline tests + live check)",
+      "codemap --check exits 0"
+    ],
+    "bugs": [
+      {
+        "id": "QA-5-1",
+        "severity": "major",
+        "pre_existing": true,
+        "title": "POST /api/pipeline/start has no session-owner check: a brand can start a paid run in another brand's open session",
+        "evidence": "tests/test_sprint5_qa_offline.py::test_other_brand_cannot_start_pipeline_on_foreign_session (xfail strict); live: brand2 token -> start on user_deuna session -> job started",
+        "location": "app/main.py start_pipeline (~line 761): missing _check_current_session_access(current_user)"
+      },
+      {
+        "id": "QA-5-2",
+        "severity": "minor",
+        "pre_existing": true,
+        "title": "GET /api/pipeline/plan has no session-owner check (another brand reads provider/model/video count)",
+        "evidence": "tests/test_sprint5_qa_offline.py::test_other_brand_cannot_plan_on_foreign_session (xfail strict); live 200 for brand2",
+        "location": "app/main.py pipeline_plan (~line 749)"
+      },
+      {
+        "id": "QA-5-3",
+        "severity": "minor",
+        "pre_existing": true,
+        "title": "Admin-only prompt_id on plan/start is bypassable without a token (optional auth treats anonymous as allowed)",
+        "evidence": "live: GET /api/pipeline/plan?prompt_id=P6 with no Authorization -> 200; brand token -> 403",
+        "location": "app/main.py _admin_only_prompt (~line 742): `if prompt_id and user and ...`"
+      }
+    ]
   },
   "deployment": {
     "needed": false,
