@@ -4,7 +4,7 @@
 - **Sprint Goal:** Let users open any session while a pipeline runs without redirecting the job's writes (BUG-001), make brands see and run the admin-chosen production prompt (BUG-002), and centralize LLM provider/model/execution-target control under admin with a minimal brand Run UI (FEAT-006).
 - **Features:** BUG-001, BUG-002, FEAT-006
 - **Branch:** `sprint/sprint-5` (branched from `develop`, merges to `develop` only; never merge to `main`/`master`)
-- **Last Updated:** 2026-11-26T22:10:58.888740+00:00
+- **Last Updated:** 2026-11-26T22:11:50.060343+00:00
 
 ## Tasks Breakdown
 
@@ -167,7 +167,7 @@
 
 ## Local Deployment
 
-- **Needed:** False
-- **Deployed:** False
-- **Endpoint Checked:** ``
-- **Deployment Status:** `pending`
+- **Needed:** True
+- **Deployed:** True
+- **Endpoint Checked:** `http://localhost:8000/docs`
+- **Deployment Status:** `healthy`

@@ -5,7 +5,7 @@
   "status": "completed",
   "branch": "sprint/sprint-5",
   "created_at": "2026-11-26T21:29:21.409555+00:00",
-  "updated_at": "2026-11-26T22:10:58.888740+00:00",
+  "updated_at": "2026-11-26T22:11:50.060343+00:00",
   "features": [
     "BUG-001",
     "BUG-002",
@@ -258,9 +258,10 @@
     ]
   },
   "deployment": {
-    "needed": false,
-    "deployed": false,
-    "endpoint_checked": "",
-    "status": "pending"
+    "needed": true,
+    "deployed": true,
+    "endpoint_checked": "http://localhost:8000/docs",
+    "status": "healthy",
+    "timestamp": "2026-11-26T22:11:50.059969+00:00"
   }
 }
