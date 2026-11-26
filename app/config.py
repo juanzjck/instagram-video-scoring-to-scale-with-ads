@@ -169,6 +169,25 @@ def resolve_llm(saved):
         return {"provider": saved["provider"], "model": saved.get("model") or DEFAULT_MODELS.get(saved["provider"])}
     return default_llm()
 
+
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def execution_mode(provider):
+    """Where a provider's model runs: "cloud_api" (Anthropic / OpenAI / Gemini) or "local_machine" (Ollama, the
+    Claude Code CLI, and an OpenAI-compatible server on localhost / 127.0.0.1 / ::1). An OpenAI-compatible server at
+    any other host is someone else's machine reached over the network, so it counts as "cloud_api"."""
+    if provider in ("ollama", "claude_code"):
+        return "local_machine"
+    if provider == "openai_compatible":
+        from urllib.parse import urlsplit
+        try:
+            host = (urlsplit(LOCAL_LLM_BASE_URL).hostname or "").lower()
+        except ValueError:
+            host = ""
+        return "local_machine" if host in _LOCAL_HOSTS else "cloud_api"
+    return "cloud_api"
+
 # Generated media (app/genmedia.py). Optional: without a key the voice is macOS `say`.
 TTS_PROVIDER = (_env("TTS_PROVIDER") or "auto").lower()      # auto | openai | say
 TTS_MODEL = _env("OPENAI_TTS_MODEL") or "gpt-4o-mini-tts"

@@ -739,9 +739,17 @@ def _run_prompt(prompt_id):
     return prompt_id
 
 
+def _admin_only_prompt(prompt_id, user):
+    """Only admins choose a run's prompt; everyone else runs the effective one (adoption, else production)."""
+    if prompt_id and user and user.role != auth.Role.ADMIN:
+        raise HTTPException(403, "Forbidden: Non-admin users cannot override the prompt version")
+
+
 @app.get("/api/pipeline/plan")
-def pipeline_plan(prompt_id: Optional[str] = None):
+def pipeline_plan(prompt_id: Optional[str] = None,
+                  current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """What Start pipeline would do now (first run, resume, or a new child run) and the text to confirm. No model call."""
+    _admin_only_prompt(prompt_id, current_user)
     prompt_id = _run_prompt(prompt_id) if prompt_id else None
     try:
         return runs.plan(prompt_id)
@@ -750,9 +758,11 @@ def pipeline_plan(prompt_id: Optional[str] = None):
 
 
 @app.post("/api/pipeline/start")
-def start_pipeline(body: StartJob):
+def start_pipeline(body: StartJob, current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """Start a run (see app/runs.py): the first run in place, a resume of an unfinished one, or a new child run when
-    the session already has a completed run (the response names the session to open). Poll /api/pipeline/status."""
+    the session already has a completed run (the response names the session to open). Poll /api/pipeline/status.
+    The provider + model are the session's admin-set choice (PUT /api/llm), else the server default."""
+    _admin_only_prompt(body.prompt_id, current_user)
     prompt_id = _run_prompt(body.prompt_id)
     if body.mode not in ("auto", "resume", "child"):
         raise HTTPException(422, "mode must be auto, resume or child")
@@ -994,13 +1004,24 @@ def put_thresholds(body: dict):
 
 
 @app.get("/api/llm")
-def get_llm():
-    """The provider + model the open session runs on, the env default, and which providers are set up."""
+def get_llm(_user: auth.User = Depends(auth.require_admin)):
+    """The provider + model the open session runs on, the env default, and which providers are set up (admin only:
+    it names env variables and local server URLs; other roles read GET /api/llm/status)."""
     return dataset.get_llm()
 
 
+@app.get("/api/llm/status")
+def llm_status(user: auth.User = Depends(auth.get_current_user)):
+    """Read-only, any role: the provider + model the open session's next run uses and where it runs
+    ("cloud_api" | "local_machine", see config.execution_mode). No keys, env names or base URLs."""
+    _check_current_session_access(user)
+    cur = config.llm_choice()
+    return {"provider": cur["provider"], "model": cur["model"],
+            "execution_mode": config.execution_mode(cur["provider"])}
+
+
 @app.get("/api/llm/models")
-def llm_models(provider: str):
+def llm_models(provider: str, _user: auth.User = Depends(auth.require_admin)):
     """The models one provider offers now (Anthropic / OpenAI / Gemini list calls are free; local
     servers are asked directly). vision: true, false, or null when the provider does not say."""
     try:
@@ -1010,9 +1031,9 @@ def llm_models(provider: str):
 
 
 @app.put("/api/llm")
-def put_llm(body: dict):
-    """Choose the provider + model for the open session. Cached answers of each model are kept apart,
-    so the Review and Evaluation tabs show the chosen model's results."""
+def put_llm(body: dict, _user: auth.User = Depends(auth.require_admin)):
+    """Admin only: choose the provider + model for the open session (brand runs use it). Cached answers of each
+    model are kept apart, so the Review and Evaluation tabs show the chosen model's results."""
     _not_while_running()
     try:
         return dataset.set_llm(body)

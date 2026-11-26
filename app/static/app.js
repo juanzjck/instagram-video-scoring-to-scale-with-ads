@@ -825,7 +825,12 @@ async function renderSetup() {
   try {
     [ds, vids, job] = await Promise.all([api("/api/dataset"), listVideos(),
       api("/api/pipeline/status"), loadForm()]);
-    state.promptList = await api("/api/prompts").catch(() => null);
+    const admin = currentUser?.role === "admin";
+    [state.promptList, state.effective, state.llmStatus] = await Promise.all([
+      admin ? api("/api/prompts").catch(() => null) : null,           // the library and model config stay admin-only
+      api("/api/prompts/effective").catch(() => null),
+      admin ? null : api("/api/llm/status").catch(() => null)]);
+    if (!admin) state.runPrompt = "";
     if (state.runPrompt && !(state.promptList?.versions || []).some((v) => v.id === state.runPrompt)) state.runPrompt = "";
   } catch (e) { main.innerHTML = `<p class="empty">Error: ${esc(e.message)}</p>`; return; }
   if (state.view !== "setup") return;
@@ -873,24 +878,37 @@ async function renderSetup() {
         <td class="st" data-id="${esc(v.video_id)}">${videoStatus(v, job)}</td></tr>`).join("")}</table>
       <p class="hint">Each video needs a URL or a file: the pipeline extracts its keyframes, transcript and
         on-screen text from it. Without one, the video is scored on its metrics and comments only.</p></section>
-    <section class="panel"><h3>4 · Run</h3>
+    ${currentUser?.role !== "admin" ? brandRunSection(job, state.llmStatus, state.effective) : `<section class="panel"><h3>4 · Run</h3>
       <div id="llm-picker"><p class="hint" style="margin-top:0">Loading models…</p></div>
       <div class="row" style="margin-top:12px">
         <button class="btn" id="start" ${job.running ? "disabled" : ""}>Start pipeline</button>
         <label><input type="checkbox" id="force"> Re-run videos that are already scored</label>
         <label>Prompt for the next run <select id="run-prompt" title="Which prompt version the next run scores with. Choosing it does not adopt it.">
-          <option value="">Active (${esc(state.promptList?.active || "P6")})</option>
+          <option value="">Active (${esc(state.effective?.effective_prompt_id || "not available")})</option>
           ${(state.promptList?.versions || []).filter((v) => v.id !== state.promptList.baseline).map((v) =>
             `<option value="${esc(v.id)}" ${state.runPrompt === v.id ? "selected" : ""}>${esc(v.id)}${v.builtin ? " (built in)" : ""}</option>`).join("")}
         </select></label>
       </div>
       <p id="run-line" class="hint"></p>
-      <p id="job-msg" class="msg">${esc(jobLine(job))}</p></section>` : ""}`;
+      <p id="job-msg" class="msg">${esc(jobLine(job))}</p></section>`}` : ""}`;
   renderForm();
   updateJobBanner(job);
   state.vids = vids;
-  if (active) { renderLlmPicker(); refreshRunLine(); }
+  if (active) { if (currentUser?.role === "admin") renderLlmPicker(); refreshRunLine(); }
   if (job.running) poll();
+}
+
+// Brand run section: a read-only badge (model, where it runs, prompt; all chosen by an admin) and the Run button.
+// No provider, base URL, prompt or re-run controls: the server refuses them from non-admins anyway.
+const EXEC_MODE = { cloud_api: "Cloud API", local_machine: "Local machine" };
+function brandRunSection(job, status, eff) {
+  const model = status?.model || "not available", where = EXEC_MODE[status?.execution_mode] || "not available";
+  return `<section class="panel"><h3>4 · Run</h3>
+      <p class="run-badge" id="run-badge">Model: <b>${esc(model)}</b> · ${esc(where)} · Prompt: <b>${esc(eff?.effective_prompt_id || "not available")}</b></p>
+      <div class="row" style="margin-top:12px">
+        <button class="btn" id="start" ${job.running ? "disabled" : ""}>Run Pipeline</button>
+      </div>
+      <p id="job-msg" class="msg">${esc(jobLine(job))}</p></section>`;
 }
 
 // ------------------------------------------------------------------ which LLM runs the pipeline
@@ -951,7 +969,7 @@ async function renderLlmPicker(provider) {
 // What Start pipeline will do for the prompt chosen for the next run (no model call): the run line + button label.
 async function refreshRunLine() {
   const line = $("#run-line"), btn = $("#start");
-  if (!line) return;
+  if (!line) return;                                         // brand view: no run line, the button keeps "Run Pipeline"
   let p;
   try { p = await api(`/api/pipeline/plan${state.runPrompt ? `?prompt_id=${encodeURIComponent(state.runPrompt)}` : ""}`); }
   catch (e) { line.textContent = `Run: ${e.message}`; return; }

@@ -701,3 +701,39 @@ ok(banner === null, 'banner removed when the job ends');
 """)
     p = subprocess.run(["node", str(t), str(STATIC / "app.js")], capture_output=True, text=True)
     assert p.returncode == 0, p.stderr + p.stdout
+
+
+def test_brand_run_section_minimal(tmp_path):
+    # FEAT-006: a brand sees a read-only model + prompt badge and Run Pipeline; no provider/prompt/re-run inputs.
+    js = _static("app.js")
+    setup = js[js.index("async function renderSetup"):js.index("// Brand run section")]
+    assert 'state.promptList?.active || "P6"' not in js                         # no hardcoded prompt fallback
+    assert 'Active (${esc(state.effective?.effective_prompt_id' in setup        # admins see the real effective id
+    assert 'api("/api/prompts/effective")' in setup and 'api("/api/llm/status")' in setup
+    assert 'currentUser?.role !== "admin" ? brandRunSection(' in setup
+    assert 'if (currentUser?.role === "admin") renderLlmPicker()' in setup     # no /api/llm call for brands
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    t = tmp_path / "t.js"
+    t.write_text(r"""
+const src = require('fs').readFileSync(process.argv[2], 'utf8');
+const body = src.slice(src.indexOf('const EXEC_MODE'), src.indexOf('// ------------------------------------------------------------------ which LLM runs the pipeline'));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const jobLine = (j) => (j.running ? 'running' : '');
+eval(body + ';globalThis.f = brandRunSection');
+const ok = (x, m) => { if (!x) { console.log('FAIL', m); process.exit(1); } };
+let h = f({running: false}, {provider: 'anthropic', model: 'claude-opus-5-5', execution_mode: 'cloud_api'},
+          {effective_prompt_id: 'P6.4', source: 'production', production_prompt_id: 'P6.4'});
+ok(h.includes('Model: <b>claude-opus-5-5</b> · Cloud API · Prompt: <b>P6.4</b>'), 'badge: ' + h);
+ok(/id="start"\s*>Run Pipeline</.test(h), 'run button enabled');
+for (const bad of ['llm-picker', 'llm-provider', 'llm-which', 'llm-model', 'run-prompt', 'id="force"', 'base_url', '<select', '<input', 'P6"'])
+  ok(!h.includes(bad), 'no ' + bad);
+h = f({running: true}, {model: 'qwen', execution_mode: 'local_machine'}, {effective_prompt_id: 'P6'});
+ok(h.includes('Local machine') && /id="start"\s*disabled/.test(h), 'local + disabled while running');
+h = f({running: false}, null, null);
+ok(h.includes('Model: <b>not available</b> · not available · Prompt: <b>not available</b>') && !/undefined|null/.test(h), 'blank is not available');
+h = f({running: false}, {model: '<img src=x onerror=1>', execution_mode: 'cloud_api'}, {effective_prompt_id: '<script>'});
+ok(!/<img|<script/.test(h), 'escaped');
+""")
+    p = subprocess.run(["node", str(t), str(STATIC / "app.js")], capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr + p.stdout
