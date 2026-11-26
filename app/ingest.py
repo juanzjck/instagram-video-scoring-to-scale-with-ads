@@ -41,30 +41,39 @@ def num(x):
     return None if v is None else float(v)
 
 
-def _read(name):
-    if config.DATA is None:
+def _read(name, folder=None):
+    folder = config.DATA if folder is None else folder
+    if folder is None:
         return pd.DataFrame()
-    p = config.DATA / name
+    p = folder / name
     return pd.read_csv(p, dtype=ID_DTYPES) if p.exists() else pd.DataFrame()
 
 
-@lru_cache(maxsize=1)
 def load_inputs():
     """Join videos to creator, campaign and media rows; index comments by video.
 
     Returns (videos_by_id: dict[str, dict], comments_by_video: dict[str, DataFrame]).
+    Cached per session folder, so a job pinned to one session never reads another's inputs.
     """
-    videos = _read("videos.csv")
+    return _load_inputs(config.DATA)
+
+
+load_inputs.cache_clear = lambda: _load_inputs.cache_clear()     # callers clear it after a dataset change
+
+
+@lru_cache(maxsize=8)
+def _load_inputs(folder):
+    videos = _read("videos.csv", folder) if folder is not None else pd.DataFrame()
     if videos.empty:                         # no dataset yet: the session starts clean
         return {}, {}
-    df = videos.merge(_read("creators.csv"), on="creator_id", how="left", validate="many_to_one")
-    df = df.merge(_read("campaigns.csv"), on="campaign_id", how="left", validate="many_to_one")
+    df = videos.merge(_read("creators.csv", folder), on="creator_id", how="left", validate="many_to_one")
+    df = df.merge(_read("campaigns.csv", folder), on="campaign_id", how="left", validate="many_to_one")
     if "link_clicks" in df:                  # optional per-creator clicks span all their videos
         g = df.groupby("creator_id")
         df["creator_videos"] = g["video_id"].transform("count")
         df["creator_views"] = g["views"].transform(lambda s: s.sum(min_count=1)) if "views" in df else None
 
-    media = _read("media.csv")
+    media = _read("media.csv", folder)
     if not media.empty:
         media = media.rename(columns={"notes": "media_notes", "video_url": "media_video_url"})
         df = df.merge(media, on="video_id", how="left", validate="one_to_one")
@@ -72,7 +81,7 @@ def load_inputs():
             df["video_url"] = (df["video_url"].fillna(df["media_video_url"])
                                if "video_url" in df else df["media_video_url"])
 
-    comments = _read("comments.csv")
+    comments = _read("comments.csv", folder)
     comments_by_video = {}
     if not comments.empty:
         comments_by_video = {

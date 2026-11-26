@@ -4,6 +4,10 @@ import json
 import os
 import re
 import shutil
+import sys
+import threading
+import types
+from contextlib import contextmanager
 from pathlib import Path
 
 from dotenv import dotenv_values, load_dotenv
@@ -41,8 +45,53 @@ DATASET_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 # The active dataset. Set by activate(); read these as config.DATA etc. so a dataset
 # switch is seen everywhere (do not `from .config import DATA`). Every server start is a
 # clean session: no dataset until the user builds one in the form.
-DATASET_ID = None
-DATA = MEDIA = RUNS = DECISIONS_LOG = None
+#
+# DATASET_ID, DATA, MEDIA, RUNS and DECISIONS_LOG are properties of this module (see _ConfigModule
+# below): a background job pins the session it was started in (pinned()), and inside that thread
+# they keep returning the pinned folders even when the user opens another session meanwhile.
+_SESSION_KEYS = ("DATASET_ID", "DATA", "MEDIA", "RUNS", "DECISIONS_LOG")
+_active = dict.fromkeys(_SESSION_KEYS)
+_local = threading.local()
+
+
+def _cur(key):
+    pin = getattr(_local, "pin", None)
+    return (pin if pin is not None else _active)[key]
+
+
+def current_paths():
+    """The session folders this thread sees now; pass to pinned() to keep them in another thread."""
+    return {k: _cur(k) for k in _SESSION_KEYS}
+
+
+@contextmanager
+def pinned(paths):
+    """Inside the block this thread reads `paths` (a current_paths() dict) as config.DATA etc.,
+    whatever activate() does in other threads."""
+    prev = getattr(_local, "pin", None)
+    _local.pin = dict(paths)
+    try:
+        yield
+    finally:
+        _local.pin = prev
+
+
+def _session_property(key):
+    def get(_mod):
+        return _cur(key)
+
+    def put(_mod, value):        # plain assignment (tests, activate) sets the active session, not a pin
+        _active[key] = value
+    return property(get, put)
+
+
+class _ConfigModule(types.ModuleType):
+    pass
+
+
+for _k in _SESSION_KEYS:
+    setattr(_ConfigModule, _k, _session_property(_k))
+sys.modules[__name__].__class__ = _ConfigModule
 
 
 def activate(dataset_id=None):
@@ -51,17 +100,16 @@ def activate(dataset_id=None):
     Each dataset keeps its own runs/ (pipeline cache and decision log), so datasets that
     reuse video ids never read each other's results.
     """
-    global DATASET_ID, DATA, MEDIA, RUNS, DECISIONS_LOG
     if dataset_id is None:
-        DATASET_ID = DATA = MEDIA = RUNS = DECISIONS_LOG = None
+        _active.update(dict.fromkeys(_SESSION_KEYS))
         return
     if not DATASET_ID_RE.match(dataset_id) or not (UPLOADS / dataset_id).is_dir():
         raise ValueError(f"unknown dataset {dataset_id!r}")
     data = (UPLOADS / dataset_id).resolve()
     runs = data / "runs"
     runs.mkdir(parents=True, exist_ok=True)
-    DATASET_ID, DATA, MEDIA, RUNS = dataset_id, data, data / "media", runs
-    DECISIONS_LOG = runs / "decisions.jsonl"
+    _active.update(DATASET_ID=dataset_id, DATA=data, MEDIA=data / "media", RUNS=runs,
+                   DECISIONS_LOG=runs / "decisions.jsonl")
 
 
 # Which LLM runs the pipeline (app/llm.py). LLM_PROVIDER picks the default provider and
@@ -139,7 +187,8 @@ DEFAULT_THRESHOLDS = {"min_hours": MIN_HOURS, "min_reach": MIN_REACH}
 
 def _session_value(key):
     """One key of the open session's session.json, or None."""
-    p = DATA / "session.json" if DATA is not None else None
+    data = _cur("DATA")
+    p = data / "session.json" if data is not None else None
     if p is None or not p.exists():
         return None
     try:

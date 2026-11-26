@@ -610,7 +610,8 @@ def prompt_pack(session_id: str, current_user: Optional[auth.User] = Depends(aut
 
 @app.post("/api/sessions/{session_id}/open")
 def open_session(session_id: str, current_user: auth.User = Depends(auth.get_current_user)):
-    _not_while_running()
+    # Allowed while a job runs: the job is pinned to its own session (app/jobs.py), so switching the
+    # open session only changes what this user views. Mutating routes stay locked (409).
     _check_session_access(session_id, current_user)
     try:
         return dataset.open_session(session_id)
@@ -768,6 +769,7 @@ def start_pipeline(body: StartJob):
 
 @app.get("/api/pipeline/status")
 def pipeline_status():
+    """The job's progress; session_id names the session it runs in (it may differ from the open one)."""
     return jobs.snapshot()
 
 

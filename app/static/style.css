@@ -216,6 +216,7 @@ label.btn, a.btn { display: inline-block; text-decoration: none; }
 /* evaluation: ground truth */
 .subtabs { display: flex; gap: 4px; margin-bottom: 12px; }
 .banner.lock { background: var(--icon-bg); color: var(--heading); margin: 0 0 12px; }
+.banner.job-running { background: var(--warn-bg); color: var(--warn); margin: 0 0 12px; }
 .warn-text { color: var(--warn); font-weight: 600; }
 table.gt td .cap { font-size: 12px; max-width: 220px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 table.gt td .vlinks { display: flex; gap: 10px; font-size: 12px; margin-top: 4px; white-space: nowrap; }
