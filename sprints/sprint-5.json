@@ -5,7 +5,7 @@
   "status": "planned",
   "branch": "sprint/sprint-5",
   "created_at": "2026-11-26T21:29:21.409555+00:00",
-  "updated_at": "2026-11-26T21:53:42.859922+00:00",
+  "updated_at": "2026-11-26T21:58:12.393466+00:00",
   "features": [
     "BUG-001",
     "BUG-002",
@@ -142,7 +142,7 @@
       "title": "Admin-only LLM config and read-only GET /api/llm/status with execution mode",
       "description": "Protect PUT /api/llm with require_admin (brand/tester 403). Add GET /api/llm/status (any authenticated role): provider, model, execution_mode (cloud_api: anthropic/openai/gemini; local_machine: ollama/openai_compatible local/claude_code), no keys or base URLs. Brand-triggered runs use admin-configured provider/model. app/llm.py unchanged.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "pending",
+      "status": "dev_complete",
       "target_files": [
         "app/main.py",
         "app/config.py",
@@ -158,7 +158,7 @@
         "tests/test_model_governance_offline.py::test_llm_status_readonly",
         "tests/test_model_governance_offline.py::test_brand_run_uses_admin_model"
       ],
-      "dev_notes": ""
+      "dev_notes": "PUT /api/llm, GET /api/llm and GET /api/llm/models require_admin (409-while-running kept). New GET /api/llm/status (any role, session-owner checked): provider, model, execution_mode via config.execution_mode; openai_compatible is local_machine only for localhost/127.0.0.1/::1, otherwise cloud_api. LLM choice stays per session (session.json llm, else env default), only writable via admin PUT /api/llm. plan/start 403 on non-admin prompt_id. Tests: tests/test_model_governance_offline.py (4)."
     },
     {
       "id": "TASK-5-07",
@@ -166,7 +166,7 @@
       "title": "Brand minimalist Run UI: model + prompt badge and Run Pipeline only",
       "description": "For brand role, hide LLM accordion, provider radios, base URL, prompt selector and iterations; render read-only badge 'Model: <model> \u00b7 Cloud API|Local \u00b7 Prompt: <effective id>' from /api/llm/status + /api/prompts/effective, plus primary Run Pipeline button. Remove hardcoded 'Active (P6)' fallback; admin view unchanged.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "pending",
+      "status": "dev_complete",
       "target_files": [
         "app/static/app.js",
         "app/static/index.html",
@@ -184,7 +184,7 @@
       "test_requirements": [
         "tests/test_sessions_ui.py::test_brand_run_section_minimal"
       ],
-      "dev_notes": ""
+      "dev_notes": "Brand Run section = brandRunSection(): read-only badge (Model \u00b7 Cloud API|Local machine \u00b7 Prompt from /api/llm/status + /api/prompts/effective) + Run Pipeline; no LLM picker, prompt selector, re-run checkbox; /api/prompts and /api/llm not fetched for brands. Admin prompt selector label uses effective_prompt_id (no P6 fallback). Test: tests/test_sessions_ui.py::test_brand_run_section_minimal."
     },
     {
       "id": "TASK-5-08",
