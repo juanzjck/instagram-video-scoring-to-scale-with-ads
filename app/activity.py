@@ -14,7 +14,7 @@ A user id that is no longer in users.json is kept and shown with kind "deleted".
 Blank is not zero: a value we do not have is None (the UI renders "not available"), never 0.
 
 Public functions (return shapes documented on each): per_user_overview(), user_detail(user_id, session_id=None),
-per_session_reviewer_inputs(session_id, user_id).
+per_session_reviewer_inputs(session_id, user_id), session_tester_ids(session_id).
 """
 
 import csv
@@ -368,3 +368,18 @@ def per_session_reviewer_inputs(session_id, user_id):
                        "elapsed_ms": mine[-1]["elapsed_ms"] if mine else None})
     return {"session_id": session_id, "session_name": s["summary"].get("name"), "user": _identity(user_id, users),
             "sheets": [_sheet_row(n, sh, _sheet_owner(sh, s)[1]) for n, sh in sheets], "videos": videos}
+
+
+def session_tester_ids(session_id):
+    """Every tester who is assigned to a session now or left inputs in it (a sheet or a decision written under a
+    tester login), assigned ones first. Unassigned testers stay listed: their inputs are the audit trail.
+    None when the session does not exist."""
+    folder = config.UPLOADS / str(session_id or "")
+    if not config.DATASET_ID_RE.match(session_id or "") or not folder.is_dir():
+        return None
+    s = _load(folder)
+    ids = [a.get("user_id") for a in s["session"].get("assignees") or [] if isinstance(a, dict)]
+    ids += [sh.get("user_id") for sh in (s["session"].get("manual_review") or {}).values()
+            if isinstance(sh, dict) and sh.get("role") == "tester"]
+    ids += [d.get("user_id") for d in s["decisions"] if d.get("role") == "tester"]
+    return list(dict.fromkeys(i for i in ids if i))

@@ -103,13 +103,18 @@ def activate(dataset_id=None):
     if dataset_id is None:
         _active.update(dict.fromkeys(_SESSION_KEYS))
         return
-    if not DATASET_ID_RE.match(dataset_id) or not (UPLOADS / dataset_id).is_dir():
+    _active.update(session_paths(dataset_id))
+
+
+def session_paths(dataset_id):
+    """The folders of one saved session as a current_paths() dict, without activating it: pass to pinned() to read
+    or write that session from a request whatever session is open (e.g. a tester's review, FEAT-012)."""
+    if not DATASET_ID_RE.match(dataset_id or "") or not (UPLOADS / dataset_id).is_dir():
         raise ValueError(f"unknown dataset {dataset_id!r}")
     data = (UPLOADS / dataset_id).resolve()
     runs = data / "runs"
     runs.mkdir(parents=True, exist_ok=True)
-    _active.update(DATASET_ID=dataset_id, DATA=data, MEDIA=data / "media", RUNS=runs,
-                   DECISIONS_LOG=runs / "decisions.jsonl")
+    return dict(DATASET_ID=dataset_id, DATA=data, MEDIA=data / "media", RUNS=runs, DECISIONS_LOG=runs / "decisions.jsonl")
 
 
 # Which LLM runs the pipeline (app/llm.py). LLM_PROVIDER picks the default provider and

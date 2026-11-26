@@ -342,3 +342,16 @@ table.users-table .actions { display: flex; gap: 6px; }
 .activity-session > summary { cursor: pointer; }
 table.activity-table { margin-top: 8px; border: 1px solid var(--border); border-radius: 8px; }
 .activity-others { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; font-size: 13px; }
+
+/* Tester assignment and blind review by login (FEAT-012) */
+.assignees { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; font-size: 13px; }
+.assignees .chip-x { border: 0; background: transparent; color: inherit; cursor: pointer; padding: 0 0 0 4px; font-size: 14px; line-height: 1; }
+.tester-inputs { flex-basis: 100%; }
+.tester-inputs[hidden] { display: none !important; }
+.tester-inputs-block h4 { margin: 12px 0 4px; font-size: 13px; }
+.tester-sessions { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+.tester-session { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; }
+.tester-session button { margin-left: auto; }
+.tester-clip { width: 100%; max-height: 60vh; border-radius: 8px; background: #000; }
+.tester-frames { display: flex; gap: 6px; overflow-x: auto; }
+.tester-frames img { height: 96px; border-radius: 6px; }

@@ -307,6 +307,7 @@ async function askDeleteSession(id) {
 // Admin only: who owns each session (FEAT-014). state.userNames comes from /api/admin/users; an owner id no longer
 // there is shown as a deleted user, a session without owner_id as "unowned". state.ownerFilter narrows the list.
 const isAdminUser = () => currentUser?.role === "admin";
+const isTesterUser = () => currentUser?.role === "tester";
 function ownerLabel(id) {
   if (!id) return "unowned";
   if (!state.userNames) return id;                  // names not loaded (yet): the id, not a guess
@@ -329,6 +330,7 @@ async function loadUserNames() {
   if (!isAdminUser()) return;
   const users = await api("/api/admin/users").catch(() => null);
   if (users) state.userNames = Object.fromEntries(users.map((u) => [u.id, u.name || u.email || u.id]));
+  if (users) state.testerUsers = users.filter((u) => u.role === "tester");     // the assign dropdown offers only these
 }
 
 // Every saved session as a toggle: the summary line, and its contents when expanded. Runs of a
@@ -395,6 +397,7 @@ function sessionItem(x) {
         ${isAdminUser() ? `<dt>Owner</dt><dd>${esc(ownerLabel(x.owner_id))}${x.owner_id ? ` · <code>${esc(x.owner_id)}</code>` : ""}</dd>` : ""}
         <dt>Saved in</dt><dd><code>uploads/${esc(x.id)}/session.json</code></dd>
       </dl>
+      ${assigneeControl(x)}
       <div class="row"><button class="btn small" data-open-session="${esc(x.id)}" data-scored="${+x.scored || 0}">${current ? "Go to this session" : "Open this session"}</button>
         <button class="btn ghost small" data-review-link="${esc(x.id)}" title="Generate shareable link for blind manual review">Create review link</button>
         ${current ? `<a class="btn small" href="/api/sessions/${encodeURIComponent(x.id)}/prompt-pack" download
@@ -443,6 +446,7 @@ async function renderHome() {
     main.innerHTML = '<p class="empty">Please sign in to access PartGram.</p>';
     return;
   }
+  if (isTesterUser()) return renderTesterHome();     // testers land on their assigned sessions, blind review only
   setView("home");
   clearInterval(state.timerId);
   main.innerHTML = `<p class="empty">Loading…</p>`;
@@ -510,6 +514,7 @@ function collectionMenu(cid, tab) {
 }
 
 function routeFromHash() {
+  if (isTesterUser()) return;                        // a tester has one screen: assigned sessions -> blind review
   if (location.hash === "#/prompts") { if (state.view !== "prompts") openPromptLibrary(); return; }
   if (location.hash === "#/users") { if (state.view !== "users") openUsersView(); return; }
   const r = parseCollRoute(location.hash);
@@ -2034,9 +2039,10 @@ const BLIND_METRICS = [["hours_since_post", "h since post"], ["reach", "reach"],
   ["comments", "comments"], ["shares", "shares"], ["saved", "saved"], ["total_interactions", "interactions"]];
 
 function blindSignals(r) {
-  const parts = BLIND_METRICS.map(([k, name]) => `<span>${r[k] == null ? "n/a" : esc(int(r[k]))} ${name}</span>`);
-  parts.push(`<span>${r.avg_watch_time_ms == null ? "n/a" : (r.avg_watch_time_ms / 1000).toFixed(1) + "s"} avg watch</span>`,
-    `<span>${r.skip_rate_pct == null ? "n/a" : esc(r.skip_rate_pct) + "%"} skip</span>`);
+  const na = "not available";
+  const parts = BLIND_METRICS.map(([k, name]) => `<span>${r[k] == null ? na : esc(int(r[k]))} ${name}</span>`);
+  parts.push(`<span>${r.avg_watch_time_ms == null ? na : (r.avg_watch_time_ms / 1000).toFixed(1) + "s"} avg watch</span>`,
+    `<span>${r.skip_rate_pct == null ? na : esc(r.skip_rate_pct) + "%"} skip</span>`);
   if (/^https?:\/\//i.test(r.video_url || "")) parts.push(`<a href="${esc(r.video_url)}" target="_blank" rel="noopener noreferrer">open post ↗</a>`);
   return `<div class="signals">${parts.join("")}</div>`;
 }
@@ -2053,17 +2059,29 @@ function mrCell(i, c, v, done) {
   return `<input type="text" ${a} inputmode="decimal" value="${esc(v)}" placeholder="${esc(c.hint)}">`;
 }
 
+// A tester (FEAT-012) fills in the same sheet through /api/tester/sessions/<id>/manual-review: the reviewer is their
+// user id (from the login, not typed), and the server writes it into that session whatever session is open.
+const mrUrl = () => (isTesterUser() ? `/api/tester/sessions/${encodeURIComponent(state.testerSid)}/manual-review` : "/api/manual-review");
+const mrShown = () => (isTesterUser() ? state.view === "tester" && !!state.testerSid : state.view === "eval" && state.evalTab === "manual");
+
 async function renderManual() {
-  const body = $("#eval-body"), who = reviewerName();
+  const body = $("#eval-body"), who = isTesterUser() ? currentUser.id : reviewerName();
   if (!who) {
     body.innerHTML = `<section class="panel"><h3>Manual review</h3>
       <p>Type your name in the <b>Reviewer</b> field at the top first: each reviewer fills in their own sheet.</p></section>`;
     return;
   }
   let m, ds;
-  try { [m, ds] = await Promise.all([api(`/api/manual-review?reviewer=${encodeURIComponent(who)}`), api("/api/dataset")]); }
-  catch (_) { body.innerHTML = `<section class="panel"><p>Open a campaign in the Dataset tab first.</p></section>`; return; }
-  if (state.view !== "eval" || state.evalTab !== "manual") return;
+  try {
+    [m, ds] = await Promise.all(isTesterUser()
+      ? [api(mrUrl()), Promise.resolve({ session: { name: sessionName(state.testerSid) } })]
+      : [api(`/api/manual-review?reviewer=${encodeURIComponent(who)}`), api("/api/dataset")]);
+  } catch (e) {
+    body.innerHTML = isTesterUser() ? `<section class="panel"><p class="msg">Could not load your review: ${esc(e.message)}</p></section>`
+      : `<section class="panel"><p>Open a campaign in the Dataset tab first.</p></section>`;
+    return;
+  }
+  if (!mrShown()) return;
   if (state.mr?.reviewer !== m.reviewer) { state.mrErrors = []; state.mrStart = {}; }
   state.mr = m; state.mrErrors ||= []; state.mrStart ||= {};
   const name = esc(ds.session?.name || "this campaign");
@@ -2073,7 +2091,7 @@ async function renderManual() {
     return;
   }
   const done = !!m.submitted_at, cols = m.cols.filter((c) => !c.auto), k = m.campaign;
-  const others = m.reviewers.filter((r) => r.reviewer !== m.reviewer);
+  const others = (m.reviewers || []).filter((r) => r.reviewer !== m.reviewer);
   body.innerHTML = `<section class="panel"><h3>Manual review · ${name} · ${esc(m.reviewer)}</h3>
     ${done ? `<div class="banner lock"><b>🔒 Submitted ${esc(localTime(m.submitted_at))}.</b> These decisions can no longer change;
         they are in <code>manual_review.csv</code> and compared with the AI under Results.<br>
@@ -2088,8 +2106,9 @@ async function renderManual() {
     <div class="fwrap"><table class="form gt mr">
       <tr><th>Video</th><th>Signals</th>${cols.map((c) => `<th title="${esc(c.hint)}">${esc(c.label)}</th>`).join("")}</tr>
       ${m.rows.map((r, i) => `<tr data-mrrow="${i}"><td><b>${esc(r.video_id)}</b>
-          <div class="cap">@${esc(r.handle || "—")} · ${r.followers == null ? "n/a" : esc(int(r.followers))} followers${r.media_product_type ? ` · ${esc(r.media_product_type)}` : ""}</div>
-          <div class="cap full" title="${esc(r.caption || "")}">${esc(r.caption || "")}</div></td>
+          <div class="cap">@${esc(r.handle || "—")} · ${r.followers == null ? "not available" : esc(int(r.followers))} followers${r.media_product_type ? ` · ${esc(r.media_product_type)}` : ""}</div>
+          <div class="cap full" title="${esc(r.caption || "")}">${esc(r.caption || "")}</div>
+          ${isTesterUser() ? `<button class="btn ghost small" data-tester-card="${esc(r.video_id)}">View video</button>` : ""}</td>
         <td>${blindSignals(r)}</td>
         ${cols.map((c) => `<td>${mrCell(i, c, r[c.name], done)}</td>`).join("")}</tr>`).join("")}
     </table></div>
@@ -2115,8 +2134,8 @@ function flushManual() {
   const { reviewer, rows } = state.mr;
   state.mrSaving = (state.mrSaving || Promise.resolve()).then(async () => {
     try {
-      await api("/api/manual-review", { method: "PUT", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ reviewer, rows }) });
+      await api(mrUrl(), { method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify(isTesterUser() ? { rows } : { reviewer, rows }) });
       if ($("#mr-status")) $("#mr-status").textContent = `Draft saved ${new Date().toLocaleTimeString()}.`;
     } catch (e) { if ($("#mr-status")) $("#mr-status").textContent = `Not saved: ${e.message}`; }
   });
@@ -2127,8 +2146,8 @@ async function submitManual() {
   $("#mr-submit").disabled = true;
   await flushManual();
   try {
-    await api("/api/manual-review/submit", { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ reviewer: state.mr.reviewer, rows: state.mr.rows }) });
+    await api(`${mrUrl()}/submit`, { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify(isTesterUser() ? { rows: state.mr.rows } : { reviewer: state.mr.reviewer, rows: state.mr.rows }) });
     state.mrErrors = [];
     renderManual();
   } catch (e) {
@@ -2290,6 +2309,12 @@ main.addEventListener("click", async (ev) => {
     return renderEval();
   }
   if (t.id === "mr-submit") return submitManual();
+  if (t.dataset.testerOpen) return openTesterReview(t.dataset.testerOpen);
+  if (t.id === "tester-back") return renderHome();
+  if (t.dataset.testerCard) return openTesterCard(t.dataset.testerCard);
+  if (t.dataset.assignSession) return assignTester(t.dataset.assignSession, t);
+  if (t.dataset.unassign) return unassignTester(t.dataset.sid, t.dataset.unassign, t);
+  if (t.dataset.testerInputs) return toggleTesterInputs(t.dataset.testerInputs);
   if (t.id === "generate") return generateDataset();
   if (t.dataset.openSession) return openSession(t.dataset.openSession, t.dataset.then, +t.dataset.scored || 0);
   if (t.dataset.copySession) return copySession(t);
@@ -2756,6 +2781,153 @@ async function handleUserFormSubmit(e) {
   }
 }
 
+// --- Tester assignment and blind review by login (FEAT-012) ---------------------------------------------------
+// Admin: assign / unassign tester accounts per session (only users with role tester are offered) and read each
+// tester's inputs next to the AI verdict. Tester: lands on the sessions assigned to them and opens the blind manual
+// review only, through /api/tester/sessions/<id>/... (no AI score, verdict, explanation or prompt ever reaches them).
+// Blanks render "not available".
+
+function assigneeControl(x) {
+  if (!isAdminUser()) return "";
+  const na = "not available";
+  const assigned = (x.assignees || []).map((a) => a.user_id).filter(Boolean);
+  const free = (state.testerUsers || []).filter((u) => !assigned.includes(u.id));
+  const sid = esc(x.id);
+  return `<div class="assignees" data-assignees="${sid}"><b>Testers</b>
+    ${assigned.length ? assigned.map((uid) => `<span class="chip tester">${esc(ownerLabel(uid))}<button class="chip-x" data-unassign="${esc(uid)}"
+        data-sid="${sid}" title="Unassign" aria-label="Unassign ${esc(ownerLabel(uid))}">×</button></span>`).join(" ")
+      : '<span class="hint">none assigned</span>'}
+    ${free.length ? `<select data-assign-select="${sid}" aria-label="Tester to assign">${free.map((u) =>
+        `<option value="${esc(u.id)}">${esc(u.name || u.email || u.id)}</option>`).join("")}</select>
+      <button class="btn ghost small" data-assign-session="${sid}">Assign tester</button>`
+      : `<span class="hint">${(state.testerUsers || []).length ? "every tester is assigned" : `tester accounts: ${na} (create one under Users)`}</span>`}
+    <button class="btn ghost small" data-tester-inputs="${sid}">Tester inputs</button>
+    <span class="hint" data-assign-msg="${sid}"></span>
+    <div class="tester-inputs" data-tester-inputs-panel="${sid}" hidden></div></div>`;
+}
+
+async function assignTester(sid, btn) {
+  const sel = main.querySelector(`[data-assign-select="${CSS.escape(sid)}"]`), msg = main.querySelector(`[data-assign-msg="${CSS.escape(sid)}"]`);
+  if (!sel?.value) return;
+  btn.disabled = true;
+  try {
+    await api(`/api/sessions/${encodeURIComponent(sid)}/assignees`, { method: "POST",
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ user_id: sel.value }) });
+    state.openSessions.add(sid);
+    await refreshSessionList();
+  } catch (e) { btn.disabled = false; if (msg) msg.textContent = `Not assigned: ${e.message}`; }
+}
+
+async function unassignTester(sid, uid, btn) {
+  const msg = main.querySelector(`[data-assign-msg="${CSS.escape(sid)}"]`);
+  btn.disabled = true;
+  try {
+    await api(`/api/sessions/${encodeURIComponent(sid)}/assignees/${encodeURIComponent(uid)}`, { method: "DELETE" });
+    state.openSessions.add(sid);
+    await refreshSessionList();
+  } catch (e) { btn.disabled = false; if (msg) msg.textContent = `Not unassigned: ${e.message}`; }
+}
+
+function testerInputsTable(t) {
+  const na = "not available", u = t.user || {};
+  const rows = (t.videos || []).map((v) => {
+    const sh = v.sheet, last = (v.decisions || []).at(-1);
+    return `<tr><td><code>${esc(v.video_id)}</code></td><td>${chip(v.ai_verdict)}</td>
+      <td>${sh?.decision ? chip(sh.decision) : na}</td><td>${esc(sh?.reason || na)}</td>
+      <td>${sh?.minutes_spent == null ? na : `${esc(sh.minutes_spent)} min`}</td><td>${sh ? (sh.submitted ? "submitted" : "draft") : na}</td>
+      <td>${last?.human_verdict ? chip(last.human_verdict) : na}</td><td>${esc(last?.note || na)}</td>
+      <td>${v.elapsed_ms == null ? na : `${(v.elapsed_ms / 1000).toFixed(1)} s`}</td></tr>`;
+  }).join("");
+  return `<div class="tester-inputs-block" data-tester-user="${esc(u.user_id || "")}">
+    <h4>${esc(u.name || `${u.user_id || "?"} (deleted user)`)} ${t.assigned ? '<span class="chip">assigned</span>' : '<span class="chip muted">unassigned</span>'}</h4>
+    <table class="users-table activity-table"><thead><tr><th>Video</th><th>AI verdict</th><th>Sheet decision</th><th>Reason</th>
+      <th>Minutes</th><th>Sheet</th><th>Blind decision</th><th>Note</th><th>Elapsed</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+function testerInputsPanel(d) {
+  const ts = d?.testers || [];
+  return ts.length ? ts.map(testerInputsTable).join("") : '<p class="hint">No tester inputs yet: not available.</p>';
+}
+
+async function toggleTesterInputs(sid) {
+  const el = main.querySelector(`[data-tester-inputs-panel="${CSS.escape(sid)}"]`);
+  if (!el) return;
+  if (!el.hidden) { el.hidden = true; el.innerHTML = ""; return; }
+  el.hidden = false;
+  el.innerHTML = '<p class="hint">Loading tester inputs…</p>';
+  try { el.innerHTML = testerInputsPanel(await api(`/api/sessions/${encodeURIComponent(sid)}/tester-inputs`)); }
+  catch (e) { el.innerHTML = `<p class="msg">Could not load tester inputs: ${esc(e.message)}</p>`; }
+}
+
+function testerSessionRow(x) {
+  const na = "not available", mine = x.my_review;
+  const st = !mine ? "not started" : mine.submitted_at ? `submitted ${localTime(mine.submitted_at)}` : `draft, ${plural(mine.rows || 0, "video")}`;
+  return `<li class="tester-session"><b>${esc(x.name || x.id)}</b>
+    <span class="hint">${esc(x.campaign?.brand || na)} · ${x.videos_in_form == null ? na : plural(x.videos_in_form, "video")} · ${esc(st)}</span>
+    <button class="btn small" data-tester-open="${esc(x.id)}">${mine?.submitted_at ? "View my review" : "Start blind review"}</button></li>`;
+}
+
+async function renderTesterHome() {
+  setView("tester");
+  state.testerSid = null; state.mr = null;
+  clearInterval(state.timerId);
+  main.innerHTML = '<p class="empty">Loading…</p>';
+  let list;
+  try { list = await api("/api/sessions"); }
+  catch (e) { main.innerHTML = `<p class="empty">Error: ${esc(e.message)}</p>`; return; }
+  for (const x of list) state.sessionNames[x.id] = x.name;
+  main.innerHTML = `<section class="panel tester-home"><h3>Sessions assigned to you</h3>
+    <p class="hint">Blind manual review: decide each video from its signals and the clip only. The AI's score, verdict and
+      explanation are never shown to you.</p>
+    ${list.length ? `<ul class="tester-sessions">${list.map(testerSessionRow).join("")}</ul>`
+      : '<p class="hint">No session is assigned to you yet. Ask an admin to assign one.</p>'}</section>`;
+}
+
+async function openTesterReview(sid) {
+  state.testerSid = sid; state.mr = null; state.mrErrors = []; state.mrStart = {};
+  setView("tester");
+  main.innerHTML = `<div class="row"><button class="btn ghost small" id="tester-back">← Assigned sessions</button></div>
+    <div id="eval-body"><p class="empty">Loading…</p></div>`;
+  await renderManual();
+}
+
+// <video>/<img> cannot send the Authorization header, so the tester's clip and keyframes come in as blobs.
+async function authBlobUrl(url) {
+  try {
+    const r = await fetch(url, { headers: { Authorization: `Bearer ${currentAuthToken}` } });
+    return r.ok ? URL.createObjectURL(await r.blob()) : null;
+  } catch (_) { return null; }
+}
+
+async function openTesterCard(vid) {
+  let dlg = $("#testerdlg");
+  if (!dlg) {
+    dlg = document.createElement("dialog");
+    dlg.id = "testerdlg"; dlg.className = "vdlg";
+    dlg.addEventListener("click", (ev) => { if (ev.target === dlg || ev.target.closest("[data-testerclose]")) dlg.close(); });
+    dlg.addEventListener("close", () => { (dlg._blobs || []).forEach((u) => URL.revokeObjectURL(u)); dlg._blobs = []; });
+    document.body.append(dlg);
+  }
+  const na = "not available";
+  dlg.innerHTML = '<div class="vdlg-in"><p class="empty">Loading…</p></div>';
+  dlg.showModal();
+  let c;
+  try { c = await api(`/api/tester/sessions/${encodeURIComponent(state.testerSid)}/videos/${encodeURIComponent(vid)}/card`); }
+  catch (e) { dlg.innerHTML = `<div class="vdlg-in"><p class="msg">Could not load: ${esc(e.message)}</p><button class="btn ghost small" data-testerclose>Close</button></div>`; return; }
+  const clip = c.video_url ? await authBlobUrl(c.video_url) : null;
+  const frames = (await Promise.all((c.frames || []).map(async (f) => ({ ...f, src: f.url ? await authBlobUrl(f.url) : null })))).filter((f) => f.src);
+  dlg._blobs = [clip, ...frames.map((f) => f.src)].filter(Boolean);
+  const raw = c.metrics?.raw || {};
+  dlg.innerHTML = `<div class="vdlg-in"><h3 style="margin:0">${esc(vid)} · ${esc(c.creator || na)}</h3>
+    ${clip ? `<video class="tester-clip" controls src="${clip}"></video>` : `<p class="hint">Clip: ${na}</p>`}
+    <p>${esc(c.caption || "")}</p>
+    <dl class="features">${Object.entries(raw).map(([k, v]) => `<dt>${esc(label(k))}</dt><dd>${v == null ? na : esc(int(v))}</dd>`).join("")}</dl>
+    ${frames.length ? `<div class="tester-frames">${frames.map((f) => `<img src="${f.src}" alt="keyframe at ${esc(fmtTs(f.t_s))}">`).join("")}</div>` : ""}
+    ${(c.transcript || []).length ? `<details><summary>Transcript</summary><p>${c.transcript.map((x) => esc(x.text)).join(" ")}</p></details>`
+      : `<p class="hint">Transcript: ${na}</p>`}
+    <div class="row" style="justify-content:flex-end"><button class="btn ghost small" data-testerclose>Close</button></div></div>`;
+}
+
 // --- Interactive Authentication Gateway (FEAT-008) --------------------------
 
 async function initAuth() {
@@ -2801,6 +2973,11 @@ async function initAuth() {
     }
 
     const isAdmin = currentUser.role === "admin";
+    const tester = currentUser.role === "tester";      // reviewer = their login; no card/text mode, no AI views
+    const revLabel = $("#reviewer")?.closest("label");
+    if (revLabel) revLabel.hidden = tester;
+    const modeSet = $("fieldset.mode");
+    if (modeSet) modeSet.hidden = tester;
     if (tabPrompts) tabPrompts.hidden = !isAdmin;
     if (tabUsers) tabUsers.hidden = !isAdmin;
     if (tabEval) tabEval.hidden = !isAdmin;
@@ -2855,6 +3032,7 @@ async function initAuth() {
     currentAuthToken = "";
     currentUser = null;
     state.session = null;
+    state.testerSid = null;
     state.openSessions.clear();
     try {
       localStorage.removeItem("partgram_token");
