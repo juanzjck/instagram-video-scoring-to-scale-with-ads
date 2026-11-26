@@ -741,14 +741,16 @@ def _run_prompt(prompt_id):
 
 def _admin_only_prompt(prompt_id, user):
     """Only admins choose a run's prompt; everyone else runs the effective one (adoption, else production)."""
-    if prompt_id and user and user.role != auth.Role.ADMIN:
+    if prompt_id and (user is None or user.role != auth.Role.ADMIN):
         raise HTTPException(403, "Forbidden: Non-admin users cannot override the prompt version")
 
 
 @app.get("/api/pipeline/plan")
 def pipeline_plan(prompt_id: Optional[str] = None,
-                  current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
-    """What Start pipeline would do now (first run, resume, or a new child run) and the text to confirm. No model call."""
+                  current_user: auth.User = Depends(auth.get_current_user)):
+    """What Start pipeline would do now (first run, resume, or a new child run) and the text to confirm. No model call.
+    Login required; a brand only on a session it owns."""
+    _check_current_session_access(current_user)
     _admin_only_prompt(prompt_id, current_user)
     prompt_id = _run_prompt(prompt_id) if prompt_id else None
     try:
@@ -758,10 +760,12 @@ def pipeline_plan(prompt_id: Optional[str] = None,
 
 
 @app.post("/api/pipeline/start")
-def start_pipeline(body: StartJob, current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
+def start_pipeline(body: StartJob, current_user: auth.User = Depends(auth.get_current_user)):
     """Start a run (see app/runs.py): the first run in place, a resume of an unfinished one, or a new child run when
     the session already has a completed run (the response names the session to open). Poll /api/pipeline/status.
-    The provider + model are the session's admin-set choice (PUT /api/llm), else the server default."""
+    The provider + model are the session's admin-set choice (PUT /api/llm), else the server default.
+    Login required; a brand only on a session it owns."""
+    _check_current_session_access(current_user)
     _admin_only_prompt(body.prompt_id, current_user)
     prompt_id = _run_prompt(body.prompt_id)
     if body.mode not in ("auto", "resume", "child"):
