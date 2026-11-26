@@ -2,10 +2,10 @@
   "sprint_id": "sprint-6",
   "title": "Tester Assignment, Attributed Reviews & Admin Per-User Activity",
   "goal": "Let admins assign sessions to tester accounts who do the blind manual review under their own login (FEAT-012), attribute every decision, review sheet and run to the logged-in user, and give admins a per-user overview of sessions and choices (FEAT-014).",
-  "status": "planned",
+  "status": "completed",
   "branch": "sprint/sprint-6",
   "created_at": "2026-11-26T22:52:41.163776+00:00",
-  "updated_at": "2026-11-26T23:16:33.484587+00:00",
+  "updated_at": "2026-11-26T23:28:05.698670+00:00",
   "features": [
     "FEAT-012",
     "FEAT-014"
@@ -17,7 +17,7 @@
       "title": "Attribute decisions, manual-review sheets and runs to the logged-in user",
       "description": "decide() and manual-review save/submit routes add user_id (+role) from current_user to each decisions.jsonl record and sheet row, keeping free-text reviewer for display; runs.py start records started_by user_id in session.json 'run'. Append-only: existing lines never rewritten. Writes resolve the target session folder explicitly (config.pinned / session path), not only the active session.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/main.py",
         "app/dataset.py",
@@ -40,7 +40,7 @@
       "title": "Read-only activity aggregation module app/activity.py",
       "description": "Walk uploads/*/session.json (owner_id, run record, manual_review sheets) and runs/decisions.jsonl by path, never config.activate/_activate. Group by user_id; legacy rows without user_id attributed to session owner flagged 'inferred'; owner_id null -> 'unowned'; deleted users shown by id; blind-link reviewers 'link: <name>'; collection children grouped under parent. Per-session cache keyed by mtime. Never opens ground truth. Missing counts render 'not available'. Expose per_user_overview() and user_detail(user_id, session_id=None) and per_session_reviewer_inputs(session_id, user_id) for reuse by FEAT-012.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/activity.py",
         "tests/test_user_activity_offline.py"
@@ -64,7 +64,7 @@
       "title": "Admin activity routes and Users/Sessions UI (Activity drawer, Owner column)",
       "description": "GET /api/admin/users/activity and GET /api/admin/users/{user_id}/activity?session_id= (require_admin; no password_hash/tokens). app.js: per-user Activity drawer in renderUsers (sessions, run choices with prompt/provider/model/date/status, decisions per video with human vs AI verdict, note, time, agreement); Owner column + user filter on admin Sessions list.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/main.py",
         "app/static/app.js",
@@ -91,7 +91,7 @@
       "title": "Session assignees: admin assign/unassign tester users",
       "description": "Store session.json 'assignees': [{user_id, assigned_by, assigned_at}] (dataset.py, like owner_id). POST /api/sessions/{id}/assignees {user_id} and DELETE /api/sessions/{id}/assignees/{user_id} (require_admin); target must be an existing Role.TESTER user (auth.py) else 422. Child sessions created by runs.py do not inherit assignees.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/dataset.py",
         "app/main.py",
@@ -115,7 +115,7 @@
       "title": "Tester access: assigned-only session list and blind manual review by login",
       "description": "GET /api/sessions for role tester lists only assigned sessions; _check_session_access allows tester only on assigned sessions (brand owner rule unchanged). Tester reuses the blind card serializer and manual-review sheet routes authenticated by JWT: reviewer = user id (not free text), records carry user_id, written to the assigned session's folder explicitly even if another session is active. Server-side strip: no score/verdict/explanation/prompt in tester responses. Testers 403 on unassigned sessions, ground truth, evaluation, prompts, iterations, pipeline plan/start, dataset edits. Unassigned tester: writes 403, existing inputs kept. Notes still pass guard.scan.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/main.py",
         "app/dataset.py",
@@ -146,7 +146,7 @@
       "title": "Admin Tester inputs view per session",
       "description": "GET /api/sessions/{id}/tester-inputs?user_id= (require_admin) via activity.per_session_reviewer_inputs: each tester's verdict, note, elapsed time per video, submitted status, next to the AI verdict; still visible after unassign.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/main.py",
         "app/activity.py",
@@ -170,7 +170,7 @@
       "title": "UI: assign dropdown, tester landing in blind mode, Tester inputs panel",
       "description": "app.js: admin session item gets assign/unassign dropdown of tester users (from admin users API); tester login lands on assigned-sessions list and opens the blind manual-review view only (no AI fields, no pipeline/prompt/eval tabs); admin session view gets 'Tester inputs' panel. Missing values 'not available'.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/static/app.js",
         "app/static/style.css",
@@ -197,7 +197,7 @@
       "title": "Regression sweep, invariants, codemap, live smoke",
       "description": "Full offline suite green (incl. test_blind_review_offline, test_auth_rbac_offline, test_user_management_offline); invariants: locked GT untouched, evaluate.py sole answer-key reader, blank-not-zero, guards, no sampling params, llm.py unchanged; codemap --check 0; curl smoke of assign, tester list, tester review, activity routes with role matrix.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "pending",
+      "status": "qa_passed",
       "target_files": [
         "tests/",
         "documentation/CODEBASE_MAP.md"
@@ -218,14 +218,58 @@
       "test_requirements": [
         ".venv/bin/python -m pytest -q tests"
       ],
-      "dev_notes": ""
+      "dev_notes": "QA sweep: suite 398 passed + 2 strict xfails (users.json stashed), invariants checked, codemap --check 0, live role-matrix smoke on :8012 matched spec. Tests: tests/test_sprint6_qa_offline.py."
     }
   ],
   "qa_results": {
-    "verdict": null,
-    "pytest_summary": "",
-    "invariants_checked": [],
-    "bugs": []
+    "verdict": "PASS_WITH_ISSUES",
+    "pytest_summary": "Offline suite (data/users.json stashed): 398 passed, 2 xfailed in 46.1s (396 sprint baseline + 2 new QA tests; 2 strict xfails document access bugs). With the local uncommitted data/users.json: 7 failed, 387 passed, 2 xfailed, 4 errors (11, all auth seed-user tests, pre-existing/environment). codemap --check exit 0 after regenerating for the new test file. Real uploads/_prompts/library.json sha256 unchanged by the suite. Live smoke on :8012 (throwaway JWT_SECRET, throwaway users file and uploads dir via a wrapper that sets auth.USERS_FILE/config.UPLOADS, two APFS-cloned sessions, no model calls): assign/unassign none 401, brand/tester 403, admin 200, non-tester/unknown user 422, unknown session 404, twice no-op, not-assigned 404; GET /api/sessions tester lists only assigned with reduced keys, brand/tester no assignees; tester routes (videos, card, frame, captions, clip, manual-review GET/PUT/submit, decision): assigned tester 200, admin 200, brand/other tester 403, none 401, zero AI keys in payloads; frame traversal 404; injection in reason/note 422; tester review written to sessA while admin had sessB open (sessB files untouched; manual_review.csv header unchanged; sheet user_id/role/submitted_by recorded); tester-inputs and admin activity routes admin-only, no secrets; after unassign tester 403 on reads and writes and inputs stay visible to admin (assigned=false); tester 403 on 19 legacy/AI routes.",
+    "invariants_checked": [
+      "P5 baseline unchanged (app/p5_template.txt, app/flatten.py: no diff 92ee329..develop)",
+      "app/llm.py, guard.py, evaluate.py, scoring.py, prompts.py unchanged; no sampling params in app/",
+      "Blank is not zero (tester card keeps None metrics; blank tests green)",
+      "Rule guard tests green; scoring untouched",
+      "Injection guard: tester sheet reasons and decision notes pass guard.scan (422 live + offline)",
+      "Ground truth locked/409 tests green; GT sha256 in live clone unchanged; activity.py opens no answer key (only session.json draft counts via dataset._summary, not exposed)",
+      "decisions.jsonl append-only (open 'a'); manual_review.csv header unchanged",
+      "Tester writes pinned to assigned session (config.pinned(session_paths(id))), verified live and offline",
+      "codemap --check exits 0"
+    ],
+    "bugs": [
+      {
+        "id": "QA-6-1",
+        "severity": "minor",
+        "pre_existing": false,
+        "title": "Deleting a tester account does not revoke access: the deleted tester's unexpired JWT still reads/writes the assigned session",
+        "evidence": "tests/test_sprint6_qa_offline.py::test_deleted_tester_token_loses_access (xfail strict): after DELETE /api/admin/users/{id}, GET /api/tester/sessions/{id}/videos -> 200",
+        "location": "app/auth.py get_current_user_optional (claims fallback when user not in users.json, ~line 481); admin_delete_user does not drop assignments"
+      },
+      {
+        "id": "QA-6-2",
+        "severity": "minor",
+        "pre_existing": true,
+        "title": "session.json read-modify-write without a lock: a tester autosave racing an admin unassign/assign silently undoes it",
+        "evidence": "tests/test_sprint6_qa_offline.py::test_unassign_not_lost_to_concurrent_tester_autosave (xfail strict, deterministic interleaving)",
+        "location": "app/dataset.py save_manual_review_draft/_save_session vs assign/unassign (no lock); FEAT-012 makes concurrent writers to one session routine"
+      },
+      {
+        "id": "QA-6-3",
+        "severity": "minor",
+        "pre_existing": true,
+        "accepted": true,
+        "title": "Known gap: many legacy routes have no auth, so anyone without a token reads the active session's AI output",
+        "evidence": "live no-token: GET /api/videos, /api/videos/{v}/card, /api/decisions, /api/session, /api/ground-truth, /api/manual-review, /api/pipeline/status, /api/sessions/{id}/export 200; PUT /api/thresholds 200; /artifacts/* unauthenticated",
+        "location": "app/main.py legacy routes (NO_TESTER only blocks a tester who sends a token)"
+      },
+      {
+        "id": "QA-6-4",
+        "severity": "minor",
+        "pre_existing": false,
+        "title": "Tester blind card still carries vision-model frame notes and status.scored (whether the AI has scored), not verdicts",
+        "evidence": "live tester card: frames[].note = scene description from the vision call; status.scored = true",
+        "location": "app/pipeline.py card/blind_card; app/main.py _AI_KEYS"
+      }
+    ]
   },
   "deployment": {
     "needed": false,
