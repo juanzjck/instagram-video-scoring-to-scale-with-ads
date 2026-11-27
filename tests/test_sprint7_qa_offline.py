@@ -21,9 +21,7 @@ def _restore(api, eid, **body):
     return api.post(f"/api/admin/trash/{eid}/restore", json=body)
 
 
-@pytest.mark.xfail(reason="BUG: DELETE /api/sessions/{id} accepts a request with no login (get_current_user_optional + "
-                          "_check_session_access returns early for None), so anyone can trash any session; "
-                          "TASK-7-01 says admin or owning brand only", strict=True)
+# Was a bug (anonymous delete returned 200); fixed: the route requires a login.
 def test_unauthenticated_session_delete_is_refused(uploads, as_user):
     _patch_session(SRC, owner_id=BRAND.id)
     as_user(None)
