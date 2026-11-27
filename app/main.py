@@ -871,9 +871,9 @@ def copy_session(session_id: str, current_user: Optional[auth.User] = Depends(au
 
 
 @app.delete("/api/sessions/{session_id}", dependencies=NO_TESTER)
-def delete_session(session_id: str, current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
+def delete_session(session_id: str, current_user: auth.User = Depends(auth.get_current_user)):
     """Delete a saved session: its folder moves to the trash (uploads/_trash/), restorable by an admin. A run of a
-    collection leaves its parent's run list. Closes it if it is open. Admin, or the brand that owns it."""
+    collection leaves its parent's run list. Closes it if it is open. Login required: admin, or the brand that owns it."""
     _not_while_running()
     _check_session_access(session_id, current_user)
     try:
