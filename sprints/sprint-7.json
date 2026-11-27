@@ -2,10 +2,10 @@
   "sprint_id": "sprint-7",
   "title": "Recoverable Deletes: Collection Delete, Bulk Run Delete & Admin Trash",
   "goal": "Make every user delete recoverable via one trash helper: admins delete a whole collection (FEAT-015) or selected runs of one collection with a recorded reason (FEAT-016), and restore or purge anything from an admin Trash screen (FEAT-017), without ever breaking locked ground truth or evaluation audit trails.",
-  "status": "planned",
+  "status": "completed",
   "branch": "sprint/sprint-7",
   "created_at": "2026-11-26T23:48:53.904780+00:00",
-  "updated_at": "2026-11-27T00:23:46.580616+00:00",
+  "updated_at": "2026-11-27T00:34:27.256199+00:00",
   "features": [
     "FEAT-015",
     "FEAT-016",
@@ -18,7 +18,7 @@
       "title": "Trash core: app/trash.py, soft single-session delete, parent pruning",
       "description": "New app/trash.py with one lock: trash(kind, ids, cid, by, reason) -> entry, entries(), entry(eid). Layout uploads/_trash/<ts>-<sid|cid>/ with manifest.json {eid, kind, deleted_by, deleted_at, reason, cid, collection_snapshot, items[{id, name, owner_id, collection{id,index}, restored_at}], restored_at}, sessions/<sid>/, collection/<cid>/; uploads/_trash/deletions.jsonl audit. Move via os.rename only; validate ids (DATASET_ID_RE + resolved parent), eid strict regex. dataset.delete_session (rmtree today) -> trash kind=session (admin and brand owner deletes); internal undo paths (collection.remove_run, discard_if_empty) keep hard delete via private dataset._rmtree_session. Close open session if trashed. collection.forget(cid, sid) prunes children/source refs on single delete; runs.py/_siblings and collection.ensure_for tolerate a missing parent (no KeyError). Update existing tests that expect the folder gone after DELETE.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/trash.py",
         "app/dataset.py",
@@ -45,7 +45,7 @@
       "title": "Delete whole collection: preview + DELETE route via trash",
       "description": "collection.delete(cid, by): members = run_ids(rec) (auto parent includes run 001; explicit parent keeps its source); trash kind=collection moving collection folder + members; partial failure keeps survivors in children so retry completes; hold collection._eval_lock. Routes require_admin: GET /api/collections/{cid}/delete-preview (members with name, owner, assignees, locked GT, decision/iteration counts, open-now, running; source deleted or kept) and DELETE /api/collections/{cid} {confirm_name}. 409 while a job runs (_not_while_running) or a collection test runs (test_summary.json). 422 wrong confirm_name; 404 unknown/malformed cid.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/collection.py",
         "app/main.py",
@@ -74,7 +74,7 @@
       "title": "Bulk-delete selected runs: preview, reason, removed_runs record",
       "description": "collection.delete_runs(cid, ids, by, reason): ids deduped, all must be in run_ids(rec) else 422 for whole request; empty 422; cap MAX_CHILDREN; run 001 of auto parent refused 422 'delete the whole collection instead'. Trash kind=runs; remove each moved id from children and _write after every move; rec.removed_runs[] {session_id, name, index, by, at, reason, trash_eid}; run numbers keep gaps. Routes require_admin: POST /api/collections/{cid}/runs/delete-preview {ids} and POST /api/collections/{cid}/runs/delete {ids, confirm:'delete N runs', reason}. 409 while job/collection test runs. Collection view and collection evaluation include removed_count and removed_runs (reasons).",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/collection.py",
         "app/main.py",
@@ -103,7 +103,7 @@
       "title": "Trash restore and purge + admin trash routes",
       "description": "trash.restore(eid, ids=None, standalone=False): rename back to original ids (409 if taken, nothing changed); collection entry restores collection folder first then selected members; run re-appended to existing parent children at original index (409 if MAX_CHILDREN); parent missing -> 409 naming trash entry holding it unless standalone=true (drop collection marker); mark removed_runs entry restored_at/restored_by; never activate; hold _eval_lock; return recomputed GT sha; warn if adopted prompt version no longer exists. trash.purge(eid): rmtree only on resolved path under _trash, audit line. Routes require_admin + 409 while job/collection test runs: GET /api/admin/trash (entries + disk usage), GET /api/admin/trash/{eid}, POST /api/admin/trash/{eid}/restore {ids?, standalone?}, DELETE /api/admin/trash/{eid} {confirm: eid}. No auto-purge.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/trash.py",
         "app/collection.py",
@@ -137,7 +137,7 @@
       "title": "UI: delete collection and bulk-delete runs",
       "description": "app.js admin only: 'Delete collection' in collectionGroup with askDeleteCollection (preview list, source deleted/kept, open-now flag, typed collection name); per-run checkboxes in collectionGroup and collectionDashboard (none on run 001 when source_is_run), select-all, sticky bulk bar 'N selected \u00b7 Delete\u2026', askDeleteRuns (preview, type 'delete N runs', reason). Reset state if open session deleted; refresh lists. Collection dashboard/evaluation shows 'N runs removed' with reasons. Brand delete confirm text says an admin can recover.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/static/app.js",
         "app/static/style.css",
@@ -162,7 +162,7 @@
       "title": "UI: admin Trash screen",
       "description": "Top-level admin Trash tab (#/trash, hidden for non-admins like Prompts) in index.html/app.js: renderTrash lists entries (kind, names, deleted by, when, reason) and disk usage; per-item checkboxes; Restore (with standalone option when parent missing, showing the 409 message naming the parent entry); Purge with typed eid confirm; warnings (owner missing, prompt version missing); refresh session/collection lists after restore. Blanks 'not available'.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/static/app.js",
         "app/static/index.html",
@@ -186,7 +186,7 @@
       "title": "Regression sweep, invariants, codemap, live smoke",
       "description": "Full offline suite green; invariants: locked GT bytes and sha unchanged through trash/restore, evaluate.py sole answer-key reader, blank-not-zero, guards, no LLM calls; codemap --check 0; live curl smoke on a spare port with throwaway data: delete session/collection/runs, list trash, restore, purge, role matrix.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "pending",
+      "status": "qa_passed",
       "target_files": [
         "tests/",
         "documentation/CODEBASE_MAP.md"
@@ -210,10 +210,46 @@
     }
   ],
   "qa_results": {
-    "verdict": null,
-    "pytest_summary": "",
-    "invariants_checked": [],
-    "bugs": []
+    "verdict": "PASS_WITH_ISSUES",
+    "pytest_summary": "Before QA: 421 passed, 2 xfailed. After QA tests (tests/test_sprint7_qa_offline.py, commit 3b71101): 426 passed, 3 xfailed (new strict xfail = BUG-1). codemap --check 0. Live smoke on throwaway port 8013 (throwaway uploads, users file, JWT secret): role matrix 401/200/403/403/403 on every new route; soft single delete by owning brand; auto/explicit collection delete; bulk delete with reason + removed_runs; restore session/runs/collection, parent-missing 409 naming the holding entry, standalone, id-conflict 409, purge typed confirm, 409 while job or collection test runs, path traversal on eid/cid/ids all 404/422.",
+    "invariants_checked": [
+      "P5 baseline, app/flatten.py, app/llm.py, app/evaluate.py untouched (git diff 2960241..develop empty)",
+      "Locked ground truth bytes + SHA-256 identical across delete -> restore (live and offline, restore response match=true)",
+      "evaluate.py remains sole answer-key parser; trash._gt only hashes ground_truth.csv bytes (same as dataset lock)",
+      "No LLM calls in trash/collection delete paths (import check test)",
+      "Blank is not zero untouched (no metric code changed)",
+      "No rmtree of session folders outside trash.purge and internal undo dataset._rmtree_session (collection.remove_run)",
+      "Purge cannot escape trash root: strict EID_RE, resolved-parent check, symlinked entry refused (test)",
+      "Lock order collection._eval_lock -> trash._lock everywhere; single delete takes trash._lock only; no deadlock (thread test)",
+      "codemap --check 0"
+    ],
+    "bugs": [
+      {
+        "id": "BUG-1",
+        "severity": "major",
+        "title": "DELETE /api/sessions/{id} accepts unauthenticated requests",
+        "detail": "app/main.py delete_session uses get_current_user_optional and _check_session_access returns early for None (app/main.py:173), so a request with no token trashes any session (200, deleted_by null). Pre-existing route behaviour (was a hard delete before sprint-7), now recoverable from trash, but TASK-7-01 AC says admin or owning brand. Evidence: tests/test_sprint7_qa_offline.py::test_unauthenticated_session_delete_is_refused (strict xfail); live: curl -X DELETE :8013/api/sessions/<id> without token -> 200.",
+        "fix": "Depend on auth.get_current_user (401) for this route."
+      },
+      {
+        "id": "BUG-2",
+        "severity": "minor",
+        "title": "Brand can trash any session without an owner_id",
+        "detail": "_check_session_access only refuses when owner_id is set and differs; legacy unowned sessions can be deleted by any brand that knows the id (pre-existing policy, recoverable)."
+      },
+      {
+        "id": "BUG-3",
+        "severity": "minor",
+        "title": "Single delete does not take collection._eval_lock",
+        "detail": "dataset.delete_session can run while collection.evaluations()/reviews() has a run activated; the run is closed mid-evaluation and that row errors. Narrow race, no data loss."
+      },
+      {
+        "id": "BUG-4",
+        "severity": "minor",
+        "title": "After a partial whole-collection delete the live parent keeps source_is_run=true with run 001 in the trash",
+        "detail": "collection.delete prunes moved children but not source_is_run, so the view shows missing_children 1 until retry; retry and restore still converge (test_partial_collection_move_with_run001_restores_cleanly)."
+      }
+    ]
   },
   "deployment": {
     "needed": false,
