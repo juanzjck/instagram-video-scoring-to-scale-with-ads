@@ -1,0 +1,272 @@
+"""Score-only: re-run just the P6-family scoring on a session's cached inputs, with no session copies.
+
+The prompt input is the pipeline's own: pipeline.summary() (flatten() + `=== CONTENT FEATURES ===` from the
+session's cached features.json for this exact provider + model; the injection guard redacts inside flatten()),
+scored by scoring.score() (every call through app/llm.py, no sampling parameters, the rule guard applied in code
+after the model answers with the model's verdict kept alongside).
+
+Strict: nothing is computed but the scoring call. No fetch, preprocess, Whisper, ffmpeg or vision call is ever
+made; a video without a cached preprocess.json or same-model features.json stops the whole session with
+MissingFeatures (listing the videos) before any model call. P5 is refused (it is the fixed baseline).
+
+A session is only read, pinned with config.pinned (the open session is never switched): its score caches and run
+record are not touched. Answers go to uploads/_bulk/<job_id>/<session_id>/answers.jsonl, one line per call; a
+rerun skips the videos already answered and retries failed ones. Evaluation (evaluate_answers) measures the
+final verdicts against the session's locked ground truth through evaluate.py, the only module that opens answer
+keys. Used by the bulk job runner (app/jobs.py) and scripts/score_only.py.
+"""
+
+import hashlib
+import json
+from datetime import datetime, timezone
+
+from . import config, evaluate, guard, llm, pipeline, scoring
+from . import prompt_versions as pv
+
+BULK = "_bulk"
+ANSWERS = "answers.jsonl"
+# Every further call would fail too: the runner stops starting new ones.
+STOP_ERRORS = ("RateLimited", "RateLimitError", "ProviderUnavailable", "VisionUnsupported")
+SETTINGS = ("prompt_id", "prompt_sha256", "provider", "model")
+_FIELDS = ("score", "score_low", "score_high", "confidence", "rule_override", "rule_hits", "reasons", "usage",
+           "raw_output")
+
+
+class ScoreOnlyError(ValueError):
+    """A score-only request that cannot run as asked (bad prompt, provider, session, or answers file)."""
+
+
+class PromptRefused(ScoreOnlyError):
+    """P5, an unknown prompt id, or a prompt that is not P6-family."""
+
+
+class MissingFeatures(ScoreOnlyError):
+    """Some videos lack a cached preprocess.json or features.json for the chosen provider + model.
+    .videos lists them; nothing was sent to a model."""
+
+    def __init__(self, videos, choice, session_id=None):
+        self.videos, self.choice, self.session_id = list(videos), dict(choice), session_id
+        where = f" in session {session_id}" if session_id else ""
+        super().__init__(f"no cached preprocess / vision features for {choice['provider']} / {choice['model']}{where} "
+                         f"for {', '.join(self.videos)}: run the full pipeline on it first")
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _sha(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+# ---------------------------------------------------------------- settings
+
+def prompt_version(prompt_id):
+    """The library entry of a P6-family prompt. PromptRefused for P5, unknown ids and non-multimodal prompts."""
+    if prompt_id == pv.BASELINE:
+        raise PromptRefused("P5 is the baseline; pick a P6-family version")
+    try:
+        v = pv.get(prompt_id)
+    except KeyError:
+        raise PromptRefused(f"unknown prompt version {prompt_id!r}") from None
+    if not v.get("multimodal"):
+        raise PromptRefused(f"{prompt_id} is not a P6-family prompt")
+    return v
+
+
+def llm_choice(provider, model=None):
+    """{"provider", "model"}; model defaults to the provider's default. ScoreOnlyError for an unknown provider."""
+    if provider not in config.LLM_PROVIDERS:
+        raise ScoreOnlyError(f"unknown provider {provider!r}")
+    return {"provider": provider, "model": model or config.DEFAULT_MODELS.get(provider)}
+
+
+def session_paths(session_id):
+    """A session's folders as a config.pinned() dict, without activating it and without creating anything."""
+    if not config.DATASET_ID_RE.match(session_id or "") or not (config.UPLOADS / session_id).is_dir():
+        raise ScoreOnlyError(f"unknown session {session_id!r}")
+    data = (config.UPLOADS / session_id).resolve()
+    runs = data / "runs"
+    return dict(DATASET_ID=session_id, DATA=data, MEDIA=data / "media", RUNS=runs, DECISIONS_LOG=runs / "decisions.jsonl")
+
+
+def answers_path(job_id, session_id):
+    """uploads/_bulk/<job_id>/<session_id>/answers.jsonl (not created)."""
+    for name, x in (("job id", job_id), ("session id", session_id)):
+        if not config.DATASET_ID_RE.match(x or ""):
+            raise ScoreOnlyError(f"bad {name} {x!r}")
+    return config.UPLOADS / BULK / job_id / session_id / ANSWERS
+
+
+def _videos():
+    return list(pipeline.ingest.load_inputs()[0])
+
+
+# ---------------------------------------------------------------- inputs (under the caller's pinned session)
+
+def _missing(videos, choice):
+    return [v for v in videos if pipeline.load(v, "preprocess") is None or pipeline.load(v, "features", choice) is None]
+
+
+def missing_features(session_id, provider, model=None):
+    """Video ids of a session that lack a cached preprocess.json or same-model features.json, so score-only cannot
+    run them. Reads only; for the bulk plan."""
+    choice = llm_choice(provider, model)
+    with config.pinned(session_paths(session_id)):
+        return _missing(_videos(), choice)
+
+
+def build_inputs(videos, choice, with_p5=False, session_id=None):
+    """Per video, under the current (pinned) session: the row (for the rule guard), the exact P6 (and P5) prompt
+    input and the injection guard's flag count. MissingFeatures before anything else when a cache is missing."""
+    missing = _missing(videos, choice)
+    if missing:
+        raise MissingFeatures(missing, choice, session_id)
+    out = {}
+    for vid in videos:
+        row, comments = pipeline._row(vid)
+        pre, feats = pipeline.load(vid, "preprocess"), pipeline.load(vid, "features", choice)
+        texts = [] if comments is None else [str(t) for t in comments["text"].tolist()]
+        out[vid] = {"row": row, "p6": pipeline.summary(vid, True, choice=choice),
+                    "p5": pipeline.summary(vid, False) if with_p5 else None,
+                    "injection_flags": len(guard.find_flags(pre.get("transcript"), feats.get("frames") or pre.get("frames"), texts))}
+    return out
+
+
+def score_input(prompt_id, v, inp, choice, kind="p6"):
+    """One scoring call on a build_inputs() entry: scoring.score (llm.py, rule guard). kind "p5" scores the baseline
+    (scripts/score_only.py --with-p5 only)."""
+    if kind == "p6":
+        return scoring.score(prompt_id, inp["p6"], inp["row"], template=None if v["builtin"] else v["text"], choice=choice)
+    return scoring.score(pv.BASELINE, inp["p5"], inp["row"], choice=choice)
+
+
+# ---------------------------------------------------------------- answers.jsonl
+
+def read_answers(path):
+    """Every record of an answers.jsonl ([] when missing); a line cut by a crash is skipped (that call is redone)."""
+    if not path.is_file():
+        return []
+    out = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
+
+
+def _append(path, rec):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cut = path.is_file() and path.stat().st_size and not path.read_bytes().endswith(b"\n")
+    with path.open("a", encoding="utf-8") as f:   # a line cut by a crash must not swallow this record
+        f.write(("\n" if cut else "") + json.dumps(rec, ensure_ascii=False) + "\n")
+
+
+def latest(answers):
+    """video_id -> its done record when there is one, else its last attempt."""
+    out = {}
+    for a in answers:
+        vid = a.get("video_id")
+        if out.get(vid, {}).get("status") != "done":
+            out[vid] = a
+    return out
+
+
+def done_videos(job_id, session_id):
+    """Video ids already answered (status done) in this job for this session."""
+    return {v for v, a in latest(read_answers(answers_path(job_id, session_id))).items() if a.get("status") == "done"}
+
+
+def score_session(job_id, session_id, prompt_id, provider, model=None, video_ids=None, should_stop=None, on_video=None):
+    """Score one session's videos with one P6-family prompt on (provider, model), appending to its answers.jsonl.
+
+    Never switches the open session (config.pinned) and never writes under the session folder. Videos already
+    answered in this job are skipped. Before any model call: PromptRefused, ScoreOnlyError (unknown provider /
+    session, no videos, answers file made with other settings) or MissingFeatures. A failed call is recorded and
+    the next video goes on; an error named in STOP_ERRORS (rate / usage limit, provider unavailable) stops new
+    calls. should_stop() is checked between videos (cancel); on_video(video_id, record) after each call.
+
+    Returns {"session_id", "path", "planned", "made", "done", "errors", "skipped", "stopped", "stop_error",
+    "cancelled"}; "stopped" is True when a STOP_ERRORS error or a cancel ended it early.
+    """
+    v = prompt_version(prompt_id)
+    choice = llm_choice(provider, model)
+    path = answers_path(job_id, session_id)
+    settings = {"prompt_id": prompt_id, "prompt_sha256": v["sha256"], **choice}
+    old = read_answers(path)
+    other = sorted({k for a in old for k in SETTINGS if a.get(k) != settings[k]})
+    if other:
+        raise ScoreOnlyError(f"{path} was scored with another {', '.join(other)}; use another job")
+    with config.pinned(session_paths(session_id)):
+        videos = _videos()
+        if not videos:
+            raise ScoreOnlyError(f"session {session_id} has no videos")
+        if video_ids is not None:
+            unknown = [x for x in video_ids if x not in videos]
+            if unknown:
+                raise ScoreOnlyError(f"session {session_id} has no video(s) {', '.join(unknown)}")
+            wanted = set(video_ids)
+            videos = [x for x in videos if x in wanted]
+        done = {x for x, a in latest(old).items() if a.get("status") == "done"}
+        todo = [x for x in videos if x not in done]
+        inputs = build_inputs(todo, choice, session_id=session_id)     # MissingFeatures before any call
+        res = {"session_id": session_id, "path": str(path), "planned": len(todo), "made": 0, "done": 0, "errors": 0,
+               "skipped": len(videos) - len(todo), "stopped": False, "stop_error": None, "cancelled": False}
+        for vid in todo:
+            if should_stop and should_stop():
+                res.update(stopped=True, cancelled=True)
+                break
+            rec = {"session_id": session_id, "video_id": vid, "at": _now(), **settings,
+                   "input_sha256": _sha(inputs[vid]["p6"]), "injection_flags": inputs[vid]["injection_flags"]}
+            try:
+                out = score_input(prompt_id, v, inputs[vid], choice)
+                rec.update(status="done", error=None, model_verdict=out.get("model_verdict"),
+                           final_verdict=out.get("verdict"), **{k: out.get(k) for k in _FIELDS},
+                           scored_prompt_sha256=out.get("prompt_sha256"))
+                res["done"] += 1
+            except Exception as e:                    # recorded; retried by the next run of this job
+                name = type(e).__name__
+                rec.update(status="error", error=f"{name}: {e}", model_verdict=None, final_verdict=None)
+                res["errors"] += 1
+                if name in STOP_ERRORS or isinstance(e, (llm.ProviderUnavailable, llm.VisionUnsupported)):
+                    res.update(stopped=True, stop_error=name)
+            _append(path, rec)
+            res["made"] += 1
+            if on_video:
+                on_video(vid, rec)
+            if res["stop_error"]:
+                break
+    return res
+
+
+# ---------------------------------------------------------------- evaluation
+
+def _gt_locked(session_id):
+    p = session_paths(session_id)["DATA"] / "session.json"
+    try:
+        s = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+    except ValueError:
+        s = {}
+    return bool((s.get("ground_truth") or {}).get("locked_at"))
+
+
+def evaluate_answers(job_id, session_id):
+    """The job's final verdicts for one session against its locked ground truth (evaluate.truth /
+    verdict_metrics on the multimodal key). Metrics are None (not available) when the ground truth is not locked or
+    no answered video has a key; missing values stay None."""
+    answers = {x: a for x, a in latest(read_answers(answers_path(job_id, session_id))).items() if a.get("status") == "done"}
+    verdicts = {x: a.get("final_verdict") for x, a in answers.items()}
+    out = {"session_id": session_id, "answered": len(answers), "ground_truth_locked": _gt_locked(session_id),
+           "metrics": None, "why": None,
+           "videos": {x: {"model_verdict": a.get("model_verdict"), "final_verdict": a.get("final_verdict"),
+                          "score": a.get("score"), "rule_override": a.get("rule_override")} for x, a in answers.items()}}
+    if not out["ground_truth_locked"]:
+        out["why"] = "ground truth not locked"
+        return out
+    keys = evaluate.truth(session_paths(session_id)["DATA"])
+    if not any(x in keys for x in verdicts):
+        out["why"] = "no answered video has ground truth"
+        return out
+    out["metrics"] = evaluate.verdict_metrics(verdicts, keys, multimodal=True)
+    return out

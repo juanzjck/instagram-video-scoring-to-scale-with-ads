@@ -38,8 +38,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from app import collection, config, evaluate, guard, ingest, llm, pipeline, scoring  # noqa: E402
+from app import collection, config, evaluate, ingest  # noqa: E402
 from app import prompt_versions as pv  # noqa: E402
+from app import score_only as core  # noqa: E402   the score-only logic; this script adds the CLI, collection, report
 
 _spec = importlib.util.spec_from_file_location("run_collection_test", Path(__file__).resolve().parent / "run_collection_test.py")
 rct = importlib.util.module_from_spec(_spec)
@@ -78,44 +79,24 @@ def _prompt(prompt_id):
     if prompt_id == pv.BASELINE:
         raise SystemExit("--prompt: P5 is the baseline; use --with-p5 or --p5-from for it and pick a P6-family version")
     try:
-        v = pv.get(prompt_id)
-    except KeyError:
-        raise SystemExit(f"--prompt: unknown prompt version {prompt_id!r}")
-    if not v.get("multimodal"):
-        raise SystemExit(f"--prompt: {prompt_id} is not a P6-family prompt")
-    return v
+        return core.prompt_version(prompt_id)
+    except core.PromptRefused as e:
+        raise SystemExit(f"--prompt: {e}")
 
 
 def build_inputs(videos, choice, with_p5):
     """Per video: the row (for the rule guard), the exact P6 (and P5) prompt input, and the guard's flags."""
-    missing = [v for v in videos if pipeline.load(v, "preprocess") is None or pipeline.load(v, "features", choice) is None]
-    if missing:
+    try:
+        return core.build_inputs(videos, choice, with_p5)
+    except core.MissingFeatures as e:
         raise SystemExit(f"no cached preprocess / vision features for {choice['provider']} / {choice['model']} in the "
-                         f"source for {', '.join(missing)}: run the pipeline (or run_collection_test.py) on it first")
-    out = {}
-    for vid in videos:
-        row, comments = pipeline._row(vid)
-        pre, feats = pipeline.load(vid, "preprocess"), pipeline.load(vid, "features", choice)
-        texts = [] if comments is None else [str(t) for t in comments["text"].tolist()]
-        out[vid] = {"row": row, "p6": pipeline.summary(vid, True, choice=choice),
-                    "p5": pipeline.summary(vid, False) if with_p5 else None,
-                    "injection_flags": len(guard.find_flags(pre.get("transcript"), feats.get("frames") or pre.get("frames"), texts))}
-    return out
+                         f"source for {', '.join(e.videos)}: run the pipeline (or run_collection_test.py) on it first")
 
 
 # ---------------------------------------------------------------- answers.jsonl
 
 def read_answers(folder):
-    p = folder / ANSWERS
-    if not p.is_file():
-        return []
-    out = []
-    for line in p.read_text(encoding="utf-8").splitlines():
-        try:
-            out.append(json.loads(line))
-        except ValueError:
-            continue                                  # a line cut by a crash: that call is simply redone
-    return out
+    return core.read_answers(folder / ANSWERS)       # a line cut by a crash is skipped: that call is simply redone
 
 
 def latest(answers):
@@ -129,9 +110,7 @@ def latest(answers):
 
 
 def _call(kind, prompt_id, v, inp, choice):
-    if kind == "p6":
-        return scoring.score(prompt_id, inp["p6"], inp["row"], template=None if v["builtin"] else v["text"], choice=choice)
-    return scoring.score(pv.BASELINE, inp["p5"], inp["row"], choice=choice)
+    return core.score_input(prompt_id, v, inp, choice, kind)
 
 
 def score_all(folder, tasks, inputs, prompt_id, v, choice, concurrency):
