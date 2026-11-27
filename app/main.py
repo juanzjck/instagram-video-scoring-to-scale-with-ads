@@ -649,9 +649,9 @@ def list_collections(current_user: auth.User = Depends(auth.get_current_user)):
 
 
 @app.post("/api/collections", dependencies=NO_TESTER)
-def create_collection(body: NewCollection):
+def create_collection(body: NewCollection, _admin: auth.User = Depends(auth.require_admin)):
     """New collection of a saved session, with `children` copies of it ("<name> · run 001", ...).
-    The source is only read. Copies are APFS clones on macOS, plain copies elsewhere."""
+    The source is only read. Copies are APFS clones on macOS, plain copies elsewhere. Admin only."""
     _not_while_running()
     try:
         return collection.create(body.source, body.name, body.children)
@@ -690,8 +690,8 @@ def collection_reviews(cid: str, unique: bool = False):
 
 
 @app.post("/api/collections/{cid}/children", dependencies=NO_TESTER)
-def add_collection_children(cid: str, body: MoreChildren):
-    """Add n more runs to a collection."""
+def add_collection_children(cid: str, body: MoreChildren, _admin: auth.User = Depends(auth.require_admin)):
+    """Add n more runs to a collection. Admin only."""
     _not_while_running()
     try:
         collection.add_children(cid, body.n)
