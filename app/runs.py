@@ -163,12 +163,14 @@ def collection_next(run):
 
 
 def _record(pid, llm, n_videos, extra, mode="full"):
-    """A new run record (status running). extra: n, vision_reused, repeat_of, started_by ({"user_id", "role"} or None)."""
+    """A new run record (status running). extra: n, vision_reused, repeat_of, started_by ({"user_id", "role"} or None),
+    job_id (the bulk job that ran it; recorded only when given)."""
     by = extra.get("started_by") or {}
     return {"n": extra["n"], "prompt_id": pid, "prompt_sha256": pv.get(pid)["sha256"], "provider": llm["provider"],
             "model": llm["model"], "mode": mode, "started_at": _now(), "finished_at": None, "status": "running", "scored": 0,
             "videos": n_videos, "errors": 0, "vision_reused": extra.get("vision_reused", False),
-            "repeat_of": extra.get("repeat_of", []), "started_by": by.get("user_id"), "started_by_role": by.get("role")}
+            "repeat_of": extra.get("repeat_of", []), "started_by": by.get("user_id"), "started_by_role": by.get("role"),
+            **({"job_id": extra["job_id"]} if extra.get("job_id") else {})}
 
 
 def _start_job(pid, force, extra):
@@ -286,7 +288,7 @@ def _set_session_llm(sid, llm):
 
 
 def run_for_session(sid, prompt_id, provider, model, started_by=None, force=False, mode="full", cancel=None,
-                    progress=None):
+                    progress=None, job_id=None):
     """One full pipeline run of session `sid` with (prompt_id, provider, model), pinned to that session.
     Returns {"session_id", "created_child", "run"}: the session that was run (sid, or the new child) and its final
     run record (status "done", or "partial" when a video failed or the run was cancelled).
@@ -306,6 +308,8 @@ def run_for_session(sid, prompt_id, provider, model, started_by=None, force=Fals
     Cancelled before anything was written: returns None and creates nothing.
     progress: optional callable(video_id, fields) with fields like {"state": "scoring"} / {"state": "done",
     "verdict": ...} / {"state": "error", "error": ...}, for the caller's own status (e.g. a bulk job's snapshot).
+    It is called pinned to the session that runs, so config.DATASET_ID there names it (sid or the new child).
+    job_id: the bulk job running it, recorded on the run record as "job_id".
     """
     if mode not in MODES:
         raise ValueError(f"mode {mode!r}: a pinned run is one of {', '.join(MODES)}")
@@ -326,6 +330,7 @@ def run_for_session(sid, prompt_id, provider, model, started_by=None, force=Fals
     else:
         target, extra = _pinned_child(sid, run, prompt_id, llm, started_by)
         created = True
+    extra["job_id"] = job_id
     with config.pinned(config.session_paths(target)):
         rec = _run_pinned(target, prompt_id, llm, force, mode, extra, cancel, progress)
     return {"session_id": target, "created_child": created, "run": rec}

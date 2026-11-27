@@ -24,6 +24,7 @@ from .config import STATIC
 @asynccontextmanager
 async def _lifespan(_app):
     runs.recover_orphans()             # a run left "running" by a stopped server has no job any more: mark it partial
+    jobs.recover_bulk_orphans()        # same for a bulk job's job.json (resumable with POST /api/bulk/{job_id}/resume)
     yield
 
 
@@ -1252,9 +1253,18 @@ def start_pipeline(body: StartJob, current_user: auth.User = Depends(auth.get_cu
 
 
 @app.get("/api/pipeline/status", dependencies=NO_TESTER)       # the snapshot carries per-video verdicts
-def pipeline_status():
-    """The job's progress; session_id names the session it runs in (it may differ from the open one)."""
-    return jobs.snapshot()
+def pipeline_status(current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
+    """The job's progress; session_id names the session it runs in (it may differ from the open one).
+    "bulk" (an admin bulk job, kind "bulk"): {job_id, mode, prompt_id, provider, model, status, runs_total, runs_done,
+    current_session, current_target, cancel_requested, stop_error, sessions: {sid: {status, videos, done, errors, error,
+    target_session, created_child, run_n, answers_path}}}; non-admins get only {job_id, mode, status, runs_total,
+    runs_done} (no other sessions' ids)."""
+    snap = jobs.snapshot()
+    b = snap.get("bulk")
+    if b and (current_user is None or current_user.role != auth.Role.ADMIN):
+        snap["bulk"] = {k: b[k] for k in ("job_id", "mode", "status", "runs_total", "runs_done")}
+        snap["videos"], snap["session_id"] = {}, None
+    return snap
 
 
 @app.get("/api/health")
