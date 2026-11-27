@@ -15,7 +15,7 @@ from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import activity, auth, collection, config, dataset, evaluate, export, fetch, genmedia, guard, ingest, iterations, jobs, llm, pipeline, recap, runs, scoring
+from . import activity, auth, collection, config, dataset, evaluate, export, fetch, genmedia, guard, ingest, iterations, jobs, llm, pipeline, recap, runs, scoring, trash
 from . import prompt_versions as pv
 from .config import STATIC
 
@@ -115,6 +115,15 @@ class RunIds(BaseModel):
 class DeleteRuns(RunIds):
     confirm: str = ""                               # "delete N runs", typed by the admin
     reason: str = Field("", max_length=1000)        # why: removing runs changes the collection's evaluation
+
+
+class TrashRestore(BaseModel):
+    ids: Optional[list[str]] = None                 # session ids of the entry to restore; None = everything left
+    standalone: bool = False                        # restore runs whose parent is missing without a collection
+
+
+class TrashPurge(BaseModel):
+    confirm: str = ""                               # the trash entry id, typed by the admin
 
 
 class DatasetForm(BaseModel):
@@ -760,6 +769,80 @@ def delete_collection_runs(cid: str, body: DeleteRuns, admin: auth.User = Depend
         raise HTTPException(404, f"unknown collection {cid!r}") from e
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
+
+
+def _trash_entry(eid):
+    try:
+        return trash.entry(eid)
+    except (KeyError, OSError, ValueError) as e:
+        raise HTTPException(404, f"unknown trash entry {eid!r}") from e
+
+
+def _trash_not_busy(m):
+    """409 while the pipeline runs, or a collection test runs on the entry's collection or a parent of its items."""
+    _not_while_running()
+    for cid in dict.fromkeys([m.get("cid")] + [(i.get("collection") or {}).get("id") for i in m.get("items") or []]):
+        if cid:
+            _not_while_collection_test(cid)
+
+
+@app.get("/api/admin/trash")
+def admin_trash(_admin: auth.User = Depends(auth.require_admin)):
+    """Every trash entry (newest first) with its size, how many items are still in it, and the trash's total disk
+    usage. Entries are kept until an admin purges them. Admin only."""
+    out = []
+    for m in trash.entries():
+        try:
+            size = trash.entry_bytes(m["eid"])
+        except KeyError:
+            continue
+        pending = [i["id"] for i in m.get("items") or [] if not i.get("restored_at")]
+        out.append(m | {"bytes": size, "pending_ids": pending, "pending": len(pending)})
+    return {"entries": out, "count": len(out), "total_bytes": trash.disk_usage()}
+
+
+@app.get("/api/admin/trash/{eid}")
+def admin_trash_entry(eid: str, _admin: auth.User = Depends(auth.require_admin)):
+    """One trash entry and a preview of restoring everything left in it: id conflicts, each run's parent status (live,
+    restored with this entry, or missing and which trash entry holds it), runs of the collection held in other
+    entries, warnings (owner missing, adopted prompt gone) and what would block the restore. Admin only."""
+    m = _trash_entry(eid)
+    try:
+        preview = trash.plan(eid)
+    except ValueError as e:
+        preview = {"blocked": [str(e)], "items": [], "warnings": [], "other_trash": [], "collection": None}
+    return {"entry": m, "bytes": trash.entry_bytes(eid), "preview": preview}
+
+
+@app.post("/api/admin/trash/{eid}/restore")
+def admin_trash_restore(eid: str, body: TrashRestore, admin: auth.User = Depends(auth.require_admin)):
+    """Restore items of a trash entry under their original ids (all, or `ids`). 409 and nothing moved when an id is in
+    use, a parent is full, or a run's parent is missing (the message names the trash entry holding it) unless
+    standalone=true. Never opens the restored session. Admin only; 409 while the pipeline or a collection test runs."""
+    m = _trash_entry(eid)
+    _trash_not_busy(m)
+    try:
+        return trash.restore(eid, ids=body.ids, standalone=body.standalone, by=_by(admin))
+    except trash.Conflict as e:
+        raise HTTPException(409, str(e)) from e
+    except KeyError as e:
+        raise HTTPException(404, f"unknown trash entry {eid!r}") from e
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.delete("/api/admin/trash/{eid}")
+def admin_trash_purge(eid: str, body: TrashPurge, admin: auth.User = Depends(auth.require_admin)):
+    """Remove a trash entry for good. Needs confirm equal to the entry id (422 otherwise); audited. Admin only; 409
+    while the pipeline or a collection test runs."""
+    m = _trash_entry(eid)
+    _trash_not_busy(m)
+    if body.confirm.strip() != eid:
+        raise HTTPException(422, "type the trash entry id to confirm")
+    try:
+        return trash.purge(eid, by=_by(admin))
+    except KeyError as e:
+        raise HTTPException(404, f"unknown trash entry {eid!r}") from e
 
 
 @app.get("/api/session", dependencies=NO_TESTER)

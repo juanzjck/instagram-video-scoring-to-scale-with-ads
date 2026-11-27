@@ -95,3 +95,206 @@ def test_single_child_delete_prunes_parent_and_plan_survives_orphan(uploads, as_
     new_cid, made = collection.ensure_for(orphan)                    # Start gives it a fresh parent, keeps the old marker
     s = dataset._load_session(uploads / orphan)
     assert made and new_cid != GHOST and s["collection"]["index"] == 1 and s["former_collection"]["id"] == GHOST
+
+
+# ---------------------------------------------------------------- TASK-7-04: restore, purge, admin trash routes
+
+def _restore(api, eid, **body):
+    return api.post(f"/api/admin/trash/{eid}/restore", json=body)
+
+
+def _purge(api, eid, confirm):
+    return api.request("DELETE", f"/api/admin/trash/{eid}", json={"confirm": confirm})
+
+
+def _lock_sha(sid):
+    import hashlib
+    p = config.UPLOADS / sid / "ground_truth.csv"
+    s = json.loads((config.UPLOADS / sid / "session.json").read_text())
+    s["ground_truth"]["sha256"] = hashlib.sha256(p.read_bytes()).hexdigest()
+    (config.UPLOADS / sid / "session.json").write_text(json.dumps(s))
+    return s["ground_truth"]["sha256"]
+
+
+def test_restore_session_sha256_identical_gt_still_locked_409(uploads, as_user, monkeypatch):
+    from app import activity, auth, prompt_versions
+    monkeypatch.setattr(auth, "get_user_by_id", lambda uid: None)            # the owner was deleted meanwhile
+    sha = _lock_sha(SRC)
+    _patch_session(SRC, owner_id=BRAND.id, prompts={"active": "P6.99", "adoptions": [{"id": "P6.99"}]})
+    as_user(ADMIN)
+    api = TestClient(app)
+    before = digest(uploads / SRC)
+    assert api.delete(f"/api/sessions/{SRC}").status_code == 200
+    [e] = trash.entries()
+    listing = api.get("/api/admin/trash").json()
+    assert listing["count"] == 1 and listing["total_bytes"] > 0 and listing["entries"][0]["pending_ids"] == [SRC]
+    assert listing["entries"][0]["bytes"] > 0
+    detail = api.get(f"/api/admin/trash/{e['eid']}").json()
+    assert detail["entry"]["eid"] == e["eid"] and detail["preview"]["blocked"] == []
+    assert {w["code"] for w in detail["preview"]["warnings"]} == {"owner_missing", "prompt_missing"}
+    r = _restore(api, e["eid"])
+    assert r.status_code == 200, r.text
+    b = r.json()
+    assert b["restored"] == [SRC] and b["entry_removed"] and b["ground_truth"][SRC] == {
+        "locked_at": "2026-10-18T00:31:37+00:00", "sha256": sha, "recorded_sha256": sha, "match": True}
+    assert {w["code"] for w in b["warnings"]} == {"owner_missing", "prompt_missing"}
+    assert digest(uploads / SRC) == before                                   # every byte, original id
+    assert config.DATASET_ID != SRC                                           # never activated
+    assert not (trash.root() / e["eid"]).exists() and trash.entries() == []
+    assert prompt_versions.active_in(dataset._load_session(uploads / SRC)) == prompt_versions.system_default()
+    # reappears in sessions and activity; the locked ground truth is still locked
+    assert SRC in ids_listed() and SRC in [s["id"] for s in api.get("/api/sessions").json()]
+    assert SRC in json.dumps(activity.per_user_overview())
+    dataset.open_session(SRC)
+    assert api.put("/api/ground-truth", json={"rows": []}).status_code == 409
+    lines = audit_lines()
+    assert [x["action"] for x in lines] == ["delete", "restore"]
+    assert lines[1]["ids"] == [SRC] and lines[1]["manifest"]["restored_at"] and lines[1]["by"]["user_id"] == ADMIN.id
+
+
+def test_restore_run_reattached_at_original_index_removed_runs_marked(uploads, as_user):
+    as_user(ADMIN)
+    api = TestClient(app)
+    cid, kids = auto_parent(3)                                               # SRC = run 001, kids = runs 002..004
+    r = api.post(f"/api/collections/{cid}/runs/delete",
+                 json={"ids": [kids[0], kids[2]], "confirm": "delete 2 runs", "reason": "outage"})
+    eid = r.json()["trash_eid"]
+    assert collection._read(cid)["children"] == [kids[1]]
+    # restore one of the two: back between, the entry stays with the other
+    b = _restore(api, eid, ids=[kids[0]]).json()
+    assert b["restored"] == [kids[0]] and not b["entry_removed"]
+    rec = collection._read(cid)
+    assert rec["children"] == [kids[0], kids[1]]
+    rr = {x["session_id"]: x for x in rec["removed_runs"]}
+    assert rr[kids[0]]["restored_at"] and rr[kids[0]]["restored_by"]["user_id"] == ADMIN.id
+    assert rr[kids[2]]["restored_at"] is None and len(rec["removed_runs"]) == 2       # never erased
+    assert api.get(f"/api/collections/{cid}").json()["removed_count"] == 1
+    m = trash.entry(eid)
+    assert [i["id"] for i in m["items"] if i["restored_at"]] == [kids[0]] and m["restored_at"] is None
+    assert _restore(api, eid, ids=[kids[0]]).status_code == 422                # already restored
+    assert _restore(api, eid).json()["entry_removed"]
+    assert collection._read(cid)["children"] == kids
+    # run 001 of the auto parent deleted alone, then restored: source_is_run again
+    assert api.delete(f"/api/sessions/{SRC}").status_code == 200
+    assert collection._read(cid)["source_is_run"] is False
+    [e] = trash.entries()
+    assert _restore(api, e["eid"]).status_code == 200
+    rec = collection._read(cid)
+    assert rec["source_is_run"] is True and "source_removed" not in rec and collection.run_ids(rec)[0] == SRC
+    assert dataset._load_session(uploads / SRC)["collection"]["id"] == cid
+
+
+def test_restore_run_parent_missing_409_or_standalone(uploads, as_user):
+    as_user(ADMIN)
+    api = TestClient(app)
+    c = collection.create(SRC, "Parent", children=2)
+    cid, kids = c["id"], c["child_ids"]
+    assert api.delete(f"/api/sessions/{kids[0]}").status_code == 200
+    run_eid = collection._read(cid)["removed_runs"][0]["trash_eid"]
+    col = api.request("DELETE", f"/api/collections/{cid}", json={"confirm_name": "Parent"}).json()
+    before = digest(uploads)
+    r = _restore(api, run_eid)
+    assert r.status_code == 409 and col["trash_eid"] in r.json()["detail"]    # names the entry holding the parent
+    assert digest(uploads) == before
+    pv = api.get(f"/api/admin/trash/{run_eid}").json()["preview"]
+    assert pv["items"][0]["parent"] == {"id": cid, "status": "missing", "held_by": col["trash_eid"], "full": False}
+    # the collection entry lists the run held elsewhere
+    other = api.get(f"/api/admin/trash/{col['trash_eid']}").json()["preview"]["other_trash"]
+    assert other == [{"id": kids[0], "eid": run_eid}]
+    b = _restore(api, run_eid, standalone=True)
+    assert b.status_code == 200 and b.json()["results"][0]["standalone"]
+    s = dataset._load_session(uploads / kids[0])
+    assert "collection" not in s and s["former_collection"]["id"] == cid
+    assert kids[0] in ids_listed()
+
+
+def test_restore_collection_with_members(uploads, as_user):
+    as_user(ADMIN)
+    api = TestClient(app)
+    cid, kids = auto_parent(2)
+    before = {k: digest(uploads / k) for k in [SRC] + kids}
+    col = api.request("DELETE", f"/api/collections/{cid}", json={"confirm_name": "XTB · 1"}).json()
+    assert col["complete"] and not ids_listed()
+    eid = col["trash_eid"]
+    # parent and run 002 only: run 001 and 003 stay in the trash
+    b = _restore(api, eid, ids=[kids[0]]).json()
+    assert b["collection_restored"] and b["restored"] == [kids[0]] and not b["entry_removed"]
+    rec = collection._read(cid)
+    assert rec["children"] == [kids[0]] and rec["source_is_run"] is False and rec["source_removed"]
+    assert [x["id"] for x in api.get("/api/collections").json()] == [cid]
+    b = _restore(api, eid).json()                                            # the rest: into the live parent
+    assert sorted(b["restored"]) == sorted([SRC, kids[1]]) and b["entry_removed"] and not b["collection_restored"]
+    rec = collection._read(cid)
+    assert rec["children"] == kids and rec["source_is_run"] is True and "source_removed" not in rec
+    assert {k: digest(uploads / k) for k in before} == before
+    assert api.get(f"/api/collections/{cid}").json()["children"] == 3
+
+
+def test_restore_id_conflict_409_nothing_changed(uploads, as_user):
+    as_user(ADMIN)
+    api = TestClient(app)
+    c = collection.create(SRC, "Clash", children=2)
+    cid, kids = c["id"], c["child_ids"]
+    col = api.request("DELETE", f"/api/collections/{cid}", json={"confirm_name": "Clash"}).json()
+    (uploads / kids[1]).mkdir()                                              # someone took one id meanwhile
+    before = digest(uploads)
+    r = _restore(api, col["trash_eid"])
+    assert r.status_code == 409 and kids[1] in r.json()["detail"]
+    assert digest(uploads) == before and not (collection.root() / cid).exists()   # parent not moved either
+    assert trash.entry(col["trash_eid"])["restored_at"] is None
+    (uploads / kids[1]).rmdir()
+    assert _restore(api, col["trash_eid"]).status_code == 200
+    assert _restore(api, col["trash_eid"]).status_code == 404               # entry gone once empty
+
+
+def test_purge_typed_confirm_permanent_and_audited(uploads, as_user, monkeypatch):
+    as_user(ADMIN)
+    api = TestClient(app)
+    assert api.delete(f"/api/sessions/{SRC}").status_code == 200
+    [e] = trash.entries()
+    eid = e["eid"]
+    for bad in ("", "yes", eid[:-1]):
+        assert _purge(api, eid, bad).status_code == 422
+    assert (trash.root() / eid).is_dir()
+    removed = []
+    real = shutil.rmtree
+    monkeypatch.setattr(shutil, "rmtree", lambda p, *a, **k: (removed.append(p), real(p, *a, **k)))
+    r = _purge(api, eid, eid)
+    assert r.status_code == 200, r.text
+    assert r.json()["ids"] == [SRC] and r.json()["bytes"] > 0
+    assert removed == [(trash.root() / eid).resolve()]                     # only the entry folder, under the root
+    assert not (trash.root() / eid).exists() and not (uploads / SRC).exists() and trash.entries() == []
+    assert audit_lines()[-1]["action"] == "purge" and audit_lines()[-1]["eid"] == eid
+    assert _purge(api, eid, eid).status_code == 404
+    assert api.get("/api/admin/trash").json()["count"] == 0
+
+
+def test_trash_routes_permissions_409_and_traversal(uploads, as_user, monkeypatch):
+    from app import jobs
+    as_user(ADMIN)
+    api = TestClient(app)
+    cid, kids = auto_parent(1)
+    assert api.delete(f"/api/sessions/{kids[0]}").status_code == 200
+    [e] = trash.entries()
+    eid = e["eid"]
+    calls = [lambda: api.get("/api/admin/trash"), lambda: api.get(f"/api/admin/trash/{eid}"),
+             lambda: _restore(api, eid), lambda: _purge(api, eid, eid)]
+    for user, code in ((BRAND, 403), (TESTER, 403), (None, 401)):
+        as_user(user)
+        assert [f().status_code for f in calls] == [code] * 4
+    as_user(ADMIN)
+    before = digest(uploads)
+    monkeypatch.setattr(jobs, "running", lambda: True)
+    assert _restore(api, eid).status_code == 409 and _purge(api, eid, eid).status_code == 409
+    monkeypatch.setattr(jobs, "running", lambda: False)
+    (collection.root() / cid / "test_summary.json").write_text(json.dumps({"children": {SRC: {"status": "running"}}}))
+    assert _restore(api, eid).status_code == 409 and _purge(api, eid, eid).status_code == 409
+    (collection.root() / cid / "test_summary.json").unlink()
+    assert digest(uploads) == before
+    for bad in ("..", "x", eid + "x", "_trash", "%2e%2e", "20260101-000000-000000-..", "20260101-000000-000000-nope"):
+        assert api.get(f"/api/admin/trash/{bad}").status_code == 404, bad
+        assert _restore(api, bad).status_code == 404, bad
+        assert _purge(api, bad, bad).status_code == 404, bad
+    with pytest.raises(KeyError):
+        trash.purge("../" + eid)
+    assert (trash.root() / eid).is_dir() and _restore(api, eid).status_code == 200
