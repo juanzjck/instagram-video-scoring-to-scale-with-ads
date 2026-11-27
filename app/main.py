@@ -6,6 +6,7 @@ Run:  uvicorn app.main:app --reload   (from full-workflow-api/)
 import io
 import json
 import zipfile
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Literal, Optional
 
@@ -19,7 +20,14 @@ from . import activity, auth, collection, config, dataset, evaluate, export, fet
 from . import prompt_versions as pv
 from .config import STATIC
 
-app = FastAPI(title="PartGram scale-worthiness review", version="1.0")
+
+@asynccontextmanager
+async def _lifespan(_app):
+    runs.recover_orphans()             # a run left "running" by a stopped server has no job any more: mark it partial
+    yield
+
+
+app = FastAPI(title="PartGram scale-worthiness review", version="1.0", lifespan=_lifespan)
 
 Verdict = Literal["SCALE", "DO_NOT_SCALE", "DEFER_TO_HUMAN", "FLAG_AUTHENTICITY"]
 
