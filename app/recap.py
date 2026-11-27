@@ -10,7 +10,9 @@ d. Overlays score badge, verdict label and the cited timestamp on every clip; a
             reach / save-rate chart card at the end.
 e. Assemble ffmpeg: clips + overlays + voice + burned-in captions, and a .vtt beside it.
 
-Everything lands in runs/recaps/<campaign_id>/.
+Everything lands in runs/recaps/<campaign_id>/<language>/ (one recap per language, so an English
+recap never replaces the Spanish one). A recap made before languages were split sits in
+runs/recaps/<campaign_id>/ itself and is still shown under the language it was narrated in.
 """
 
 import json
@@ -36,6 +38,7 @@ TARGET_S = 45
 MAX_TEMPO = 1.2             # a long narration is sped up, at most this much, to get back on target
 VOICE_STYLE = "A confident, friendly narrator presenting campaign results to a marketing team. Steady pace."
 LANGUAGES = genmedia.LANGUAGES
+LANGUAGES_ORDER = ("es", "en")     # Spanish is the default recap language; English is the option
 CAPTION_SAFE = 200          # px at the bottom of every card kept clear for burned-in captions
 
 INK, INK_2, SURFACE, MINT = "#1A1A2E", "#4A4A6A", "#FFFFFF", "#F0FFF8"
@@ -474,23 +477,56 @@ _CAPTION_STYLE = ("FontName=Arial,FontSize=12,Bold=1,PrimaryColour=&H00FFFFFF,Ba
                   "BorderStyle=4,Outline=0,Shadow=3,MarginV=22,MarginL=24,MarginR=24,Alignment=2")
 
 
-def folder(campaign_id):
-    return config.RUNS / "recaps" / campaign_id
+def folder(campaign_id, language=None):
+    """Where a recap lives: runs/recaps/<campaign_id>/<language>/; language=None is the campaign's
+    folder itself (where recaps made before the language split were written)."""
+    base = config.RUNS / "recaps" / campaign_id
+    if language is None:
+        return base
+    if language not in LANGUAGES:
+        raise ValueError(f"unknown recap language {language!r}")
+    return base / language
 
 
-def load(campaign_id):
-    p = folder(campaign_id) / "recap.json"
-    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+def _read(d):
+    p = d / "recap.json"
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() and (d / "recap.mp4").exists() else None
+
+
+def located(campaign_id, language):
+    """(metadata, folder) of the campaign's recap in `language`, or (None, None). Falls back to a recap
+    made before the language split when it was narrated in that language."""
+    d = folder(campaign_id, language)
+    meta = _read(d)
+    if meta:
+        return meta, d
+    legacy = _read(folder(campaign_id))
+    if legacy and legacy.get("language") == language:
+        return legacy, folder(campaign_id)
+    return None, None
+
+
+def load(campaign_id, language=None):
+    """The recap's metadata in `language`; language=None: the first that exists, Spanish first."""
+    for lang in ([language] if language else list(LANGUAGES_ORDER)):
+        meta, _ = located(campaign_id, lang)
+        if meta:
+            return meta
+    return None
+
 
 
 def build(campaign_id, language=None, force=False, prompt_id=None):
-    """Generate the recap for one campaign. Returns its metadata (also saved as recap.json).
+    """Generate the recap for one campaign in one language. Returns its metadata (also saved as recap.json).
 
-    language=None narrates in the campaign's own language (see campaign_language).
+    language=None narrates in the campaign's own language (see campaign_language). Each language has its
+    own folder, so recaps in different languages live side by side.
     """
-    if not force and load(campaign_id) and (folder(campaign_id) / "recap.mp4").exists():
-        return load(campaign_id)
     language = language or campaign_language(campaign_id)
+    if not force:
+        cached, _ = located(campaign_id, language)
+        if cached:
+            return cached
     top, dont, scores = select(campaign_id, prompt_id=prompt_id)
     from . import prompt_versions as pv, runs
     r = runs.current()
@@ -501,7 +537,7 @@ def build(campaign_id, language=None, force=False, prompt_id=None):
     facts_text = facts(campaign_id, top, dont, scores)
     script, usage = write_script(facts_text, sections, language)
 
-    out = folder(campaign_id)
+    out = folder(campaign_id, language)
     out.mkdir(parents=True, exist_ok=True)
     featured = {"top": (top, "TOP-SCORED VIDEO"), "dont": (dont, "DO-NOT-SCALE EXAMPLE")}
 

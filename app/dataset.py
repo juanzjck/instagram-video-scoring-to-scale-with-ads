@@ -429,7 +429,8 @@ def _summary(session, details=False):
                               | {p.parents[2].name for p in runs.glob("*/llm/*/score_p6*.json")}) if runs.is_dir() else 0,
                 "decisions": sum(1 for l in log.read_text(encoding="utf-8").splitlines() if l.strip())
                              if log.exists() else 0,
-                "recaps": len(list((runs / "recaps").glob("*/recap.mp4"))) if runs.is_dir() else 0,
+                "recaps": len(list((runs / "recaps").glob("*/recap.mp4")) + list((runs / "recaps").glob("*/*/recap.mp4")))
+                          if runs.is_dir() else 0,                                            # per language too
                 "answer_keys": [n for n in ANSWER_KEYS if (folder / n).exists()],
                 "ground_truth": {"locked_at": (session.get("ground_truth") or {}).get("locked_at"),
                                  "draft_rows": sum(1 for r in ((session.get("ground_truth") or {}).get("rows") or {}).values()

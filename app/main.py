@@ -1338,15 +1338,18 @@ def get_summary(video_id: str, multimodal: bool = True):
     return pipeline.summary(video_id, multimodal)
 
 
-def _recap_payload(campaign_id):
-    """A recap's metadata plus the URLs of its files, or None when it has not been generated."""
-    meta = recap.load(campaign_id)
-    mp4 = recap.folder(campaign_id) / "recap.mp4"
-    if not meta or not mp4.exists():
-        return None
-    base, v = f"/artifacts/recaps/{campaign_id}", int(mp4.stat().st_mtime)
-    return dict(meta, video_url=f"{base}/recap.mp4?v={v}", captions_url=f"{base}/recap.vtt?v={v}",
-                chart_url=f"{base}/chart.png?v={v}")
+def _recap_payload(campaign_id, language=None):
+    """A recap's metadata plus the URLs of its files, or None when it has not been generated.
+    language=None: the first recap that exists, Spanish first (recap.LANGUAGES_ORDER)."""
+    for lang in ([language] if language else recap.LANGUAGES_ORDER):
+        meta, d = recap.located(campaign_id, lang)
+        if not meta:
+            continue
+        mp4 = d / "recap.mp4"
+        base, v = f"/artifacts/{d.relative_to(config.RUNS).as_posix()}", int(mp4.stat().st_mtime)
+        return dict(meta, language=meta.get("language") or lang, video_url=f"{base}/recap.mp4?v={v}",
+                    captions_url=f"{base}/recap.vtt?v={v}", chart_url=f"{base}/chart.png?v={v}")
+    return None
 
 
 def _check_campaign(campaign_id):
@@ -1373,7 +1376,9 @@ def list_campaigns(prompt_id: Optional[str] = None):
         c["videos"] += 1
         c["scored"] += int(pipeline.status(vid, prompt_id=view_pid)["scored"])
     for cid, c in out.items():
-        c["recap"] = _recap_payload(cid) if config.DATASET_ID_RE.match(cid) else None
+        ok = config.DATASET_ID_RE.match(cid)
+        c["recap"] = _recap_payload(cid) if ok else None
+        c["recaps"] = {lang: _recap_payload(cid, lang) for lang in recap.LANGUAGES_ORDER} if ok else {}
     return list(out.values())
 
 
@@ -1381,21 +1386,23 @@ def list_campaigns(prompt_id: Optional[str] = None):
 def make_recap(campaign_id: str, force: bool = False, language: Optional[Literal["en", "es"]] = None,
                prompt_id: Optional[str] = None):
     """Step 10 - build the ~45 s recap video for a campaign (script, voice, overlays, captions).
-    Without `language` it is narrated in the campaign's own language, in the videos' voice."""
+    Without `language` it is narrated in the campaign's own language, in the videos' voice. Each language
+    is kept on its own, so an English recap does not replace the Spanish one."""
     _check_campaign(campaign_id)
     try:
-        recap.build(campaign_id, language=language, force=force, prompt_id=prompt_id)
+        meta = recap.build(campaign_id, language=language, force=force, prompt_id=prompt_id)
     except recap.NotReady as e:
         raise HTTPException(409, str(e)) from e
     except Exception as e:
         raise HTTPException(502, f"{type(e).__name__}: {e}") from e
-    return _recap_payload(campaign_id)
+    return _recap_payload(campaign_id, meta.get("language"))
 
 
 @app.get("/api/campaigns/{campaign_id}/recap", dependencies=NO_TESTER)
-def get_recap(campaign_id: str):
+def get_recap(campaign_id: str, language: Optional[Literal["en", "es"]] = None):
+    """The campaign's recap in `language`, or without it the first one made (Spanish first)."""
     _check_campaign(campaign_id)
-    payload = _recap_payload(campaign_id)
+    payload = _recap_payload(campaign_id, language)
     if payload is None:
         raise HTTPException(404, "no recap generated for this campaign yet")
     return payload

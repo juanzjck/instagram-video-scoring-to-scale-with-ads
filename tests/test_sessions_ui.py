@@ -1081,3 +1081,53 @@ api = async (path, opts = {}) => { calls.push([path, opts]);
 """)
     out = subprocess.run(["node", str(t), str(STATIC / "app.js")], capture_output=True, text=True)
     assert out.stdout.strip().endswith("OK"), out.stdout + out.stderr
+
+
+
+def test_recap_language_selector_spanish_default_english_option(tmp_path):
+    """The Recap tab has a Spanish / English selector (Spanish selected by default); Generate sends ?language= and
+    each language's recap shows on its own; text is escaped."""
+    js = _static("app.js")
+    mk = js[js.index("async function makeRecap"):js.index("// ------------------------------------------------------------------ events")]
+    assert "&language=${lang}" in mk
+    assert 'if (ev.target.id === "recap-lang") { state.recapLang = ev.target.value; renderRecap(); }' in js
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    t = tmp_path / "t.js"
+    t.write_text(r"""
+const src = require('fs').readFileSync(process.argv[2], 'utf8');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const fmtTs = (x) => String(x);
+const state = {view: 'recap'};
+const main = {innerHTML: ''};
+const els = {}; const $ = (s) => (els[s] ||= {hidden: true, textContent: '', className: ''});
+let calls = [];
+const rec = (lang) => ({language: lang, duration_s: 40, generated_at: 'T', video_url: '/v_' + lang, captions_url: '/c', chart_url: '/p',
+  top_video: 'v1', do_not_scale_video: null, cuts: {top: []}, voice: 'say', tempo: 1, script: {intro: '<b>hola</b>'}});
+let cs = [{campaign_id: 'c<1>', brand: 'B', brand_category: 'x', videos: 2, scored: 2, prompt_id: 'P6', recap: rec('es'), recaps: {es: rec('es'), en: null}}];
+let api = async (p, o) => { calls.push([p, o]); return p === '/api/campaigns' ? cs : {}; };
+const a = src.indexOf('// Recaps are made in one language'), b = src.indexOf('// ------------------------------------------------------------------ events');
+eval(src.slice(a, b) + ';globalThis.F = {renderRecap, makeRecap}');
+const ok = (x, m) => { if (!x) { console.log('FAIL ' + m); process.exit(1); } };
+(async () => {
+  await F.renderRecap();
+  let h = main.innerHTML;
+  ok(/<option value="es" selected>Spanish<\/option>/.test(h) && h.includes('<option value="en" >English</option>'), 'spanish default: ' + h.slice(0, 400));
+  ok(h.includes('data-lang="es"') && h.includes('Regenerate in Spanish') && h.includes('· Spanish ·'), 'spanish row + panel');
+  ok(!h.includes('<b>hola</b>') && h.includes('c&lt;1&gt;'), 'escaped');
+  state.recapLang = 'en';
+  await F.renderRecap();
+  h = main.innerHTML;
+  ok(/<option value="en" selected>English/.test(h) && h.includes('Generate in English') && h.includes('data-lang="en"') && h.includes('data-force="false"'), 'english option');
+  ok(h.includes('/v_es'), 'the spanish recap stays listed');
+  calls = [];
+  await F.makeRecap({disabled: false, dataset: {recap: 'c1', force: 'false', lang: 'en'}});
+  ok(calls[0][0] === '/api/campaigns/c1/recap?force=false&language=en' && calls[0][1].method === 'POST', 'post english: ' + calls[0][0]);
+  calls = [];
+  await F.makeRecap({disabled: false, dataset: {recap: 'c1', force: 'true', lang: 'xx'}});
+  ok(calls[0][0].endsWith('&language=es'), 'unknown language falls back to spanish');
+  console.log('OK');
+})().catch((e) => { console.log('FAIL ' + e.stack); process.exit(1); });
+""")
+    out = subprocess.run(["node", str(t), str(STATIC / "app.js")], capture_output=True, text=True)
+    assert out.stdout.strip().endswith("OK"), out.stdout + out.stderr

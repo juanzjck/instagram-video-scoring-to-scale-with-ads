@@ -201,6 +201,8 @@ def test_recap_build_end_to_end_offline(mock_session_with_p6_4, monkeypatch):
         raise RuntimeError("simulated offline mode: no external LLM")
 
     monkeypatch.setattr(llm, "complete", fake_complete)
+    monkeypatch.setattr(genmedia, "speak", lambda text, wav, language="en", style=None:
+                        genmedia._generate_fallback_wav(wav, text))          # never a paid TTS call
 
     meta = recap.build("cmp_test", language="en", force=True)
     assert meta["campaign_id"] == "cmp_test"
@@ -208,7 +210,7 @@ def test_recap_build_end_to_end_offline(mock_session_with_p6_4, monkeypatch):
     assert meta["top_video"] == "vid_001"
     assert meta["do_not_scale_video"] == "vid_002"
 
-    out_folder = recap.folder("cmp_test")
+    out_folder = recap.folder("cmp_test", "en")             # one folder per language
     assert (out_folder / "recap.json").is_file()
     assert (out_folder / "recap.mp4").is_file()
     assert (out_folder / "recap.vtt").is_file()
@@ -220,6 +222,46 @@ def test_recap_build_end_to_end_offline(mock_session_with_p6_4, monkeypatch):
     get_res = client.get("/api/campaigns/cmp_test/recap")
     assert get_res.status_code == 200
     payload = get_res.json()
-    assert "/artifacts/recaps/cmp_test/recap.mp4" in payload["video_url"]
-    assert "/artifacts/recaps/cmp_test/recap.vtt" in payload["captions_url"]
-    assert "/artifacts/recaps/cmp_test/chart.png" in payload["chart_url"]
+    assert "/artifacts/recaps/cmp_test/en/recap.mp4" in payload["video_url"]
+    assert "/artifacts/recaps/cmp_test/en/recap.vtt" in payload["captions_url"]
+    assert "/artifacts/recaps/cmp_test/en/chart.png" in payload["chart_url"]
+
+
+def test_recap_spanish_and_english_live_side_by_side(mock_session_with_p6_4, monkeypatch):
+    """The recap language is chosen per build: an English recap is kept next to the Spanish one, never on top
+    of it; the API lists both per campaign, serves each by ?language=, and Spanish comes first by default.
+    A recap made before the language split (in the campaign folder itself) still shows under its language."""
+    monkeypatch.setattr(llm, "complete", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("offline")))
+    spoken = []
+    monkeypatch.setattr(genmedia, "speak", lambda text, wav, language="en", style=None:
+                        (spoken.append(language), genmedia._generate_fallback_wav(wav, text))[1])
+    c = TestClient(app)
+    r = c.post("/api/campaigns/cmp_test/recap?force=true&language=en")
+    assert r.status_code == 200 and r.json()["language"] == "en" and "/cmp_test/en/recap.mp4" in r.json()["video_url"]
+    assert set(spoken) == {"en"}
+    en_bytes = (recap.folder("cmp_test", "en") / "recap.mp4").read_bytes()
+    r = c.post("/api/campaigns/cmp_test/recap?force=true&language=es")
+    assert r.status_code == 200 and r.json()["language"] == "es" and "/cmp_test/es/recap.mp4" in r.json()["video_url"]
+    assert "es" in spoken
+    assert (recap.folder("cmp_test", "en") / "recap.mp4").read_bytes() == en_bytes      # English untouched
+    assert recap.load("cmp_test", "es")["language"] == "es" and recap.load("cmp_test", "en")["language"] == "en"
+    # without force the cached recap of the asked language comes back, no rebuild
+    n = len(spoken)
+    assert c.post("/api/campaigns/cmp_test/recap?language=en").json()["language"] == "en" and len(spoken) == n
+    cmp = next(x for x in c.get("/api/campaigns").json() if x["campaign_id"] == "cmp_test")
+    assert cmp["recaps"]["es"]["language"] == "es" and cmp["recaps"]["en"]["language"] == "en"
+    assert cmp["recap"]["language"] == "es"                                              # Spanish first
+    assert c.get("/api/campaigns/cmp_test/recap?language=en").json()["language"] == "en"
+    assert c.get("/api/campaigns/cmp_test/recap").json()["language"] == "es"
+    assert c.post("/api/campaigns/cmp_test/recap?language=fr").status_code == 422
+    with pytest.raises(ValueError):
+        recap.folder("cmp_test", "../x")
+    # a pre-split recap in the campaign folder is shown under the language it was narrated in
+    import shutil
+    legacy = recap.folder("cmp_test")
+    for f in ("recap.json", "recap.mp4", "recap.vtt", "chart.png"):
+        shutil.copy(recap.folder("cmp_test", "en") / f, legacy / f)
+    shutil.rmtree(recap.folder("cmp_test", "en"))
+    p = c.get("/api/campaigns/cmp_test/recap?language=en").json()
+    assert p["language"] == "en" and "/artifacts/recaps/cmp_test/recap.mp4" in p["video_url"]
+    assert c.get(p["video_url"].split("?")[0]).status_code == 200

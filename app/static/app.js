@@ -2387,10 +2387,16 @@ async function importManual(file) {
 }
 
 // ------------------------------------------------------------------ campaign recap (step 10)
+// Recaps are made in one language at a time: Spanish by default, English as the option. Each language is
+// kept on its own, so making the English one leaves the Spanish one in place.
+const RECAP_LANGS = { es: "Spanish", en: "English" };
+state.recapLang ??= "es";
+const recapsOf = (c) => Object.entries(c.recaps || {}).filter(([, r]) => r).map(([lang, r]) => ({ ...c, recap: r, lang }));
+
 function recapPanel(c) {
   const r = c.recap;
   const cut = (x) => `${esc(x.video_id)} from ${fmtTs(x.start_s)} for ${x.length_s.toFixed(1)}s (AI cited ${fmtTs(x.cited_s)})`;
-  return `<section class="panel"><h3>${esc(c.brand)} · ${esc(c.campaign_id)} · ${r.duration_s}s</h3>
+  return `<section class="panel"><h3>${esc(c.brand)} · ${esc(c.campaign_id)} · ${esc(RECAP_LANGS[r.language] || r.language || "not available")} · ${r.duration_s}s</h3>
     <div class="top">
       <div><video controls playsinline preload="metadata" src="${esc(r.video_url)}">
         <track kind="captions" srclang="${esc(r.language)}" label="Narration" src="${esc(r.captions_url)}"></video></div>
@@ -2417,25 +2423,30 @@ async function renderRecap(message = "", isError = false) {
   try { cs = await api("/api/campaigns"); }
   catch (e) { main.innerHTML = `<p class="empty">Error: ${esc(e.message)}</p>`; return; }
   if (state.view !== "recap") return;
+  const lang = RECAP_LANGS[state.recapLang] ? state.recapLang : "es";
   main.innerHTML = `
     <section class="panel"><h3>Campaign recap videos</h3>
-      <table><tr><th>Campaign</th><th>Brand</th><th>Videos scored</th><th>Prompt</th><th>Recap</th><th></th></tr>
+      <label class="recap-lang">Language
+        <select id="recap-lang" aria-label="Recap language">${Object.entries(RECAP_LANGS).map(([k, n]) =>
+          `<option value="${k}" ${k === lang ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+      <table><tr><th>Campaign</th><th>Brand</th><th>Videos scored</th><th>Prompt</th><th>Recap (${RECAP_LANGS[lang]})</th><th></th></tr>
       ${cs.map((c) => {
         const canGenerate = c.scored >= c.videos;
         const promptLabel = c.prompt_id ? esc(c.prompt_id) : "—";
         const titleHint = canGenerate ? "" : `title="${c.videos - c.scored} video(s) still unscored in this run"`;
+        const r = (c.recaps || {})[lang];
         return `<tr><td>${esc(c.campaign_id)}</td><td>${esc(c.brand)} · ${esc(c.brand_category)}</td>
         <td class="num">${c.scored} / ${c.videos}</td>
         <td><code>${promptLabel}</code></td>
-        <td>${c.recap ? `${c.recap.duration_s}s · ${esc(c.recap.generated_at)}` : '<span class="muted">not generated</span>'}</td>
-        <td><button class="btn ${c.recap ? "ghost" : ""} small" data-recap="${esc(c.campaign_id)}"
-          data-force="${c.recap ? "true" : "false"}" ${canGenerate ? "" : "disabled"} ${titleHint}>
-          ${c.recap ? "Regenerate" : "Generate recap"}</button></td></tr>`;
+        <td>${r ? `${r.duration_s}s · ${esc(r.generated_at)}` : '<span class="muted">not generated</span>'}</td>
+        <td><button class="btn ${r ? "ghost" : ""} small" data-recap="${esc(c.campaign_id)}" data-lang="${lang}"
+          data-force="${r ? "true" : "false"}" ${canGenerate ? "" : "disabled"} ${titleHint}>
+          ${r ? `Regenerate in ${RECAP_LANGS[lang]}` : `Generate in ${RECAP_LANGS[lang]}`}</button></td></tr>`;
       }).join("")}</table>
       <p class="hint">A recap highlights the top-scored video and one instructive do-not-scale example, cut at AI-cited timestamps with narration from verified facts.</p>
       <div id="recap-spinner" class="recap-loading" hidden><span class="recap-spinner-icon"></span> <span id="recap-status-text">Assembling recap video…</span></div>
       <p id="recap-msg" class="msg ${isError ? "error-alert" : ""}">${esc(message)}</p></section>
-    ${cs.filter((c) => c.recap).map(recapPanel).join("")}`;
+    ${cs.flatMap(recapsOf).map(recapPanel).join("")}`;
 }
 
 async function makeRecap(btn) {
@@ -2444,11 +2455,12 @@ async function makeRecap(btn) {
   const statusText = $("#recap-status-text");
   const msg = $("#recap-msg");
   if (spinner) spinner.hidden = false;
-  if (statusText) statusText.textContent = `Writing the script, synthesizing voice, and assembling ${btn.dataset.recap}… (about 30s)`;
+  const lang = RECAP_LANGS[btn.dataset.lang] ? btn.dataset.lang : "es";
+  if (statusText) statusText.textContent = `Writing the ${RECAP_LANGS[lang]} script, synthesizing voice, and assembling ${btn.dataset.recap}… (about 30s)`;
   if (msg) { msg.textContent = ""; msg.className = "msg"; }
   try {
-    await api(`/api/campaigns/${encodeURIComponent(btn.dataset.recap)}/recap?force=${btn.dataset.force}`, { method: "POST" });
-    await renderRecap(`Recap generated successfully for ${btn.dataset.recap}!`);
+    await api(`/api/campaigns/${encodeURIComponent(btn.dataset.recap)}/recap?force=${btn.dataset.force}&language=${lang}`, { method: "POST" });
+    await renderRecap(`${RECAP_LANGS[lang]} recap generated successfully for ${btn.dataset.recap}!`);
   } catch (e) {
     await renderRecap(`Failed to generate recap for ${btn.dataset.recap}: ${e.message}`, true);
   }
@@ -2465,6 +2477,7 @@ main.addEventListener("change", (ev) => {
     runSel(cid)[ev.target.checked ? "add" : "delete"](ev.target.dataset.runSel);
     syncRunSel(cid);
   }
+  if (ev.target.id === "recap-lang") { state.recapLang = ev.target.value; renderRecap(); }
   if (ev.target.id === "trash-all") main.querySelectorAll("[data-trash-item]").forEach((b) => { b.checked = ev.target.checked; });
   if (ev.target.dataset?.runSelall) {
     const cid = ev.target.dataset.runSelall;

@@ -376,3 +376,4 @@ p.bad, ul.bad, span.bad { color: var(--danger); font-weight: 600; }
 .trash-purge label { display: grid; gap: 6px; font-size: 13px; }
 .trash-purge input { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font: inherit; min-width: 280px; }
 .warn-list { color: var(--warn); font-size: 13px; }
+.recap-lang { display: inline-flex; gap: 8px; align-items: center; margin: 8px 0 12px; font-size: 13px; }
