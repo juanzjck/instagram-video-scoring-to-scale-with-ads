@@ -4,7 +4,7 @@
 - **Sprint Goal:** Make every user delete recoverable via one trash helper: admins delete a whole collection (FEAT-015) or selected runs of one collection with a recorded reason (FEAT-016), and restore or purge anything from an admin Trash screen (FEAT-017), without ever breaking locked ground truth or evaluation audit trails.
 - **Features:** FEAT-015, FEAT-016, FEAT-017
 - **Branch:** `sprint/sprint-7` (branched from `develop`, merges to `develop` only; never merge to `main`/`master`)
-- **Last Updated:** 2026-11-27T00:34:27.256199+00:00
+- **Last Updated:** 2026-11-27T00:36:47.811899+00:00
 
 ## Tasks Breakdown
 
@@ -165,7 +165,7 @@
 
 ## Local Deployment
 
-- **Needed:** False
-- **Deployed:** False
-- **Endpoint Checked:** ``
-- **Deployment Status:** `pending`
+- **Needed:** True
+- **Deployed:** True
+- **Endpoint Checked:** `http://localhost:8000/docs`
+- **Deployment Status:** `healthy`
