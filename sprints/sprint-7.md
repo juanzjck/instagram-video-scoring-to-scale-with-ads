@@ -4,7 +4,7 @@
 - **Sprint Goal:** Make every user delete recoverable via one trash helper: admins delete a whole collection (FEAT-015) or selected runs of one collection with a recorded reason (FEAT-016), and restore or purge anything from an admin Trash screen (FEAT-017), without ever breaking locked ground truth or evaluation audit trails.
 - **Features:** FEAT-015, FEAT-016, FEAT-017
 - **Branch:** `sprint/sprint-7` (branched from `develop`, merges to `develop` only; never merge to `main`/`master`)
-- **Last Updated:** 2026-11-27T00:11:58.002288+00:00
+- **Last Updated:** 2026-11-27T00:23:46.580616+00:00
 
 ## Tasks Breakdown
 
@@ -14,8 +14,8 @@
 | **TASK-7-02** | FEAT-015 | Delete whole collection: preview + DELETE route via trash | `senior-ai-system-developer` | `dev_complete` | `app/collection.py`, `app/main.py`, `tests/test_collection_delete_permissions_offline.py` |
 | **TASK-7-03** | FEAT-016 | Bulk-delete selected runs: preview, reason, removed_runs record | `senior-ai-system-developer` | `dev_complete` | `app/collection.py`, `app/main.py`, `tests/test_collection_bulk_delete_offline.py` |
 | **TASK-7-04** | FEAT-017 | Trash restore and purge + admin trash routes | `senior-ai-system-developer` | `dev_complete` | `app/trash.py`, `app/collection.py`, `app/main.py`, `tests/test_trash_restore_offline.py` |
-| **TASK-7-05** | FEAT-016 | UI: delete collection and bulk-delete runs | `senior-ai-system-developer` | `pending` | `app/static/app.js`, `app/static/style.css`, `tests/test_sessions_ui.py` |
-| **TASK-7-06** | FEAT-017 | UI: admin Trash screen | `senior-ai-system-developer` | `pending` | `app/static/app.js`, `app/static/index.html`, `app/static/style.css`, `tests/test_sessions_ui.py` |
+| **TASK-7-05** | FEAT-016 | UI: delete collection and bulk-delete runs | `senior-ai-system-developer` | `dev_complete` | `app/static/app.js`, `app/static/style.css`, `tests/test_sessions_ui.py` |
+| **TASK-7-06** | FEAT-017 | UI: admin Trash screen | `senior-ai-system-developer` | `dev_complete` | `app/static/app.js`, `app/static/index.html`, `app/static/style.css`, `tests/test_sessions_ui.py` |
 | **TASK-7-07** | FEAT-017 | Regression sweep, invariants, codemap, live smoke | `senior-ai-system-developer` | `pending` | `tests/`, `documentation/CODEBASE_MAP.md` |
 
 ## Task Details & Acceptance Criteria
@@ -100,7 +100,7 @@
 ---
 
 ### TASK-7-05: UI: delete collection and bulk-delete runs
-- **Status:** `pending`
+- **Status:** `dev_complete`
 - **Description:** app.js admin only: 'Delete collection' in collectionGroup with askDeleteCollection (preview list, source deleted/kept, open-now flag, typed collection name); per-run checkboxes in collectionGroup and collectionDashboard (none on run 001 when source_is_run), select-all, sticky bulk bar 'N selected · Delete…', askDeleteRuns (preview, type 'delete N runs', reason). Reset state if open session deleted; refresh lists. Collection dashboard/evaluation shows 'N runs removed' with reasons. Brand delete confirm text says an admin can recover.
 
 #### Acceptance Criteria
@@ -110,10 +110,12 @@
 #### Test Requirements
 - tests/test_sessions_ui.py::test_collection_delete_and_bulk_run_delete_ui
 
+**Dev Notes:** e79b7c9. app.js: admin-only Delete collection (collectionGroup + dashboard header) -> askDeleteCollection (preview members w/ owner, GT, decisions/iterations, open-now/running, source deleted/kept, typed name); per-run checkboxes in collectionGroup and collectionDashboard (none on run 001 when source_is_run, none when the collection record is missing), select all, sticky bulk bar 'N selected · Delete…' -> askDeleteRuns (preview incl. refused ids+reasons, stale report, typed confirm, required reason; sends only previewed ids). Shared delDialog/afterRemoved: open session reset as before, selection pruned, lists/dashboard refreshed. removedRunsBlock shows 'N runs removed' with who/when/reason in collection list + dashboard. Brand single-delete text: moves to trash, an admin can recover it. Evaluation response lacks source/source_is_run, so openCollection (admin) also GETs /api/collections/{cid}. Test: tests/test_sessions_ui.py::test_collection_delete_and_bulk_run_delete_ui. Suite 421 passed, 2 xfailed.
+
 ---
 
 ### TASK-7-06: UI: admin Trash screen
-- **Status:** `pending`
+- **Status:** `dev_complete`
 - **Description:** Top-level admin Trash tab (#/trash, hidden for non-admins like Prompts) in index.html/app.js: renderTrash lists entries (kind, names, deleted by, when, reason) and disk usage; per-item checkboxes; Restore (with standalone option when parent missing, showing the 409 message naming the parent entry); Purge with typed eid confirm; warnings (owner missing, prompt version missing); refresh session/collection lists after restore. Blanks 'not available'.
 
 #### Acceptance Criteria
@@ -121,6 +123,8 @@
 
 #### Test Requirements
 - tests/test_sessions_ui.py::test_trash_screen_admin_only_and_actions
+
+**Dev Notes:** e79b7c9. index.html: top-level #tab-trash (hidden; shown for admins only in updateRoleUI, like Prompts/Users). app.js: #/trash in routeFromHash/setView/login re-route; openTrash/renderTrash bounce non-admins home with no API call. trashList: kind, names, eid, items left, deleted by, when, reason, size, total disk usage. trashDetail: collection action/conflict, per-item checkboxes, run no, parent status (live/restored with entry/missing + held_by or purged, full), id conflicts, warnings, other_trash, blocked, already-restored items; Restore selected, Restore as standalone (only when a parent is missing), 409 message shown verbatim; Purge with typed eid. refreshLists() after restore. Blanks 'not available', all text escaped. Test: tests/test_sessions_ui.py::test_trash_screen_admin_only_and_actions. No backend change.
 
 ---
 
