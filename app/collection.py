@@ -17,7 +17,7 @@ import threading
 import uuid
 from datetime import datetime, timezone
 
-from . import config, dataset, evaluate
+from . import config, dataset, evaluate, jobs
 
 FILE = "collection.json"
 _ID_RE = re.compile(r"^col-[0-9]{8}-[0-9]{6}-[0-9]{6}$")
@@ -141,10 +141,16 @@ def _test_summary(cid):
             "running": states.count("running"), "report": (root() / cid / "report.json").is_file()}
 
 
+def _removed(rec):
+    """The runs taken out of the collection by a delete and not restored since (evaluation audit trail)."""
+    return [r for r in rec.get("removed_runs") or [] if isinstance(r, dict) and not r.get("restored_at")]
+
+
 def _view(rec, details=False):
     present = _children_present(rec)
-    out = {k: rec.get(k) for k in ("id", "name", "source", "created_at", "updated_at")} | {
+    out = {k: rec.get(k) for k in ("id", "name", "source", "source_is_run", "created_at", "updated_at")} | {
         "children": len(present), "missing_children": len(run_ids(rec)) - len(present),
+        "removed_count": len(_removed(rec)), "removed_runs": _removed(rec),
         "source_name": dataset._load_session(config.UPLOADS / rec["source"]).get("name")
         if (config.UPLOADS / rec["source"]).is_dir() else None,
         "test": _test_summary(rec["id"])}
@@ -226,7 +232,8 @@ def evaluations(cid):
     runs.sort(key=lambda r: r["index"] or 0)
     ok = [r for r in runs if not r["error"]]
     return {"id": rec["id"], "name": rec["name"], "runs": runs, "evaluated": len(ok),
-            "failed": len(runs) - len(ok), "aggregate": _aggregate(ok)}
+            "failed": len(runs) - len(ok), "aggregate": _aggregate(ok),
+            "removed_count": len(_removed(rec)), "removed_runs": _removed(rec)}
 
 
 # ---------------------------------------------------------------- reviews of all runs
@@ -341,17 +348,30 @@ def run_records(cid):
     return sorted(out, key=lambda t: t[0])
 
 
+def live_mark(session):
+    """A session's "collection" marker when its parent still exists, else None (an orphan left by a delete)."""
+    mark = session.get("collection")
+    if not isinstance(mark, dict):
+        return None
+    try:
+        folder(mark.get("id"))
+    except KeyError:
+        return None
+    return mark
+
+
 def ensure_for(sid):
     """The collection `sid` belongs to, creating a parent for it when it is a plain session: the session stays
     as it is and becomes run 001 of the new parent. Returns (collection id, created now)."""
     s = dataset._load_session(config.UPLOADS / sid)
-    mark = s.get("collection")
+    mark = live_mark(s)
     if mark:
-        folder(mark["id"])                                     # KeyError when the parent is gone
         return mark["id"], False
     cid = "col-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     name = (s.get("name") or "Campaign")[:100]
     _write({"id": cid, "name": name, "source": sid, "source_is_run": True, "created_at": _now(), "children": []})
+    if s.get("collection"):                                    # an orphan marker (its parent was deleted): kept for the record
+        s["former_collection"] = s["collection"]
     s["collection"] = {"id": cid, "name": name, "index": 1}
     dataset._save_session(s)
     return cid, True
@@ -379,7 +399,7 @@ def remove_run(cid, child):
     rec["children"] = [c for c in rec["children"] if c != child]
     _write(rec)
     if (config.UPLOADS / child).is_dir():
-        dataset.delete_session(child)
+        dataset._rmtree_session(child)                         # an internal undo, not a user delete: no trash
 
 
 def discard_if_empty(cid):
@@ -393,3 +413,149 @@ def discard_if_empty(cid):
         s.pop("collection", None)
         dataset._save_session(s)
     shutil.rmtree(root() / cid, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- deletes (all soft: app/trash.py)
+
+def _removal(item, by, reason, eid, via):
+    return {"session_id": item["id"], "name": item.get("name"), "index": (item.get("collection") or {}).get("index"),
+            "by": by, "at": _now(), "reason": reason, "trash_eid": eid, "via": via,
+            "restored_at": None, "restored_by": None}
+
+
+def forget(cid, sid, by=None, reason=None, eid=None, item=None):
+    """Prune a deleted run from its parent: out of `children` (run 001 of an auto parent: source_is_run off), plus a
+    removed_runs entry so the collection's view and evaluation show it went. item: the trash manifest item (name,
+    run number). A missing parent, or a session that is not one of its runs, is left alone."""
+    try:
+        rec = _read(cid)
+    except KeyError:
+        return
+    if sid not in run_ids(rec):
+        return
+    rec["children"] = [c for c in rec["children"] if c != sid]
+    if rec.get("source") == sid and rec.get("source_is_run"):
+        rec["source_is_run"] = False
+        rec["source_removed"] = True
+    rec.setdefault("removed_runs", []).append(_removal(item or {"id": sid}, by, reason, eid, "single"))
+    _write(rec)
+
+
+def _member(sid, rec, job):
+    """What the preview shows for one run: who owns it, what it holds, and whether it is open or running now."""
+    folder_ = config.UPLOADS / sid
+    row = {"id": sid, "present": folder_.is_dir(), "is_source": sid == rec.get("source")}
+    if not row["present"]:
+        return row | {"name": None, "index": None, "owner_id": None, "assignees": [], "ground_truth_locked": False,
+                      "decisions": None, "iterations": None, "open_now": False, "running": False}
+    s = dataset._load_session(folder_)
+    log = folder_ / "runs" / "decisions.jsonl"
+    its = folder_ / "runs" / "iterations"
+    return row | {
+        "name": s.get("name"), "index": (s.get("collection") or {}).get("index"), "owner_id": s.get("owner_id"),
+        "assignees": [a for a in s.get("assignees") or [] if isinstance(a, dict)],
+        "ground_truth_locked": bool((s.get("ground_truth") or {}).get("locked_at")),
+        "decisions": sum(1 for l in log.read_text(encoding="utf-8").splitlines() if l.strip()) if log.is_file() else 0,
+        "iterations": len(list(its.glob("*.json"))) if its.is_dir() else 0,
+        "open_now": config.DATA is not None and config.DATA.resolve() == folder_.resolve(),
+        "running": bool(job.get("running")) and job.get("session_id") == sid,
+        "source_of": [r["id"] for r in _all() if r.get("source") == sid and r["id"] != rec["id"]]}
+
+
+def _members(rec):
+    """The runs a whole-collection delete moves: the children, then run 001 when the parent was auto-created.
+    An explicitly created parent's source is not a run of it and stays."""
+    return list(rec["children"]) + ([rec["source"]] if rec.get("source_is_run") else [])
+
+
+def delete_preview(cid):
+    """What delete(cid) would move, read only."""
+    rec = _read(cid)
+    job = jobs.snapshot()
+    members = [_member(c, rec, job) for c in _members(rec)]
+    test = _test_summary(cid)
+    return {"id": rec["id"], "name": rec["name"], "source": rec["source"], "source_is_run": bool(rec.get("source_is_run")),
+            "source_action": "deleted" if rec.get("source_is_run") else "kept",
+            "members": sorted(members, key=lambda m: m.get("index") or 0),
+            "open_now": any(m["open_now"] for m in members),
+            "running": bool(job.get("running")) or bool(test and test["running"]), "test": test,
+            "removed_count": len(_removed(rec))}
+
+
+def delete(cid, by=None):
+    """Delete a whole collection: every run present (run 001 too when the parent was auto-created) and then the parent
+    folder move into one trash entry (kind "collection"). When a run fails to move, the parent stays with only the
+    runs still present in its children, so calling delete again finishes the job. Returns the trash manifest."""
+    from . import trash
+    with _eval_lock:                                           # evaluations()/reviews() switch the open session
+        rec = _read(cid)
+        present = [c for c in _members(rec) if (config.UPLOADS / c).is_dir()]
+        m = trash.trash("collection", present, cid=cid, by=by)
+        if not m["collection_moved"] and (root() / cid / FILE).is_file():
+            moved = {i["id"] for i in m["items"]}
+            rec = _read(cid)
+            rec["children"] = [c for c in rec["children"] if c not in moved and (config.UPLOADS / c).is_dir()]
+            _write(rec)
+    return m
+
+
+def _check_runs(rec, ids):
+    """Validated, deduplicated ids of runs to delete (ValueError for the whole request otherwise)."""
+    ids = list(dict.fromkeys(i for i in ids or [] if isinstance(i, str)))
+    if not ids:
+        raise ValueError("select at least one run")
+    if len(ids) > MAX_CHILDREN:
+        raise ValueError(f"select at most {MAX_CHILDREN} runs")
+    members = run_ids(rec)
+    outside = [i for i in ids if i not in members]
+    if outside:
+        raise ValueError(f"not runs of this collection: {', '.join(outside[:5])}")
+    if rec.get("source_is_run") and rec["source"] in ids:
+        raise ValueError("run 001 is the source of this collection: delete the whole collection instead")
+    gone = [i for i in ids if not (config.UPLOADS / i).is_dir()]
+    if gone:
+        raise ValueError(f"runs no longer present: {', '.join(gone[:5])}")
+    return ids
+
+
+def runs_delete_preview(cid, ids):
+    """What delete_runs(cid, ids) would move, read only: each selected run, and the ids it would refuse with why."""
+    rec = _read(cid)
+    job = jobs.snapshot()
+    members = set(run_ids(rec))
+    ok, refused = [], []
+    for i in dict.fromkeys(i for i in ids or [] if isinstance(i, str)):
+        if i not in members:
+            refused.append({"id": i, "reason": "not a run of this collection"})
+        elif rec.get("source_is_run") and i == rec["source"]:
+            refused.append({"id": i, "reason": "run 001 is the source of this collection: delete the whole collection instead"})
+        elif not (config.UPLOADS / i).is_dir():
+            refused.append({"id": i, "reason": "no longer present"})
+        else:
+            ok.append(_member(i, rec, job))
+    test = _test_summary(cid)
+    return {"id": rec["id"], "name": rec["name"], "runs": sorted(ok, key=lambda m: m.get("index") or 0),
+            "refused": refused, "confirm": f"delete {len(ok)} runs",
+            "open_now": any(m["open_now"] for m in ok),
+            "running": bool(job.get("running")) or bool(test and test["running"]),
+            "stale_report": (root() / cid / "report.json").is_file(), "removed_count": len(_removed(rec))}
+
+
+def delete_runs(cid, ids, by=None, reason=None):
+    """Delete selected runs of one collection (never run 001 of an auto-created parent): they move into one trash
+    entry (kind "runs"), leave `children` one at a time, and each gets a removed_runs entry with the reason. Run
+    numbers keep their gaps. Returns the trash manifest."""
+    from . import trash
+    reason = (reason or "").strip()[:1000]
+    with _eval_lock:
+        rec = _read(cid)
+        ids = _check_runs(rec, ids)
+        if not reason:
+            raise ValueError("give a reason: removing runs changes the collection's evaluation")
+
+        def moved(sid, item, eid):
+            r = _read(cid)
+            r["children"] = [c for c in r["children"] if c != sid]
+            r.setdefault("removed_runs", []).append(_removal(item, by, reason, eid, "bulk"))
+            _write(r)                                          # after each move: a failure later keeps this one recorded
+        return trash.trash("runs", ids, cid=cid, by=by, reason=reason, on_moved=moved)

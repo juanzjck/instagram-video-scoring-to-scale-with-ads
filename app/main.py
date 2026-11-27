@@ -15,7 +15,7 @@ from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import activity, auth, collection, config, dataset, evaluate, export, fetch, genmedia, guard, ingest, iterations, jobs, llm, pipeline, recap, runs, scoring
+from . import activity, auth, collection, config, dataset, evaluate, export, fetch, genmedia, guard, ingest, iterations, jobs, llm, pipeline, recap, runs, scoring, trash
 from . import prompt_versions as pv
 from .config import STATIC
 
@@ -104,6 +104,28 @@ class MoreChildren(BaseModel):
     n: int = Field(ge=1, le=collection.MAX_CHILDREN)
 
 
+class DeleteCollection(BaseModel):
+    confirm_name: str = ""                          # the collection's name, typed by the admin
+
+
+class RunIds(BaseModel):
+    ids: list[str] = Field(default_factory=list)
+
+
+class DeleteRuns(RunIds):
+    confirm: str = ""                               # "delete N runs", typed by the admin
+    reason: str = Field("", max_length=1000)        # why: removing runs changes the collection's evaluation
+
+
+class TrashRestore(BaseModel):
+    ids: Optional[list[str]] = None                 # session ids of the entry to restore; None = everything left
+    standalone: bool = False                        # restore runs whose parent is missing without a collection
+
+
+class TrashPurge(BaseModel):
+    confirm: str = ""                               # the trash entry id, typed by the admin
+
+
 class DatasetForm(BaseModel):
     tables: dict[str, list[dict[str, Optional[str | int | float]]]]   # file name -> rows from the form
     name: Optional[str] = None                      # the session's name
@@ -129,6 +151,21 @@ def _set_url(video_id, url):
 def _not_while_running():
     if jobs.running():
         raise HTTPException(409, "the pipeline is running; wait for it to finish")
+
+
+def _not_while_collection_test(cid):
+    """scripts/run_collection_test.py runs in its own process; its test_summary.json says which runs are in progress."""
+    t = collection._test_summary(cid) if collection._ID_RE.match(cid or "") else None
+    if t and t["running"]:
+        raise HTTPException(409, "a collection test is running on this collection; wait for it to finish")
+
+
+def _deleted(m, before):
+    """The response of a delete: the trash entry, what moved, what failed, and whether the open session was closed."""
+    moved = [i["id"] for i in m["items"]]
+    return {"trash_eid": m["eid"], "kind": m["kind"], "moved": moved, "failed": m["failed"],
+            "collection_moved": m["collection_moved"], "complete": not m["failed"],
+            "closed_open_session": before in moved and config.DATASET_ID is None}
 
 
 def _check_session_access(session_id: str, current_user: Optional[auth.User]):
@@ -665,6 +702,149 @@ def add_collection_children(cid: str, body: MoreChildren):
         raise HTTPException(422, str(e)) from e
 
 
+@app.get("/api/collections/{cid}/delete-preview")
+def collection_delete_preview(cid: str, _admin: auth.User = Depends(auth.require_admin)):
+    """What deleting the whole collection would move (every run; run 001 too when the parent was auto-created, the
+    source of an explicit parent stays), per run its owner, assignees, locked ground truth, decision and iteration
+    counts, open-now and running flags. Admin only; changes nothing."""
+    try:
+        return collection.delete_preview(cid)
+    except KeyError as e:
+        raise HTTPException(404, f"unknown collection {cid!r}") from e
+
+
+@app.delete("/api/collections/{cid}")
+def delete_collection(cid: str, body: DeleteCollection, admin: auth.User = Depends(auth.require_admin)):
+    """Delete a whole collection: the parent and its runs move to the trash (uploads/_trash/), restorable by an admin.
+    Needs confirm_name equal to the collection's name. Closes the open session if it is one of the runs. Admin only;
+    409 while the pipeline or a collection test runs."""
+    try:
+        name = collection._read(cid)["name"]
+    except KeyError as e:
+        raise HTTPException(404, f"unknown collection {cid!r}") from e
+    _not_while_running()
+    _not_while_collection_test(cid)
+    if body.confirm_name.strip() != name:
+        raise HTTPException(422, "type the collection's name to confirm")
+    before = config.DATASET_ID
+    try:
+        return _deleted(collection.delete(cid, by=_by(admin)), before)
+    except KeyError as e:
+        raise HTTPException(404, f"unknown collection {cid!r}") from e
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.post("/api/collections/{cid}/runs/delete-preview")
+def collection_runs_delete_preview(cid: str, body: RunIds, _admin: auth.User = Depends(auth.require_admin)):
+    """What deleting the selected runs would move, and which ids it would refuse (not a run of this collection, run 001
+    of an auto-created parent). Admin only; changes nothing."""
+    if not body.ids:
+        raise HTTPException(422, "select at least one run")
+    try:
+        return collection.runs_delete_preview(cid, body.ids)
+    except KeyError as e:
+        raise HTTPException(404, f"unknown collection {cid!r}") from e
+
+
+@app.post("/api/collections/{cid}/runs/delete")
+def delete_collection_runs(cid: str, body: DeleteRuns, admin: auth.User = Depends(auth.require_admin)):
+    """Delete selected runs of a collection: they move to the trash and leave its run list; the parent stays and each
+    removal is recorded with its reason (removed_runs). Needs confirm "delete N runs" (N = distinct ids) and a reason.
+    Admin only; 409 while the pipeline or a collection test runs; 422 and nothing moved for any id outside the
+    collection, run 001 of an auto-created parent, an empty list, a wrong confirm or a missing reason."""
+    try:
+        collection._read(cid)
+    except KeyError as e:
+        raise HTTPException(404, f"unknown collection {cid!r}") from e
+    _not_while_running()
+    _not_while_collection_test(cid)
+    n = len(dict.fromkeys(body.ids))
+    if body.confirm.strip() not in {f"delete {n} runs"} | ({"delete 1 run"} if n == 1 else set()):
+        raise HTTPException(422, f"type 'delete {n} runs' to confirm")
+    before = config.DATASET_ID
+    try:
+        return _deleted(collection.delete_runs(cid, body.ids, by=_by(admin), reason=body.reason), before)
+    except KeyError as e:
+        raise HTTPException(404, f"unknown collection {cid!r}") from e
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+def _trash_entry(eid):
+    try:
+        return trash.entry(eid)
+    except (KeyError, OSError, ValueError) as e:
+        raise HTTPException(404, f"unknown trash entry {eid!r}") from e
+
+
+def _trash_not_busy(m):
+    """409 while the pipeline runs, or a collection test runs on the entry's collection or a parent of its items."""
+    _not_while_running()
+    for cid in dict.fromkeys([m.get("cid")] + [(i.get("collection") or {}).get("id") for i in m.get("items") or []]):
+        if cid:
+            _not_while_collection_test(cid)
+
+
+@app.get("/api/admin/trash")
+def admin_trash(_admin: auth.User = Depends(auth.require_admin)):
+    """Every trash entry (newest first) with its size, how many items are still in it, and the trash's total disk
+    usage. Entries are kept until an admin purges them. Admin only."""
+    out = []
+    for m in trash.entries():
+        try:
+            size = trash.entry_bytes(m["eid"])
+        except KeyError:
+            continue
+        pending = [i["id"] for i in m.get("items") or [] if not i.get("restored_at")]
+        out.append(m | {"bytes": size, "pending_ids": pending, "pending": len(pending)})
+    return {"entries": out, "count": len(out), "total_bytes": trash.disk_usage()}
+
+
+@app.get("/api/admin/trash/{eid}")
+def admin_trash_entry(eid: str, _admin: auth.User = Depends(auth.require_admin)):
+    """One trash entry and a preview of restoring everything left in it: id conflicts, each run's parent status (live,
+    restored with this entry, or missing and which trash entry holds it), runs of the collection held in other
+    entries, warnings (owner missing, adopted prompt gone) and what would block the restore. Admin only."""
+    m = _trash_entry(eid)
+    try:
+        preview = trash.plan(eid)
+    except ValueError as e:
+        preview = {"blocked": [str(e)], "items": [], "warnings": [], "other_trash": [], "collection": None}
+    return {"entry": m, "bytes": trash.entry_bytes(eid), "preview": preview}
+
+
+@app.post("/api/admin/trash/{eid}/restore")
+def admin_trash_restore(eid: str, body: TrashRestore, admin: auth.User = Depends(auth.require_admin)):
+    """Restore items of a trash entry under their original ids (all, or `ids`). 409 and nothing moved when an id is in
+    use, a parent is full, or a run's parent is missing (the message names the trash entry holding it) unless
+    standalone=true. Never opens the restored session. Admin only; 409 while the pipeline or a collection test runs."""
+    m = _trash_entry(eid)
+    _trash_not_busy(m)
+    try:
+        return trash.restore(eid, ids=body.ids, standalone=body.standalone, by=_by(admin))
+    except trash.Conflict as e:
+        raise HTTPException(409, str(e)) from e
+    except KeyError as e:
+        raise HTTPException(404, f"unknown trash entry {eid!r}") from e
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.delete("/api/admin/trash/{eid}")
+def admin_trash_purge(eid: str, body: TrashPurge, admin: auth.User = Depends(auth.require_admin)):
+    """Remove a trash entry for good. Needs confirm equal to the entry id (422 otherwise); audited. Admin only; 409
+    while the pipeline or a collection test runs."""
+    m = _trash_entry(eid)
+    _trash_not_busy(m)
+    if body.confirm.strip() != eid:
+        raise HTTPException(422, "type the trash entry id to confirm")
+    try:
+        return trash.purge(eid, by=_by(admin))
+    except KeyError as e:
+        raise HTTPException(404, f"unknown trash entry {eid!r}") from e
+
+
 @app.get("/api/session", dependencies=NO_TESTER)
 def get_session():
     """The open session's memory (name, timestamps, form rows), or null."""
@@ -692,11 +872,18 @@ def copy_session(session_id: str, current_user: Optional[auth.User] = Depends(au
 
 @app.delete("/api/sessions/{session_id}", dependencies=NO_TESTER)
 def delete_session(session_id: str, current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
-    """Delete a saved session and everything in its folder. Closes it if it is open."""
+    """Delete a saved session: its folder moves to the trash (uploads/_trash/), restorable by an admin. A run of a
+    collection leaves its parent's run list. Closes it if it is open. Admin, or the brand that owns it."""
     _not_while_running()
     _check_session_access(session_id, current_user)
     try:
-        return dataset.delete_session(session_id)
+        mark = collection.live_mark(dataset._saved_session(session_id))
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from e
+    if mark:
+        _not_while_collection_test(mark["id"])
+    try:
+        return dataset.delete_session(session_id, by=_by(current_user))
     except ValueError as e:
         raise HTTPException(404, str(e)) from e
 

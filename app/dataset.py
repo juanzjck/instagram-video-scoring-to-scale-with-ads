@@ -724,9 +724,25 @@ def _copytree(src, dst):
     shutil.copytree(src, dst)
 
 
-def delete_session(session_id):
-    """Delete a saved session's folder for good: form, CSVs, clips, results, reviews, ground truth.
-    Deleting the open session closes it first, back to the clean state the app starts in."""
+def delete_session(session_id, by=None, reason=None):
+    """Delete a saved session: its folder moves to the trash (app/trash.py) as is, so an admin can restore it.
+    Deleting the open session closes it first, back to the clean state the app starts in. A run of a collection
+    leaves its parent's run list (collection.forget). by: {"user_id", "role"} of who deleted it, or None."""
+    from . import collection, trash                            # local: both import this module
+    folder = trash._session_folder(session_id)                 # ValueError for a malformed or unknown id
+    mark = collection.live_mark(_load_session(folder))
+    cid = mark["id"] if mark else None
+    m = trash.trash("session", [session_id], cid=cid, by=by, reason=reason,
+                    on_moved=(lambda sid, item, eid: collection.forget(cid, sid, by=by, reason=reason, eid=eid, item=item))
+                    if cid else None)
+    if m["failed"]:
+        raise OSError(m["failed"][0]["error"])
+    return list_sessions()
+
+
+def _rmtree_session(session_id):
+    """Remove a session folder for good. Internal undo only (collection.remove_run: a start that could not go ahead);
+    every user delete goes through delete_session and the trash."""
     folder = config.UPLOADS / str(session_id or "")
     if not config.DATASET_ID_RE.match(session_id or "") or not folder.is_dir() \
             or folder.resolve().parent != config.UPLOADS.resolve():
@@ -734,7 +750,6 @@ def delete_session(session_id):
     if config.DATA is not None and config.DATA.resolve() == folder.resolve():
         _activate(None)
     shutil.rmtree(folder)
-    return list_sessions()
 
 
 def reset():

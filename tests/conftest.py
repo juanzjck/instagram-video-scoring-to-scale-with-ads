@@ -88,11 +88,11 @@ def brand_adidas_client(brand_adidas_headers: dict[str, str]) -> TestClient:
 
 @pytest.fixture(autouse=True)
 def isolate_users_file(tmp_path, monkeypatch):
-    """Isolate users.json in a temp directory so tests mutating users never touch repo data."""
+    """Isolate users.json in a temp directory so tests never read or write the real data/users.json.
+    The temp file starts from the built-in seed users (auth._DEFAULT_SEED_USERS), not from the real file:
+    the real accounts belong to the user and must never be read, copied, stashed or changed by tests."""
     test_users_file = tmp_path / "users.json"
-    orig_users_file = config.ROOT / "data" / "users.json"
-    if orig_users_file.exists():
-        test_users_file.write_text(orig_users_file.read_text(encoding="utf-8"), encoding="utf-8")
+    test_users_file.write_text(json.dumps({"users": auth._DEFAULT_SEED_USERS}, indent=2), encoding="utf-8")
     monkeypatch.setattr(auth, "USERS_FILE", test_users_file)
 
 
