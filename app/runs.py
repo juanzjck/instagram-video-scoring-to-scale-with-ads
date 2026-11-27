@@ -162,17 +162,23 @@ def collection_next(run):
     return collection.next_index(mark["id"]) if mark else 2
 
 
+def _record(pid, llm, n_videos, extra, mode="full"):
+    """A new run record (status running). extra: n, vision_reused, repeat_of, started_by ({"user_id", "role"} or None),
+    job_id (the bulk job that ran it; recorded only when given)."""
+    by = extra.get("started_by") or {}
+    return {"n": extra["n"], "prompt_id": pid, "prompt_sha256": pv.get(pid)["sha256"], "provider": llm["provider"],
+            "model": llm["model"], "mode": mode, "started_at": _now(), "finished_at": None, "status": "running", "scored": 0,
+            "videos": n_videos, "errors": 0, "vision_reused": extra.get("vision_reused", False),
+            "repeat_of": extra.get("repeat_of", []), "started_by": by.get("user_id"), "started_by_role": by.get("role"),
+            **({"job_id": extra["job_id"]} if extra.get("job_id") else {})}
+
+
 def _start_job(pid, force, extra):
     """Record the run (status running) and start the job in the open session. False when a job is running.
     extra["started_by"] ({"user_id", "role"} or None) is who pressed Start; recorded as started_by / started_by_role."""
     sid, llm = config.DATASET_ID, config.llm_choice()
     videos = list(ingest.load_inputs()[0])
-    rec = {"n": extra["n"], "prompt_id": pid, "prompt_sha256": pv.get(pid)["sha256"], "provider": llm["provider"],
-           "model": llm["model"], "started_at": _now(), "finished_at": None, "status": "running", "scored": 0,
-           "videos": len(videos), "errors": 0, "vision_reused": extra.get("vision_reused", False),
-           "repeat_of": extra.get("repeat_of", []),
-           "started_by": (extra.get("started_by") or {}).get("user_id"),
-           "started_by_role": (extra.get("started_by") or {}).get("role")}
+    rec = _record(pid, llm, len(videos), extra)
 
     def finish(job):
         vs = job.get("videos") or {}
@@ -258,3 +264,142 @@ def _start_child(p, force, started_by=None):
             collection.discard_if_empty(cid)
         raise
     return {"session_id": child, "created_child": True, "run": rec}
+
+
+# ---------------------------------------------------------------- session-pinned runs (bulk jobs, FEAT-018)
+#
+# run_for_session() runs a full pipeline run for any saved session without opening it: every read and write goes
+# through config.pinned(<that session's paths>) the way a jobs.py thread does, and dataset._activate is never called,
+# so the open session (and whoever is looking at it) is untouched. It runs synchronously in the caller's thread;
+# the caller (the bulk job runner) must already own the one-job slot (jobs.running() is True for its own job), so
+# no Start pipeline / iteration can run beside it. It does not touch jobs._state: progress goes to `progress`.
+
+MODES = ("full",)                      # score-only runs live in app/score_only.py and write no run record
+
+
+def _session_run(sid):
+    """(session.json, its run: recorded, else inferred, else None) of `sid`. Call inside pinned(sid's paths)."""
+    s = _read(sid)
+    return s, (s.get("run") or infer())
+
+
+def _set_session_llm(sid, llm):
+    _patch(sid, lambda s: s.__setitem__("llm", {"provider": llm["provider"], "model": llm["model"]}))
+
+
+def run_for_session(sid, prompt_id, provider, model, started_by=None, force=False, mode="full", cancel=None,
+                    progress=None, job_id=None):
+    """One full pipeline run of session `sid` with (prompt_id, provider, model), pinned to that session.
+    Returns {"session_id", "created_child", "run"}: the session that was run (sid, or the new child) and its final
+    run record (status "done", or "partial" when a video failed or the run was cancelled).
+
+    Same choice as Start pipeline, without asking:
+      - no run yet                          -> runs in place, run 001;
+      - unfinished run, same prompt + model -> resumes it in place (scored videos come from the cache);
+      - unfinished run, other prompt/model  -> a new child run (the unfinished run is left as it is);
+      - completed run                       -> a new child run (collection.ensure_for / add_run); vision features are
+                                               copied only when provider + model equal those of the run it branches from.
+    The run record carries mode and started_by / started_by_role ({"user_id", "role"} of who started the bulk job).
+    The session that runs is switched to (provider, model) in its session.json "llm"; the source of a child is not.
+
+    cancel: optional zero-argument callable, checked before the run starts and before each video. Once it returns
+    true no further video is started (the one in progress always finishes, its caches are kept); the record is
+    written with status "partial" and cancelled=True, so the next run_for_session with the same setup resumes it.
+    Cancelled before anything was written: returns None and creates nothing.
+    progress: optional callable(video_id, fields) with fields like {"state": "scoring"} / {"state": "done",
+    "verdict": ...} / {"state": "error", "error": ...}, for the caller's own status (e.g. a bulk job's snapshot).
+    It is called pinned to the session that runs, so config.DATASET_ID there names it (sid or the new child).
+    job_id: the bulk job running it, recorded on the run record as "job_id".
+    """
+    if mode not in MODES:
+        raise ValueError(f"mode {mode!r}: a pinned run is one of {', '.join(MODES)}")
+    if prompt_id == pv.BASELINE:
+        raise ValueError("P5 is scored in an iteration, not in a pipeline run")
+    pv.get(prompt_id)                                          # KeyError for an unknown id
+    if provider not in config.LLM_PROVIDERS:
+        raise ValueError(f"unknown provider {provider!r}")
+    llm = config.resolve_llm({"provider": provider, "model": model})
+    if cancel and cancel():
+        return None
+    with config.pinned(config.session_paths(sid)):            # ValueError for an unknown session
+        _, run = _session_run(sid)
+    if run is None or (not _completed(run) and _same_setup(run, prompt_id, llm)):
+        target, created, extra = sid, False, {"n": (run or {}).get("n", 1), "started_by": started_by}
+        with config.pinned(config.session_paths(sid)):
+            _set_session_llm(sid, llm)
+    else:
+        target, extra = _pinned_child(sid, run, prompt_id, llm, started_by)
+        created = True
+    extra["job_id"] = job_id
+    with config.pinned(config.session_paths(target)):
+        rec = _run_pinned(target, prompt_id, llm, force, mode, extra, cancel, progress)
+    return {"session_id": target, "created_child": created, "run": rec}
+
+
+def _pinned_child(src, run, pid, llm, started_by):
+    """A new child run of `src` (pinned: never opened). Returns (child id, run-record extra). Undone on failure."""
+    cid, made = collection.ensure_for(src)
+    child = None
+    try:
+        keep = llm if (run.get("provider"), run.get("model")) == (llm["provider"], llm["model"]) else None
+        child, index = collection.add_run(cid, src, keep)
+        repeat = [i for i, c, r in collection.run_records(cid) if c != child and _same_setup(r, pid, llm)]
+        with config.pinned(config.session_paths(child)):
+            _set_session_llm(child, llm)
+    except BaseException:
+        if child:
+            collection.remove_run(cid, child)
+        if made:
+            collection.discard_if_empty(cid)
+        raise
+    return child, {"n": index, "vision_reused": bool(keep), "repeat_of": repeat, "started_by": started_by}
+
+
+def _run_pinned(sid, pid, llm, force, mode, extra, cancel, progress):
+    """Record the run, process every video in this thread, then write the final record (always: never left running)."""
+    note = progress or (lambda vid, fields: None)
+    videos = list(ingest.load_inputs()[0])
+    rec = _record(pid, llm, len(videos), extra, mode)
+    _patch(sid, lambda s: s.__setitem__("run", rec))
+    scored = errors = 0
+    cancelled = False
+    try:
+        for vid in videos:
+            if cancel and cancel():
+                cancelled = True
+                break
+            try:
+                pipeline.process(vid, force=force, progress=lambda step, vid=vid: note(vid, {"state": step}), prompt_id=pid)
+                verdict = (pipeline.load(vid, pv.stage(pid)) or {}).get("verdict")
+                scored += bool(verdict)
+                note(vid, {"state": "done", "verdict": verdict})
+            except Exception as e:                             # one bad video must not stop the rest
+                errors += 1
+                note(vid, {"state": "error", "error": f"{type(e).__name__}: {e}"})
+    finally:
+        done = scored == len(videos) and errors == 0 and not cancelled
+        final = dict(rec, finished_at=_now(), scored=scored, errors=errors, status="done" if done else "partial")
+        if cancelled:
+            final["cancelled"] = True
+        _patch(sid, lambda s: s.__setitem__("run", final))
+    return final
+
+
+def recover_orphans():
+    """Server startup: a run record still "running" has no job behind it any more (the process stopped mid-run), so it
+    becomes "partial" (resumable by Start pipeline or a bulk job). The session of a job alive in this process is
+    skipped. Returns the session ids changed."""
+    live = jobs.snapshot()
+    busy = live.get("session_id") if live.get("running") else None
+    out = []
+    for f in sorted(config.UPLOADS.iterdir()) if config.UPLOADS.is_dir() else []:
+        if not (f.is_dir() and config.DATASET_ID_RE.match(f.name) and (f / dataset.SESSION_FILE).is_file()) or f.name == busy:
+            continue
+        try:
+            run = _read(f.name).get("run")
+        except (OSError, ValueError):
+            continue
+        if isinstance(run, dict) and run.get("status") == "running":
+            _patch(f.name, lambda s: s.__setitem__("run", dict(s["run"], status="partial", interrupted_at=_now())))
+            out.append(f.name)
+    return out

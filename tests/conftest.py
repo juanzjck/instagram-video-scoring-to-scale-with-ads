@@ -128,7 +128,7 @@ def cleanup_test_sessions():
 @pytest.fixture(autouse=True)
 def auto_auth_for_legacy_tests(request: pytest.FixtureRequest):
     """Automatically authenticate legacy tests as Admin, while preserving strict auth in test_auth_rbac_offline."""
-    if any(k in request.module.__name__ for k in ("test_auth_rbac", "test_auth_login_ui", "test_user_management", "test_mandated_prompt", "test_normal_user_pipeline", "test_blind_review", "test_admin_session_parity")):
+    if any(k in request.module.__name__ for k in ("test_auth_rbac", "test_auth_login_ui", "test_user_management", "test_mandated_prompt", "test_normal_user_pipeline", "test_blind_review", "test_admin_session_parity", "test_collection_auth")):
         yield
         return
 

@@ -377,3 +377,15 @@ p.bad, ul.bad, span.bad { color: var(--danger); font-weight: 600; }
 .trash-purge input { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font: inherit; min-width: 280px; }
 .warn-list { color: var(--warn); font-size: 13px; }
 .recap-lang { display: inline-flex; gap: 8px; align-items: center; margin: 8px 0 12px; font-size: 13px; }
+/* bulk run panel (admin, FEAT-018) on a parent's Dashboard */
+.br-panel { margin: 12px 0 16px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-mint); }
+.br-panel h4 { margin: 0 0 4px; }
+.br-selbar { align-items: center; margin-top: 10px; }
+.br-sessions { max-height: 220px; overflow-y: auto; margin: 6px 0 10px; padding: 6px 10px; background: var(--bg-card);
+  border: 1px solid var(--border); border-radius: 8px; }
+.br-sess { display: block; padding: 3px 0; font-size: 13px; }
+.br-sess .hint { margin: 0; }
+.br-settings { align-items: end; flex-wrap: wrap; }
+.br-confirm { display: block; margin: 8px 0; font-weight: 600; color: var(--warn); }
+.br-detail { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+#br-jobs tr.current td { background: var(--bg-card); }

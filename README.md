@@ -272,6 +272,31 @@ engineer proposals, questions to the user, and a new version saved only after co
 .venv/bin/python scripts/prompt_evidence.py --out /tmp/evidence [--source <session>] [--prompts P6,P6.2] [--samples 3]
 ```
 
+### Bulk runs (admin, Dashboard)
+
+An admin can run one setup over several sessions from the **Bulk run** panel at the top of a collection's
+Dashboard (`#/collections/<id>`; any saved session can be ticked, that collection's runs are ticked by default).
+The setup is a P6-family prompt (P5 refused: it is the fixed baseline), a provider + model, and a mode:
+
+- **Full**: one run per session through `runs.run_for_session` (same rules as *Start pipeline*: first run in
+  place, a partial run with the same setup resumes, a completed run gets a new child; vision is reused only when
+  provider + model match). Runs pinned to that session, so the admin's open session never changes. The run
+  record carries `mode`, `started_by` and `job_id`.
+- **Score-only**: `app/score_only.py` (shared with `scripts/score_only.py`) scores the cached `pipeline.summary()`
+  input with the session's cached vision features for the chosen provider + model. No vision, Whisper or ffmpeg
+  call, no session copy, and the session's own caches and run record are not touched. Answers go to
+  `uploads/_bulk/<job_id>/<session_id>/answers.jsonl` and are evaluated against the session's locked ground truth.
+  If any video lacks those features, the start is refused (409) and the videos are listed; run Full first.
+
+*Preview* (`GET /api/bulk/plan`, no model call, writes nothing) shows vision / scoring calls, disk, missing
+features and blocking issues. Paid providers (anthropic, openai, gemini) need an explicit confirm; `claude_code`
+and `ollama` do not. A bulk job shares the one-job slot with *Start pipeline* and iterations (409 when busy),
+runs sessions one after another, can be cancelled between videos, and stops as `partial` on a provider error or
+usage limit. State is saved in `uploads/_bulk/<job_id>/job.json`; a job or run left `running` by a restart is
+marked `partial` at startup, and *Resume* redoes only what is missing. All `/api/bulk*` routes are admin only:
+`GET /api/bulk/plan`, `POST /api/bulk`, `POST /api/bulk/cancel`, `GET /api/bulk`, `GET /api/bulk/{job_id}`,
+`POST /api/bulk/{job_id}/resume`. Progress shows in `GET /api/pipeline/status` under `bulk`.
+
 ## Runs
 
 A **run** is one pipeline execution with a fixed prompt version, provider and model, recorded in `session.json` under
