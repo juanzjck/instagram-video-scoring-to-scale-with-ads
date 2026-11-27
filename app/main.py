@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from . import activity, auth, collection, config, dataset, evaluate, export, fetch, genmedia, guard, ingest, iterations, jobs, llm, pipeline, recap, runs, scoring, trash
 from . import prompt_versions as pv
+from . import score_only as so
 from .config import STATIC
 
 
@@ -101,6 +102,19 @@ class StartIteration(BaseModel):
     prompt_id: str
     force: bool = False                             # re-score even when an answer for this exact prompt is cached
     note: str = ""
+
+
+class BulkStart(BaseModel):
+    session_ids: list[str] = Field(default_factory=list)
+    prompt_id: str
+    provider: str
+    model: Optional[str] = None
+    mode: str = "full"                 # "full" | "score_only"
+    confirm: bool = False              # required for paid providers (anthropic, openai, gemini)
+
+
+class BulkResume(BaseModel):
+    confirm: bool = False
 
 
 class NewCollection(BaseModel):
@@ -1267,6 +1281,134 @@ def pipeline_status(current_user: Optional[auth.User] = Depends(auth.get_current
     return snap
 
 
+# ---------------------------------------------------------------- bulk runs (FEAT-018, admin only; app/jobs.py)
+
+def _bulk_ids(session_ids):
+    """?session_ids=a&session_ids=b or ?session_ids=a,b"""
+    return [x.strip() for v in session_ids or [] for x in v.split(",") if x.strip()]
+
+
+def _bulk_plan(session_ids, prompt_id, provider, model, mode):
+    try:
+        return jobs.bulk_plan(session_ids, prompt_id, provider, model, mode)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+def _bulk_gate(plan, confirm, what="start"):
+    """409 unless the plan may run now: no job running, no missing features (score_only), confirm for a paid provider."""
+    if jobs.running():
+        raise HTTPException(409, {"message": "a job is running; wait for it to finish", "code": "busy"})
+    missing = {b["session_id"]: b["videos"] for b in plan["blocking"] if b["code"] == "missing_features"}
+    if missing:
+        raise HTTPException(409, {"message": "score-only needs cached vision features for the chosen provider + model; "
+                                             "run the full pipeline on these first", "code": "missing_features",
+                                  "missing": missing})
+    if plan["confirm_required"] and not confirm:
+        raise HTTPException(409, {"message": f"{plan['settings']['provider']} is a paid API: {what} again with "
+                                             f"confirm=true", "code": "confirm_required", "preview": plan})
+
+
+@app.get("/api/bulk/plan")
+def bulk_plan(session_ids: list[str] = Query(default=[]), prompt_id: str = "", provider: str = "",
+              model: Optional[str] = None, mode: str = "full", _admin: auth.User = Depends(auth.require_admin)):
+    """What a bulk job would do: per session the action (first / resume / child, or score_only), model calls (vision
+    unless reused + one scoring per video), missing features (score_only), disk for new child runs; totals, paid flag,
+    confirm text and blocking issues. No model call, nothing written. 422 for invalid settings."""
+    return _bulk_plan(_bulk_ids(session_ids), prompt_id, provider, model, mode)
+
+
+@app.get("/api/bulk")
+def bulk_jobs(_admin: auth.User = Depends(auth.require_admin)):
+    """Every bulk job, newest first: {job_id, status, settings, created_at, finished_at, runs_total, runs_done}."""
+    return [{"job_id": j["job_id"], "status": j.get("status"), "settings": j.get("settings"),
+             "created_at": j.get("created_at"), "finished_at": j.get("finished_at"),
+             "cancelled": j.get("cancelled"), "stop_error": j.get("stop_error"),
+             "runs_total": len(j.get("sessions") or {}),
+             "runs_done": sum(1 for e in (j.get("sessions") or {}).values() if e.get("status") == "done")}
+            for j in jobs.list_jobs()]
+
+
+@app.post("/api/bulk")
+def bulk_start(body: BulkStart, admin: auth.User = Depends(auth.require_admin)):
+    """Start one bulk job over body.session_ids (sequential, in the background; poll GET /api/pipeline/status).
+    422: invalid settings (no / unknown session, bad mode, P5 / unknown prompt, unknown or unconfigured provider).
+    409: a job is running; score_only with missing features ({missing: {session: [videos]}}); a paid provider without
+    confirm ({preview: <plan>}). Returns {job_id, job (job.json), status (the snapshot)}."""
+    plan = _bulk_plan(body.session_ids, body.prompt_id, body.provider, body.model, body.mode)
+    _bulk_gate(plan, body.confirm)
+    try:
+        job = jobs.start_bulk(body.session_ids, body.prompt_id, body.provider, body.model, body.mode,
+                              started_by=_by(admin))
+    except jobs.BulkMissingFeatures as e:
+        raise HTTPException(409, {"message": str(e), "code": "missing_features", "missing": e.missing}) from e
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    if job is False:
+        raise HTTPException(409, {"message": "a job is running; wait for it to finish", "code": "busy"})
+    return {"job_id": job["job_id"], "job": job, "status": jobs.snapshot()}
+
+
+@app.post("/api/bulk/cancel")
+def bulk_cancel(_admin: auth.User = Depends(auth.require_admin)):
+    """Stop the running bulk job after the video in progress (it ends partial, resumable). 409 when none runs."""
+    if not jobs.cancel_bulk():
+        raise HTTPException(409, "no bulk job is running")
+    return {"cancelled": True, "status": jobs.snapshot()}
+
+
+@app.get("/api/bulk/{job_id}")
+def bulk_job(job_id: str, _admin: auth.User = Depends(auth.require_admin)):
+    """A job's job.json plus "running" and, per session, "evaluation" (score_only: score_only.evaluate_answers on the
+    session's locked ground truth, metrics None when not available) or "run" (full: the run record of the session
+    that ran). 404 for an unknown job."""
+    try:
+        job = jobs.read_job(job_id)
+    except KeyError:
+        raise HTTPException(404, f"unknown bulk job {job_id!r}") from None
+    live = jobs.snapshot()
+    job["running"] = bool(live["running"] and (live.get("bulk") or {}).get("job_id") == job_id)
+    for sid, e in (job.get("sessions") or {}).items():
+        if job["settings"]["mode"] == "score_only":
+            try:
+                e["evaluation"] = so.evaluate_answers(job_id, sid)
+            except (so.ScoreOnlyError, OSError, ValueError) as err:
+                e["evaluation"] = {"session_id": sid, "metrics": None, "why": str(err)}
+        else:
+            target = e.get("target_session")
+            f = config.UPLOADS / target / dataset.SESSION_FILE if target and config.DATASET_ID_RE.match(target) else None
+            e["run"] = json.loads(f.read_text(encoding="utf-8")).get("run") if f and f.is_file() else None
+    return job
+
+
+@app.post("/api/bulk/{job_id}/resume")
+def bulk_resume(job_id: str, body: Optional[BulkResume] = None, admin: auth.User = Depends(auth.require_admin)):
+    """Run a partial job again: done sessions are skipped, score_only skips answered videos, a full run resumes its own
+    run (cached videos make no call). 404 unknown job; 422 its prompt / provider is no longer usable; 409 complete,
+    running, a job is running, missing features, or a paid provider without confirm (with preview)."""
+    try:
+        job = jobs.read_job(job_id)
+    except KeyError:
+        raise HTTPException(404, f"unknown bulk job {job_id!r}") from None
+    s = job["settings"]
+    if job.get("status") == "done":
+        raise HTTPException(409, {"message": f"{job_id} is complete; start a new job", "code": "complete"})
+    todo = [sid for sid in s["session_ids"] if (job["sessions"].get(sid) or {}).get("status") != "done"]
+    plan = _bulk_plan(todo or s["session_ids"], s["prompt_id"], s["provider"], s["model"], s["mode"])
+    _bulk_gate(plan, (body or BulkResume()).confirm, "resume")
+    try:
+        out = jobs.resume_bulk(job_id, started_by=_by(admin))
+    except jobs.BulkMissingFeatures as e:
+        raise HTTPException(409, {"message": str(e), "code": "missing_features", "missing": e.missing}) from e
+    except jobs.BulkConflict as e:
+        raise HTTPException(409, {"message": str(e), "code": "conflict"}) from e
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    if out is False:
+        raise HTTPException(409, {"message": "a job is running; wait for it to finish", "code": "busy"})
+    return {"job_id": job_id, "job": out, "status": jobs.snapshot()}
+
+
 @app.get("/api/health")
 def health():
     return {"ok": True, "llm": config.llm_choice(), "model": config.llm_choice()["model"], "videos": len(ingest.load_inputs()[0]),
@@ -1613,7 +1755,11 @@ def create_prompt(body: PromptVersion, _user: auth.User = Depends(auth.require_a
 
 @app.delete("/api/prompts/{prompt_id}")
 def delete_prompt(prompt_id: str, _user: auth.User = Depends(auth.require_admin)):
-    """Remove a version from the library. 409 while a run is in progress or a session has it active."""
+    """Remove a version from the library. 409 while a run is in progress, a queued / running bulk job scores with it,
+    or a session has it active."""
+    using = jobs.bulk_using_prompt(prompt_id)
+    if using:
+        raise HTTPException(409, f"bulk job {', '.join(using)} uses {prompt_id}; wait for it to finish")
     _pv(lambda: pv.delete(prompt_id))
     return pv.listing()
 

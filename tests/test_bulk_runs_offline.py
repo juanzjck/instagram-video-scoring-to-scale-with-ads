@@ -18,7 +18,8 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config, fetch, ingest, jobs, llm, media, pipeline, prompts, runs, vision
+from app import auth, config, fetch, ingest, jobs, llm, media, pipeline, prompts, runs, vision
+from app.auth import Role, User
 from app import prompt_versions as pv
 from app import score_only as so
 from app.main import _lifespan, app
@@ -274,3 +275,278 @@ def test_open_session_unchanged_after_bulk(env):
     assert config.current_paths()["DATASET_ID"] == OPEN and config._session_value("id") == OPEN
     assert _digest(env.up / OPEN) == before_open
     assert _sj(S1)["run"]["model"] == OTHER["model"] and _sj(S2)["run"]["model"] == OTHER["model"]
+
+
+# ---------------------------------------------------------------- TASK-8-05: the API
+
+@pytest.fixture
+def real_auth():
+    """Strict auth for this test: drop the conftest auto-admin override (restored afterwards). Real Bearer tokens
+    against the conftest temp users file, never data/users.json."""
+    saved = dict(app.dependency_overrides)
+    for d in (auth.get_current_user, auth.get_current_user_optional, auth.require_admin):
+        app.dependency_overrides.pop(d, None)
+    yield
+    app.dependency_overrides.clear()
+    app.dependency_overrides.update(saved)
+
+
+def _client(user=None):
+    if user is None:
+        return TestClient(app)
+    return TestClient(app, headers={"Authorization": f"Bearer {auth.create_access_token(user)}"})
+
+
+def _tree(folder):
+    """Every path (files and folders) under folder with the file hashes: 'writes nothing' means this is unchanged."""
+    return {str(p.relative_to(folder)): (hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else "dir")
+            for p in sorted(folder.rglob("*"))}
+
+
+def _body(**kw):
+    return {"session_ids": [S1, S2], "prompt_id": "P6", "provider": "claude_code", "model": "claude-opus-5-5",
+            "mode": "full"} | kw
+
+
+def _plan_q(**kw):
+    b = _body(**kw)
+    return {"session_ids": b["session_ids"], "prompt_id": b["prompt_id"], "provider": b["provider"],
+            "model": b["model"], "mode": b["mode"]}
+
+
+ADMIN = User(id="user_admin", email="admin@partgram.ai", name="Admin", role=Role.ADMIN)
+BRAND = User(id="user_nike", email="brand@nike.la", name="Nike", role=Role.BRAND, brand_name="Nike")
+TESTER = User(id="user_tester_x", email="tester@partgram.ai", name="Tess", role=Role.TESTER)
+
+
+def test_bulk_non_admin_403_and_writes_nothing(env, real_auth):
+    pv.listing()                                                                    # the prompt library exists already
+    before = _tree(env.up)
+    for user in (BRAND, TESTER):
+        c = _client(user)
+        assert c.get("/api/bulk/plan", params=_plan_q()).status_code == 403
+        assert c.post("/api/bulk", json=_body(confirm=True)).status_code == 403
+        assert c.post("/api/bulk/cancel").status_code == 403
+        assert c.get("/api/bulk").status_code == 403
+        assert c.get("/api/bulk/bulk-x").status_code == 403
+        assert c.post("/api/bulk/bulk-x/resume", json={}).status_code == 403
+    assert _tree(env.up) == before and not (env.up / "_bulk").exists()
+    assert env.msgs.calls == [] and env.calls["vision"] == [] and not jobs.running()
+    r = _client(ADMIN).get("/api/bulk/plan", params=_plan_q())                      # admin is let through
+    assert r.status_code == 200, r.text
+
+
+def test_bulk_unauthenticated_401(env, real_auth):
+    pv.listing()
+    before = _tree(env.up)
+    c = _client(None)
+    assert c.get("/api/bulk/plan", params=_plan_q()).status_code == 401
+    assert c.post("/api/bulk", json=_body(confirm=True)).status_code == 401
+    assert c.post("/api/bulk/cancel").status_code == 401
+    assert c.get("/api/bulk").status_code == 401
+    assert c.get("/api/bulk/bulk-x").status_code == 401
+    assert c.post("/api/bulk/bulk-x/resume", json={}).status_code == 401
+    assert _tree(env.up) == before and env.msgs.calls == []
+
+
+def test_bulk_validation_422(env):
+    c = TestClient(app)
+    pv.listing()
+    before = _tree(env.up)
+    bad = [_body(prompt_id="P6.99"), _body(prompt_id="P5"), _body(prompt_id="../x"), _body(session_ids=[S1, "nope"]),
+           _body(session_ids=["../etc"]), _body(session_ids=[]), _body(mode="fast"), _body(mode="auto"),
+           _body(provider="openai", model="gpt-x"), _body(provider="nope")]
+    for b in bad:
+        r = c.post("/api/bulk", json=b | {"confirm": True})
+        assert r.status_code == 422, (b, r.text)
+        r = c.get("/api/bulk/plan", params={k: v for k, v in b.items()})
+        assert r.status_code == 422, (b, r.text)
+    assert "not configured" in c.post("/api/bulk", json=_body(provider="openai", model="m", confirm=True)).json()["detail"]
+    assert c.post("/api/bulk", json={"session_ids": [S1]}).status_code == 422          # prompt / provider missing
+    assert _tree(env.up) == before and env.msgs.calls == [] and not jobs.running()
+
+
+def test_paid_provider_requires_confirm(env):
+    c = TestClient(app)
+    pv.listing()
+    before = _tree(env.up)
+    r = c.post("/api/bulk", json=_body(provider="anthropic", mode="score_only"))
+    assert r.status_code == 409
+    d = r.json()["detail"]
+    assert d["code"] == "confirm_required" and d["preview"]["paid"] is True
+    assert d["preview"]["calls"] == {"vision": 0, "scoring": 6, "total": 6} and "paid API" in d["preview"]["confirm_text"]
+    assert _tree(env.up) == before and env.msgs.calls == []
+    r = c.post("/api/bulk", json=_body(provider="anthropic", mode="score_only", confirm=True))
+    assert r.status_code == 200, r.text
+    jobs.wait_bulk(10)
+    assert jobs.read_job(r.json()["job_id"])["status"] == "done" and len(env.msgs.calls) == 6
+    # claude_code and ollama: no confirm needed
+    for provider in ("claude_code", "ollama"):
+        p = c.get("/api/bulk/plan", params=_plan_q(provider=provider, model="m1")).json()
+        assert p["paid"] is False and p["confirm_required"] is False and p["execution_mode"] == "local_machine"
+    calls = []
+    import app.llm as _llm
+    orig = _llm._ADAPTERS["claude_code"]
+    _llm._ADAPTERS["claude_code"] = lambda model, content, *a: (calls.append(model) or
+                                                               {"text": REPLY, "input_tokens": 1, "output_tokens": 1,
+                                                                "stop_reason": "end_turn"})
+    try:
+        r = c.post("/api/bulk", json=_body(session_ids=[S1], provider="claude_code", model="claude-opus-5-5"))
+        assert r.status_code == 200, r.text
+        jobs.wait_bulk(10)
+    finally:
+        _llm._ADAPTERS["claude_code"] = orig
+    assert jobs.read_job(r.json()["job_id"])["status"] == "done" and calls == ["claude-opus-5-5"] * 3
+
+
+def test_plan_writes_nothing_calls_no_model(env):
+    c = TestClient(app)
+    pv.listing()                                                                    # library init is not the plan's write
+    # S2 has a completed run on another model: a full plan makes a child there, with vision re-run
+    s = _sj(S2)
+    s["run"] = {"n": 1, "prompt_id": "P6", "provider": OTHER["provider"], "model": OTHER["model"], "status": "done",
+                "scored": 3, "videos": 3, "errors": 0}
+    (env.up / S2 / "session.json").write_text(json.dumps(s))
+    (env.up / S1 / "runs" / "v3" / "llm" / pipeline.llm_slug(CHOICE) / "features.json").unlink()
+    before = _tree(env.up)
+    full = c.get("/api/bulk/plan", params=_plan_q(provider="anthropic")).json()
+    by = {x["session_id"]: x for x in full["sessions"]}
+    assert by[S1]["action"] == "first" and (by[S1]["vision_calls"], by[S1]["scoring_calls"]) == (1, 3)
+    assert by[S2]["action"] == "child" and by[S2]["vision_reused"] is False and by[S2]["vision_calls"] == 3
+    assert by[S2]["disk_bytes"] > 0 and by[S1]["disk_bytes"] == 0 and full["disk_bytes"] == by[S2]["disk_bytes"]
+    assert full["calls"] == {"vision": 4, "scoring": 6, "total": 10} and full["paid"] and full["can_start"]
+    assert full["settings"]["prompt_sha256"] == pv.get("P6")["sha256"] and "10 model calls" in full["confirm_text"]
+    so_plan = c.get("/api/bulk/plan", params=_plan_q(provider="anthropic", mode="score_only")).json()
+    assert so_plan["calls"]["vision"] == 0 and so_plan["can_start"] is False
+    assert so_plan["blocking"] == [{"code": "missing_features", "session_id": S1, "videos": ["v3"],
+                                    "message": so_plan["blocking"][0]["message"]}]
+    assert _tree(env.up) == before
+    assert env.msgs.calls == [] and env.calls["vision"] == [] and env.calls["forbidden"] == 0
+    # start refuses score_only with missing features before any call, listing session / video ids
+    r = c.post("/api/bulk", json=_body(provider="anthropic", mode="score_only", confirm=True))
+    assert r.status_code == 409 and r.json()["detail"]["missing"] == {S1: ["v3"]}
+    assert _tree(env.up) == before and env.msgs.calls == []
+
+
+def test_full_mode_vision_per_video_and_run_record_fields(env):
+    c = TestClient(app)
+    r = c.post("/api/bulk", json=_body(provider="anthropic", model=OTHER["model"], confirm=True))
+    assert r.status_code == 200, r.text
+    jobs.wait_bulk(10)
+    jid = r.json()["job_id"]
+    assert sorted((s, v) for s, v, _ in env.calls["vision"]) == [(s, v) for s in (S1, S2) for v in VIDEOS]
+    assert {m for _, _, m in env.calls["vision"]} == {OTHER["model"]} and env.calls["forbidden"] == 0
+    assert {c_["model"] for c_ in env.msgs.calls} == {OTHER["model"]} and len(env.msgs.calls) == 6
+    for req in env.msgs.calls:
+        assert not {"temperature", "top_p", "top_k"} & set(req["kwargs"])          # no sampling parameters
+    sha = pv.get("P6")["sha256"]
+    for sid in (S1, S2):
+        run = _sj(sid)["run"]
+        assert (run["prompt_id"], run["prompt_sha256"], run["provider"], run["model"], run["mode"]) == \
+            ("P6", sha, "anthropic", OTHER["model"], "full")
+        assert (run["started_by"], run["started_by_role"], run["job_id"], run["status"]) == ("user_admin", "admin", jid, "done")
+        for v in VIDEOS:
+            assert (env.up / sid / "runs" / v / "llm" / pipeline.llm_slug(OTHER) / "score_p6.json").is_file()
+    j = c.get(f"/api/bulk/{jid}").json()
+    assert j["status"] == "done" and j["running"] is False and j["started_by"] == {"user_id": "user_admin", "role": "admin"}
+    assert j["settings"] == {"session_ids": [S1, S2], "prompt_id": "P6", "prompt_sha256": sha, "provider": "anthropic",
+                             "model": OTHER["model"], "mode": "full"}
+    assert j["sessions"][S1]["run"]["job_id"] == jid and j["sessions"][S1]["run_n"] == 1
+    # rule guard in code: v2 (< 48 h) and v3 (reach blank) end DEFER_TO_HUMAN, model verdict kept
+    with config.pinned(config.session_paths(S1)):
+        for v in ("v2", "v3"):
+            sc = json.loads((env.up / S1 / "runs" / v / "llm" / pipeline.llm_slug(OTHER) / "score_p6.json").read_text())
+            assert sc["verdict"] == "DEFER_TO_HUMAN" and sc["model_verdict"] == "SCALE"
+    assert c.get("/api/bulk").json()[0]["job_id"] == jid
+    assert c.get("/api/bulk/bulk-nope").status_code == 404
+
+
+def test_model_switch_never_reuses_other_model_cache(env):
+    c = TestClient(app)
+    c.post("/api/bulk", json=_body(session_ids=[S1], provider="anthropic", model=CHOICE["model"], confirm=True))
+    jobs.wait_bulk(10)
+    assert env.calls["vision"] == [] and len(env.msgs.calls) == 3                  # same model: cached features reused
+    assert _sj(S1)["run"]["status"] == "done"
+    env.msgs.calls.clear()
+    r = c.post("/api/bulk", json=_body(session_ids=[S1], provider="anthropic", model=OTHER["model"], confirm=True))
+    jobs.wait_bulk(10)
+    jid = r.json()["job_id"]
+    j = jobs.read_job(jid)
+    child = j["sessions"][S1]["target_session"]
+    assert child != S1 and j["sessions"][S1]["created_child"] is True and j["sessions"][S1]["run_n"] == 2
+    assert [(s, v) for s, v, _ in env.calls["vision"]] == [(child, v) for v in VIDEOS]   # vision re-run on the new model
+    assert {x["model"] for x in env.msgs.calls} == {OTHER["model"]} and len(env.msgs.calls) == 3
+    crun = _sj(child)["run"]
+    assert crun["vision_reused"] is False and crun["model"] == OTHER["model"] and crun["job_id"] == jid
+    for v in VIDEOS:
+        llm_dirs = sorted(p.name for p in (env.up / child / "runs" / v / "llm").iterdir())
+        assert llm_dirs == [pipeline.llm_slug(OTHER)]                              # nothing of the other model copied
+    assert _sj(S1)["run"]["model"] == CHOICE["model"]                              # the source keeps its own run
+    assert config.current_paths()["DATASET_ID"] == OPEN
+
+
+def test_p5_and_ground_truth_bytes_unchanged(env):
+    c = TestClient(app)
+    p5 = {f: (ROOT / "app" / f).read_bytes() for f in ("p5_template.txt", "flatten.py")}
+    gt = {sid: (env.up / sid / "ground_truth.csv").read_bytes() for sid in (S1, S2)}
+    locks = {sid: _sj(sid)["ground_truth"] for sid in (S1, S2)}
+    c.post("/api/bulk", json=_body(provider="anthropic", mode="score_only", confirm=True)); jobs.wait_bulk(10)
+    r = c.post("/api/bulk", json=_body(provider="anthropic", model=OTHER["model"], confirm=True)); jobs.wait_bulk(10)
+    assert all(e["status"] == "done" for e in jobs.read_job(r.json()["job_id"])["sessions"].values())
+    assert {f: (ROOT / "app" / f).read_bytes() for f in p5} == p5
+    assert {sid: (env.up / sid / "ground_truth.csv").read_bytes() for sid in gt} == gt
+    assert {sid: _sj(sid)["ground_truth"] for sid in locks} == locks
+    assert not list(env.up.glob("*/runs/*/llm/*/score_p5.json"))                    # P5 is never scored in bulk
+    config.activate(S1)                                                             # ground truth edits still refused
+    rows = [{"video_id": "v1", "expected_verdict": "DO_NOT_SCALE"}]
+    assert c.put("/api/ground-truth", json={"rows": rows}).status_code == 409
+    config.activate(OPEN)
+
+
+def test_prompt_delete_409_while_bulk_uses_it(env):
+    c = TestClient(app)
+    pid = pv.create("P6", prompts.P6.replace("--- End of examples ---", "TUNED\n--- End of examples ---"))["id"]
+    env.msgs.gate = threading.Event()
+    r = c.post("/api/bulk", json=_body(prompt_id=pid, provider="anthropic", mode="score_only", confirm=True))
+    assert r.status_code == 200, r.text
+    assert env.msgs.entered.wait(5)
+    d = c.delete(f"/api/prompts/{pid}")
+    assert d.status_code == 409 and r.json()["job_id"] in d.json()["detail"]
+    assert any(v["id"] == pid for v in pv.listing()["versions"])
+    env.msgs.gate.set()
+    jobs.wait_bulk(10)
+    assert c.delete(f"/api/prompts/{pid}").status_code == 200                      # free again once the job is over
+    # a job.json left queued / running (no thread yet) also blocks the delete
+    pid2 = pv.create("P6", prompts.P6 + "\nX")["id"]
+    jid = "bulk-20260404-000000-000005"
+    (env.up / "_bulk" / jid).mkdir(parents=True)
+    (env.up / "_bulk" / jid / "job.json").write_text(json.dumps({"job_id": jid, "status": "queued",
+                                                                 "settings": {"prompt_id": pid2}, "sessions": {}}))
+    assert c.delete(f"/api/prompts/{pid2}").status_code == 409
+
+
+def test_cancel_endpoint_and_status_block(env):
+    c = TestClient(app)
+    assert c.post("/api/bulk/cancel").status_code == 409                           # nothing running
+    env.msgs.gate = threading.Event()
+    r = c.post("/api/bulk", json=_body(provider="anthropic", mode="score_only", confirm=True))
+    assert env.msgs.entered.wait(5)
+    assert c.post("/api/bulk", json=_body(provider="anthropic", mode="score_only", confirm=True)).status_code == 409
+    x = c.post("/api/bulk/cancel")
+    assert x.status_code == 200 and x.json()["status"]["bulk"]["cancel_requested"] is True
+    env.msgs.gate.set()
+    jobs.wait_bulk(10)
+    jid = r.json()["job_id"]
+    j = c.get(f"/api/bulk/{jid}").json()
+    assert j["status"] == "partial" and j["cancelled"] is True and j["sessions"][S1]["evaluation"]["answered"] == 1
+    assert j["sessions"][S2]["evaluation"]["answered"] == 0 and j["sessions"][S2]["evaluation"]["metrics"] is None
+    r2 = c.post(f"/api/bulk/{jid}/resume", json={})
+    assert r2.status_code == 409 and r2.json()["detail"]["code"] == "confirm_required"
+    r2 = c.post(f"/api/bulk/{jid}/resume", json={"confirm": True})
+    assert r2.status_code == 200, r2.text
+    jobs.wait_bulk(10)
+    j = c.get(f"/api/bulk/{jid}").json()
+    assert j["status"] == "done" and len(env.msgs.calls) == 6
+    assert j["sessions"][S1]["evaluation"]["metrics"]["expected_verdict"]["n"] == 3
+    assert c.post(f"/api/bulk/{jid}/resume", json={"confirm": True}).status_code == 409
+    assert c.post("/api/bulk/bulk-nope/resume", json={}).status_code == 404
