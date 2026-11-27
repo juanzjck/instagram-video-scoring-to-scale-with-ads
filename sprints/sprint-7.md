@@ -4,7 +4,7 @@
 - **Sprint Goal:** Make every user delete recoverable via one trash helper: admins delete a whole collection (FEAT-015) or selected runs of one collection with a recorded reason (FEAT-016), and restore or purge anything from an admin Trash screen (FEAT-017), without ever breaking locked ground truth or evaluation audit trails.
 - **Features:** FEAT-015, FEAT-016, FEAT-017
 - **Branch:** `sprint/sprint-7` (branched from `develop`, merges to `develop` only; never merge to `main`/`master`)
-- **Last Updated:** 2026-11-27T00:02:51.423706+00:00
+- **Last Updated:** 2026-11-27T00:11:58.002288+00:00
 
 ## Tasks Breakdown
 
@@ -13,7 +13,7 @@
 | **TASK-7-01** | FEAT-017 | Trash core: app/trash.py, soft single-session delete, parent pruning | `senior-ai-system-developer` | `dev_complete` | `app/trash.py`, `app/dataset.py`, `app/collection.py`, `app/runs.py`, `app/main.py`, `tests/test_trash_restore_offline.py` |
 | **TASK-7-02** | FEAT-015 | Delete whole collection: preview + DELETE route via trash | `senior-ai-system-developer` | `dev_complete` | `app/collection.py`, `app/main.py`, `tests/test_collection_delete_permissions_offline.py` |
 | **TASK-7-03** | FEAT-016 | Bulk-delete selected runs: preview, reason, removed_runs record | `senior-ai-system-developer` | `dev_complete` | `app/collection.py`, `app/main.py`, `tests/test_collection_bulk_delete_offline.py` |
-| **TASK-7-04** | FEAT-017 | Trash restore and purge + admin trash routes | `senior-ai-system-developer` | `pending` | `app/trash.py`, `app/collection.py`, `app/main.py`, `tests/test_trash_restore_offline.py` |
+| **TASK-7-04** | FEAT-017 | Trash restore and purge + admin trash routes | `senior-ai-system-developer` | `dev_complete` | `app/trash.py`, `app/collection.py`, `app/main.py`, `tests/test_trash_restore_offline.py` |
 | **TASK-7-05** | FEAT-016 | UI: delete collection and bulk-delete runs | `senior-ai-system-developer` | `pending` | `app/static/app.js`, `app/static/style.css`, `tests/test_sessions_ui.py` |
 | **TASK-7-06** | FEAT-017 | UI: admin Trash screen | `senior-ai-system-developer` | `pending` | `app/static/app.js`, `app/static/index.html`, `app/static/style.css`, `tests/test_sessions_ui.py` |
 | **TASK-7-07** | FEAT-017 | Regression sweep, invariants, codemap, live smoke | `senior-ai-system-developer` | `pending` | `tests/`, `documentation/CODEBASE_MAP.md` |
@@ -78,7 +78,7 @@
 ---
 
 ### TASK-7-04: Trash restore and purge + admin trash routes
-- **Status:** `pending`
+- **Status:** `dev_complete`
 - **Description:** trash.restore(eid, ids=None, standalone=False): rename back to original ids (409 if taken, nothing changed); collection entry restores collection folder first then selected members; run re-appended to existing parent children at original index (409 if MAX_CHILDREN); parent missing -> 409 naming trash entry holding it unless standalone=true (drop collection marker); mark removed_runs entry restored_at/restored_by; never activate; hold _eval_lock; return recomputed GT sha; warn if adopted prompt version no longer exists. trash.purge(eid): rmtree only on resolved path under _trash, audit line. Routes require_admin + 409 while job/collection test runs: GET /api/admin/trash (entries + disk usage), GET /api/admin/trash/{eid}, POST /api/admin/trash/{eid}/restore {ids?, standalone?}, DELETE /api/admin/trash/{eid} {confirm: eid}. No auto-purge.
 
 #### Acceptance Criteria
@@ -94,6 +94,8 @@
 - tests/test_trash_restore_offline.py::test_restore_id_conflict_409_nothing_changed
 - tests/test_trash_restore_offline.py::test_purge_typed_confirm_permanent_and_audited
 - tests/test_trash_restore_offline.py::test_trash_routes_permissions_409_and_traversal
+
+**Dev Notes:** trash.plan(eid, ids=None, standalone=False) preview {collection{id,action,conflict}, items[{id,name,index,action,conflict,parent{id,status live|restored_with_entry|missing,held_by,full}}], other_trash[{id,eid}], blocked[], warnings[{id,code owner_missing|prompt_missing,message}]}; trash.restore(eid, ids, standalone, by) under collection._eval_lock then trash._lock, all checks first (trash.Conflict -> 409), collection folder first, run back at run-number order in live parent, run 001 of auto parent -> source_is_run, removed_runs marked restored (never erased), standalone -> former_collection, never activates; returns {restored, collection_restored, results, ground_truth{sid:{sha256,recorded_sha256,match}}, warnings, other_trash, entry_removed, manifest}; fully restored entry folder removed, final manifest kept in the restore audit line. trash.purge(eid, by): resolved path must be directly under trash root, audited. disk_usage(), entry_bytes(). Routes require_admin: GET /api/admin/trash {entries[+bytes,pending,pending_ids],count,total_bytes}, GET /api/admin/trash/{eid} {entry,bytes,preview}, POST /api/admin/trash/{eid}/restore {ids?,standalone?}, DELETE /api/admin/trash/{eid} {confirm=eid}; 404 -> 409 (job/collection test, POST/DELETE only) -> 422. Tests: tests/test_trash_restore_offline.py (+7). Full suite 419 passed, 2 xfailed.
 
 ---
 
