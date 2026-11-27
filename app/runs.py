@@ -105,7 +105,7 @@ def _label(pid, llm):
 def _siblings():
     """[(index, session id, run record)] of the open session's collection, recorded runs only."""
     s = json.loads((config.DATA / dataset.SESSION_FILE).read_text(encoding="utf-8"))
-    mark = s.get("collection")
+    mark = collection.live_mark(s)                             # an orphan marker (parent deleted) counts as no collection
     if not mark:
         return [(1, s["id"], s.get("run"))] if s.get("run") else []
     return collection.run_records(mark["id"])
@@ -158,7 +158,7 @@ def plan(prompt_id=None):
 def collection_next(run):
     """The index the next child of this session's collection gets (2 when it is not in one yet)."""
     s = json.loads((config.DATA / dataset.SESSION_FILE).read_text(encoding="utf-8"))
-    mark = s.get("collection")
+    mark = collection.live_mark(s)                             # parent deleted: Start makes a new parent, this is run 001
     return collection.next_index(mark["id"]) if mark else 2
 
 

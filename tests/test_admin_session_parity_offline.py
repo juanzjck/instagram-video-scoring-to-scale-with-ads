@@ -1,8 +1,9 @@
 """Offline tests for Admin Superuser Session Lifecycle Parity (TASK-2-04 / FEAT-002)."""
 
 import io
+import shutil
 import pytest
-from app import auth, config, dataset
+from app import auth, config, dataset, trash
 
 VALID_CAMPAIGN_CSV = b"""campaign_id,brand,brand_category,target_cac,brief,created_at
 nike_parity_2026,Nike,Sportswear,25.0,Promote running shoes,2026-09-01T00:00:00
@@ -104,3 +105,9 @@ def test_admin_copy_and_delete_brand_session(admin_client, brand_nike_client):
     # Admin deletes copy
     del_res = admin_client.delete(f"/api/sessions/{new_sess_id}")
     assert del_res.status_code == 200
+    # FEAT-017: the delete is soft, the copy now sits in the trash instead of being removed
+    assert not (config.UPLOADS / new_sess_id).exists()
+    entry = next(m for m in trash.entries() if [i["id"] for i in m["items"]] == [new_sess_id])
+    assert (trash.root() / entry["eid"] / "sessions" / new_sess_id / "session.json").is_file()
+    assert entry["deleted_by"]["role"] == "admin"
+    shutil.rmtree(trash.root() / entry["eid"])                  # this test's own throwaway entry in the real uploads/
