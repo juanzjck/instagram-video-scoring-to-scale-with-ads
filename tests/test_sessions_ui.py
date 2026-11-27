@@ -860,3 +860,224 @@ console.log('OK');
 """)
     out = subprocess.run(["node", str(t), str(STATIC / "app.js")], capture_output=True, text=True)
     assert out.stdout.strip().endswith("OK"), out.stdout + out.stderr
+
+
+def test_collection_delete_and_bulk_run_delete_ui(tmp_path):
+    """FEAT-015/016: an admin gets 'Delete collection' (preview, typed name) and per-run checkboxes with a sticky bulk
+    bar (preview incl. refused ids, typed 'delete N runs', required reason); run 001 of an auto-created parent has no
+    checkbox; brands and testers see none of it. Removed runs show with their reasons; text is escaped."""
+    js = _static("app.js")
+    assert "/api/collections/${encodeURIComponent(cid)}/delete-preview" in js
+    assert "/api/collections/${encodeURIComponent(cid)}/runs/delete-preview" in js
+    assert "/api/collections/${encodeURIComponent(cid)}/runs/delete`" in js and "confirm_name" in js
+    group = js[js.index("function collectionGroup"):js.index("function sessionItem")]
+    assert "data-delete-collection" in group and "isAdminUser()" in group and "bulkBar(cid)" in group
+    assert "An admin can recover it from the trash." in js                       # brand single-delete text
+    assert "This cannot be undone" not in js[js.index("async function askDeleteSession"):js.index("// --- Collection delete")]
+    oc = js[js.index("async function openCollection"):js.index("function collectionMenu")]
+    assert "collectionDashboard(r, opts)" in oc and "admin ? api(base)" in oc
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    t = tmp_path / "t.js"
+    t.write_text(r"""
+const src = require('fs').readFileSync(process.argv[2], 'utf8');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const label = (v) => (v ? v.replaceAll('_', ' ') : '—');
+const chip = (v) => `<span class="chip ${v ? esc(v) : 'muted'}">${esc(v ? label(v) : 'not scored')}</span>`;
+const localTime = (iso) => (iso ? 'T' : '');
+const assigneeControl = () => '';
+const CSS = { escape: (s) => s };
+let currentUser = {role: 'admin'};
+const state = {userNames: {u1: 'Ann <b>'}, openSessions: new Set(), openCollections: new Set(), sessionNames: {}, session: {id: 'r2'}, view: 'home'};
+let calls = [], homes = 0, refreshed = 0;
+const renderHome = async () => { homes++; }; const refreshSessionList = async () => { refreshed++; };
+const loadForm = async () => {}; const clearForm = () => {}; const openCollection = async () => {};
+const main = { querySelectorAll: () => [], querySelector: () => null };
+const $ = () => null;
+const cut = (a, b) => src.slice(src.indexOf(a), src.indexOf(b));
+eval(cut('function delDialog', '// Admin only: who owns') + cut('const isAdminUser', 'async function loadUserNames')
+  + cut('function sessionList', '// Open a session and land') + cut('function collectionDashboard', '// Every run')
+  + ';globalThis.F = {collectionGroup, collectionDashboard, collDeleteBody, runsDeleteBody, removedRunsBlock, bulkBar, askDeleteRuns, askDeleteCollection}');
+const ok = (x, m) => { if (!x) { console.log('FAIL ' + m); process.exit(1); } };
+const kid = (id, i) => ({id, name: 'run ' + i, collection: {id: 'c1', index: i, name: 'C'}, rows: {}, videos_in_form: 1, scored: 0, decisions: 0, recaps: 0});
+const kids = () => [kid('src', 1), kid('r2', 2), kid('r3', 3)];
+const meta = {id: 'c1', name: 'C', source: 'src', source_is_run: true, removed_count: 1,
+  removed_runs: [{session_id: 'r4', name: 'run 4', index: 4, by: {user_id: 'u1', role: 'admin'}, at: '2026', reason: '<img src=x>'}]};
+// admin: delete button, checkboxes except run 001, select all, bar hidden while nothing is selected
+let h = F.collectionGroup('c1', kids(), meta);
+ok(h.includes('data-delete-collection="c1"'), 'delete collection button');
+ok(h.includes('data-run-sel="r2"') && h.includes('data-run-sel="r3"') && !h.includes('data-run-sel="src"'), 'no checkbox on run 001');
+ok(h.includes('data-run-selall="c1"') && /data-bulk-bar="c1"\s+hidden/.test(h), 'select all + hidden bar');
+ok(h.includes('1 run removed') && h.includes('&lt;img src=x&gt;') && !h.includes('<img') && h.includes('Ann &lt;b&gt; (admin)'), 'removed runs escaped');
+// explicit parent: source is not a run, every child selectable
+ok(F.collectionGroup('c1', [kid('r2', 2)], {...meta, source_is_run: false, source: 'other'}).includes('data-run-sel="r2"'), 'explicit parent');
+ok(!/data-run-sel=|data-delete-collection/.test(F.collectionGroup('c1', kids(), undefined)), 'no record: no boxes');
+state.runSel.c1 = new Set(['r2', 'r3']);
+ok(/2 selected<\/span> ·/.test(F.bulkBar('c1')) && F.bulkBar('c1').includes('data-delete-runs="c1"') && !/hidden/.test(F.bulkBar('c1')), 'bar shows N selected');
+ok(F.collectionGroup('c1', kids(), meta).includes('data-run-selall="c1" checked'), 'select all checked');
+// dashboard
+const r = {name: 'C', evaluated: 2, failed: 0, aggregate: {}, removed_count: 1, removed_runs: meta.removed_runs,
+  runs: [{id: 'src', name: 'a', llm: {}, scored: 0, videos: 1, error: null, verdict_accuracy: {}},
+         {id: 'r2', name: 'b', llm: {}, scored: 0, videos: 1, error: null, verdict_accuracy: {}}]};
+h = F.collectionDashboard(r, {admin: true, cid: 'c1', source: 'src', source_is_run: true});
+ok(h.includes('data-run-sel="r2"') && !h.includes('data-run-sel="src"') && h.includes('data-bulk-bar="c1"') && h.includes('1 run removed'), 'dashboard admin');
+h = F.collectionDashboard(r);
+ok(!h.includes('data-run-sel') && !h.includes('data-bulk-bar') && h.includes('1 run removed'), 'dashboard non-admin');
+// brands and testers: nothing
+for (const role of ['brand', 'tester']) {
+  currentUser = {role};
+  h = F.collectionGroup('c1', kids(), meta);
+  ok(!/data-run-sel|data-delete-collection|data-bulk-bar|data-run-selall/.test(h), role + ' sees no controls');
+  ok(F.bulkBar('c1') === '', role + ' no bar');
+}
+currentUser = {role: 'admin'};
+// previews
+const cp = {id: 'c1', name: 'C <x>', source: 'src', source_action: 'deleted', open_now: true, running: false,
+  members: [{id: 'src', index: 1, name: 'n', owner_id: null, ground_truth_locked: true, decisions: null, iterations: 2, open_now: true, assignees: []}]};
+h = F.collDeleteBody(cp);
+ok(h.includes('it is deleted too') && h.includes('open campaign') && h.includes('C &lt;x&gt;') && h.includes('decisions: not available') && h.includes('run 001'), 'collection preview');
+ok(F.collDeleteBody({...cp, source_action: 'kept', open_now: false}).includes('it is kept'), 'source kept');
+const rp = {id: 'c1', name: 'C', confirm: 'delete 2 runs', open_now: true, running: false, stale_report: true, removed_count: 0,
+  runs: [{id: 'r2', index: 2, name: 'b', decisions: 0, iterations: 0}, {id: 'r3', index: 3, name: 'c', decisions: 1, iterations: 0}],
+  refused: [{id: 'src', reason: 'run 001 is the source <b>'}]};
+h = F.runsDeleteBody(rp);
+ok(h.includes('delete 2 runs') && h.includes('id="del-reason"') && h.includes('run 001 is the source &lt;b&gt;') && h.includes('snapshot'), 'runs preview');
+// bulk delete flow: only previewed runs are sent, typed confirm and reason are required, open session reset
+const els = {};
+const mk = (id) => (els[id] ||= {id, value: '', disabled: false, textContent: '', h: {}, addEventListener(tp, f) { this.h[tp] = f; }, focus() {}});
+const dlg = {innerHTML: '', closed: false, querySelector: (s) => mk(s), showModal() {}, close() { this.closed = true; }};
+delDialog = () => dlg;
+api = async (path, opts = {}) => { calls.push([path, opts]);
+  if (path.endsWith('/runs/delete-preview')) return rp;
+  if (path.endsWith('/runs/delete')) return {trash_eid: 'e1', moved: ['r2', 'r3'], failed: [], closed_open_session: true};
+  throw new Error('unexpected ' + path); };
+state.runSel.c1 = new Set(['r2', 'r3', 'src']);
+(async () => {
+  await F.askDeleteRuns('c1');
+  ok(JSON.parse(calls[0][1].body).ids.length === 3, 'preview gets the selection');
+  const go = els['#del-go'], name = els['#del-name'], reason = els['#del-reason'];
+  name.value = 'delete 2 runs'; name.h.input();
+  ok(go.disabled, 'reason required');
+  reason.value = 'bad clips'; reason.h.input();
+  ok(!go.disabled, 'enabled with confirm + reason');
+  name.value = 'delete 3 runs'; name.h.input(); ok(go.disabled, 'wrong confirm');
+  name.value = 'delete 2 runs'; name.h.input();
+  await els['#delform'].h.submit({preventDefault() {}});
+  const body = JSON.parse(calls[1][1].body);
+  ok(calls[1][0] === '/api/collections/c1/runs/delete' && body.ids.join() === 'r2,r3' && body.confirm === 'delete 2 runs' && body.reason === 'bad clips', 'delete body');
+  ok(dlg.closed && state.session === null && homes === 1 && !state.runSel.c1.has('r2'), 'open session reset and selection pruned');
+  console.log('OK');
+})().catch((e) => { console.log('FAIL ' + e.stack); process.exit(1); });
+""")
+    out = subprocess.run(["node", str(t), str(STATIC / "app.js")], capture_output=True, text=True)
+    assert out.stdout.strip().endswith("OK"), out.stdout + out.stderr
+
+
+def test_trash_screen_admin_only_and_actions(tmp_path):
+    """FEAT-017: a top-level Trash tab (#/trash) hidden for non-admins like Prompts; renderTrash lists entries with kind,
+    names, who, when, reason, size and total disk usage; an entry shows conflicts, parent status, held_by, warnings and
+    other_trash; Restore sends the ticked ids (standalone when the parent is missing) and shows the 409 message; Purge
+    needs the typed entry id. Blanks render 'not available'; all text is escaped."""
+    html, js = _static("index.html"), _static("app.js")
+    top = html.split('id="session-tabs"', 1)[0]
+    assert re.search(r'id="tab-trash"[^>]*\bhidden\b', top)
+    assert 'if (location.hash === "#/trash") { if (state.view !== "trash") openTrash(); return; }' in js
+    assert "if (tabTrash) tabTrash.hidden = !isAdmin;" in js and "if (tabTrash) tabTrash.hidden = true;" in js
+    assert '$("#tab-trash")?.addEventListener("click", () => openTrash());' in js
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    t = tmp_path / "t.js"
+    t.write_text(r"""
+const src = require('fs').readFileSync(process.argv[2], 'utf8');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const localTime = (iso) => (iso ? 'T' : '');
+let currentUser = {role: 'admin'};
+const state = {userNames: {u1: 'Ann'}, sessionNames: {}, view: 'trash'};
+let homes = 0, calls = [];
+const renderHome = async () => { homes++; }; const setView = (v) => { state.view = v; }; const loadUserNames = async () => {};
+const sessionList = () => '';
+const els = {};
+const mk = (id) => (els[id] ||= {id, value: '', disabled: false, textContent: '', h: {}, dataset: {}, addEventListener(tp, f) { this.h[tp] = f; }});
+let boxes = [];
+const main = { innerHTML: '', querySelector: (s) => (s === '[data-trash-purge]' ? mk(s) : null), querySelectorAll: (s) => (s === '[data-trash-item]' ? boxes : []) };
+const $ = (s) => (s === '#session-list' ? null : mk(s));
+let api;
+const cut = (a, b) => src.slice(src.indexOf(a), src.indexOf(b));
+eval(cut('const NA = ', 'function runCheckbox') + cut('const isAdminUser', 'async function loadUserNames')
+  + cut('// --- Admin Trash (FEAT-017)', '// --- end Admin Trash')
+  + ';globalThis.F = {trashList, trashDetail, renderTrash, restoreTrash, purgeTrash, openTrash, fmtBytes}');
+const ok = (x, m) => { if (!x) { console.log('FAIL ' + m); process.exit(1); } };
+const list = {count: 2, total_bytes: 3 * 1048576, entries: [
+  {eid: 'E1-c1', kind: 'runs', deleted_by: {user_id: 'u1', role: 'admin'}, deleted_at: '2026', reason: '<script>x</script>', cid: 'c1',
+   collection_snapshot: {name: 'Coll <i>'}, items: [{id: 's1', name: 'Run <b>'}], pending: 1, bytes: 2048},
+  {eid: 'E2-s2', kind: 'session', deleted_by: null, deleted_at: null, reason: null, items: [{id: 's2', name: null}], pending: null, bytes: null}]};
+const detail = {entry: {eid: 'E1-c1', kind: 'runs', cid: 'c1', deleted_by: null, reason: null, collection_snapshot: {name: 'Coll'},
+    items: [{id: 's1', name: 'Run <b>', restored_at: null}, {id: 's0', name: 'old', restored_at: '2026'}]}, bytes: 2048,
+  preview: {eid: 'E1-c1', kind: 'runs', collection: {id: null, action: null, conflict: false},
+    items: [{id: 's1', name: 'Run <b>', index: 2, action: 'restore', conflict: true, parent: {id: 'c1', status: 'missing', held_by: 'E0-c1', full: false}}],
+    other_trash: [{id: 's9', eid: 'E9-c1'}], blocked: ['the parent collection c1 of s1 is missing; trash entry E0-c1 holds it'],
+    warnings: [{id: 's1', code: 'owner_missing', message: 'owner u9 no longer exists <x>'}]}};
+api = async (path, opts = {}) => { calls.push([path, opts]);
+  if (path === '/api/admin/trash') return list;
+  if (path === '/api/admin/trash/E1-c1') return detail;
+  if (path.endsWith('/restore')) { const e = new Error('the parent collection c1 of s1 is missing; trash entry E0-c1 holds it: restore that entry first'); e.status = 409; throw e; }
+  if (opts.method === 'DELETE') return {eid: 'E1-c1', bytes: 2048, ids: ['s1']};
+  return []; };
+(async () => {
+  // list
+  let h = F.trashList(list);
+  ok(h.includes('<b>3.0 MB</b>') && h.includes('2 entries') && h.includes('2.0 KB'), 'usage');
+  ok(h.includes('Runs of a collection') && h.includes('collection Coll &lt;i&gt;, Run &lt;b&gt;') && h.includes('Ann (admin)'), 'list row');
+  ok(h.includes('&lt;script&gt;') && !/<script|Run <b>|Coll <i>/.test(h), 'escaped');
+  ok(h.includes('data-trash-open="E2-s2"') && (h.match(/not available/g) || []).length >= 4 && !/undefined|null|NaN/.test(h), 'blanks');
+  ok(F.trashList({entries: [], count: 0, total_bytes: 0}).includes('The trash is empty'), 'empty');
+  // detail
+  h = F.trashDetail(detail);
+  ok(h.includes('data-trash-item="s1"') && h.includes('id already in use') && h.includes('missing') && h.includes('held by trash entry <code>E0-c1</code>'), 'parent status + conflict');
+  ok(h.includes('Restore as standalone') && h.includes('data-standalone="1"') && h.includes('owner_missing') && h.includes('&lt;x&gt;'), 'standalone + warnings');
+  ok(h.includes('<code>s9</code> in <code>E9-c1</code>') && h.includes('Already restored: old') && h.includes('run 002'), 'other trash + restored');
+  ok(!/Run <b>|undefined|null|NaN/.test(h) && h.includes('Run &lt;b&gt;') && h.includes('not available'), 'detail clean');
+  ok(!F.trashDetail({...detail, preview: {...detail.preview, items: [{...detail.preview.items[0], parent: {id: 'c1', status: 'live'}}]}}).includes('Restore as standalone'), 'no standalone when parent live');
+  // render as admin, with the entry open
+  state.trashEid = 'E1-c1';
+  await F.renderTrash();
+  ok(main.innerHTML.includes('id="trash-detail"') && calls.some(([p]) => p === '/api/admin/trash/E1-c1'), 'renders entry');
+  // restore: ticked ids, standalone flag, 409 message shown
+  boxes = [{checked: true, dataset: {trashItem: 's1'}}, {checked: false, dataset: {trashItem: 's3'}}];
+  await F.restoreTrash('E1-c1', true, {disabled: false});
+  const rb = JSON.parse(calls.find(([p]) => p.endsWith('/restore'))[1].body);
+  ok(rb.ids.join() === 's1' && rb.standalone === true, 'restore body');
+  ok(els['#trash-detail-msg'].textContent.includes('Not restored') && els['#trash-detail-msg'].textContent.includes('E0-c1'), '409 message');
+  // a successful restore refreshes the session/collection lists and closes an emptied entry
+  const api409 = api;
+  api = async (path, opts = {}) => (path.endsWith('/restore')
+    ? (calls.push([path, opts]), {restored: ['s1'], collection_restored: false, results: [{id: 's1', ok: true}],
+       ground_truth: {s1: {match: true}}, warnings: [], entry_removed: true})
+    : path === '/api/collections' ? (calls.push([path]), [{id: 'c1'}]) : api409(path, opts));
+  calls = [];
+  await F.restoreTrash('E1-c1', false, {});
+  ok(state.trashEid === null && calls.some(([p]) => p === '/api/collections') && state.collections?.[0]?.id === 'c1', 'lists refreshed');
+  ok(els['#trash-msg'].textContent.includes('Restored 1 session') && els['#trash-msg'].textContent.includes('s1 unchanged'), 'restore message');
+  api = api409; state.trashEid = 'E1-c1';
+  // purge needs the typed id
+  calls = [];
+  els['#trash-purge-name'].value = 'nope';
+  await F.purgeTrash('E1-c1', {});
+  ok(!calls.length, 'no purge without typed id');
+  els['#trash-purge-name'].value = 'E1-c1';
+  await F.purgeTrash('E1-c1', {});
+  const pc = calls.find(([, o]) => o.method === 'DELETE');
+  ok(pc && pc[0] === '/api/admin/trash/E1-c1' && JSON.parse(pc[1].body).confirm === 'E1-c1' && state.trashEid === null, 'purge');
+  // brands and testers never reach the trash: home, no API call
+  for (const role of ['brand', 'tester']) {
+    currentUser = {role}; calls = []; const before = homes;
+    await F.renderTrash(); await F.openTrash();
+    ok(homes === before + 2 && !calls.length, role + ' bounced home');
+  }
+  console.log('OK');
+})().catch((e) => { console.log('FAIL ' + e.stack); process.exit(1); });
+""")
+    out = subprocess.run(["node", str(t), str(STATIC / "app.js")], capture_output=True, text=True)
+    assert out.stdout.strip().endswith("OK"), out.stdout + out.stderr

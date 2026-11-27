@@ -249,8 +249,36 @@ async function copySession(btn) {
   } catch (e) { btn.disabled = false; if (msg) msg.textContent = `Not copied: ${e.message}`; }
 }
 
-// Deleting a session is for good, so it goes through a modal that lists what is lost and asks
-// for the campaign's name to be typed.
+// Deleting a session moves it to the trash (an admin can restore it), so it goes through a modal that lists
+// what goes and asks for the campaign's name to be typed.
+function delDialog() {
+  let dlg = $("#deldlg");
+  if (!dlg) {
+    dlg = document.createElement("dialog");
+    dlg.id = "deldlg"; dlg.className = "vdlg deldlg";
+    dlg.addEventListener("click", (ev) => { if (ev.target === dlg || ev.target.closest("[data-delclose]")) dlg.close(); });
+    document.body.append(dlg);
+  }
+  return dlg;
+}
+
+// After a delete moved sessions to the trash: forget them, and when the open campaign was one of them go back to the
+// empty start (it was closed server-side); else refresh what is on screen. home: the screen shown is gone (a deleted
+// collection's dashboard), so land on Sessions.
+async function afterRemoved(ids, closed, home = false) {
+  for (const id of ids || []) {
+    state.openSessions.delete(id);
+    for (const sel of Object.values(state.runSel)) sel.delete(id);
+  }
+  if (closed || (ids || []).includes(state.session?.id)) {
+    state.session = null; await loadForm(); clearForm(); state.videoId = null; state.card = null;
+    return renderHome();
+  }
+  if (home) return renderHome();
+  if (state.view === "coll" && state.coll) return openCollection(state.coll.cid, state.coll.tab);
+  return refreshSessionList();
+}
+
 async function askDeleteSession(id) {
   const list = await api("/api/sessions").catch(() => []);
   const x = list.find((s) => s.id === id);
@@ -266,24 +294,19 @@ async function askDeleteSession(id) {
     x.ground_truth?.locked_at ? "the locked ground truth" : x.ground_truth?.draft_rows ? "the ground-truth draft" : null,
   ].filter(Boolean);
   const current = x.id === state.session?.id;
-  let dlg = $("#deldlg");
-  if (!dlg) {
-    dlg = document.createElement("dialog");
-    dlg.id = "deldlg"; dlg.className = "vdlg deldlg";
-    dlg.addEventListener("click", (ev) => { if (ev.target === dlg || ev.target.closest("[data-delclose]")) dlg.close(); });
-    document.body.append(dlg);
-  }
+  const dlg = delDialog();
   dlg.innerHTML = `<form method="dialog" class="vdlg-in" id="delform">
     <h3 style="margin:0">Delete “${esc(x.name)}”?</h3>
-    <p class="warn-text" style="margin:0">This cannot be undone. The folder <code>uploads/${esc(x.id)}/</code> is removed with everything in it:</p>
+    <p class="warn-text" style="margin:0">The folder <code>uploads/${esc(x.id)}/</code> moves to the trash with everything in it:</p>
     <ul style="margin:0">${lost.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>
+    <p class="hint" style="margin:0">It disappears from your sessions. An admin can recover it from the trash.</p>
     ${current ? '<p class="hint" style="margin:0">It is the open campaign: the app closes it first.</p>' : ""}
     <label>Type <b>${esc(x.name)}</b> to confirm
       <input type="text" id="del-name" autocomplete="off" aria-label="Campaign name to confirm"></label>
     <p class="msg" id="del-msg" style="margin:0"></p>
     <div class="row" style="justify-content:flex-end">
       <button type="button" class="btn ghost small" data-delclose>Cancel</button>
-      <button type="submit" class="btn danger small" id="del-go" disabled>Delete for good</button></div></form>`;
+      <button type="submit" class="btn danger small" id="del-go" disabled>Delete session</button></div></form>`;
   const input = dlg.querySelector("#del-name"), go = dlg.querySelector("#del-go");
   input.addEventListener("input", () => { go.disabled = input.value.trim() !== x.name.trim(); });
   dlg.querySelector("#delform").addEventListener("submit", async (ev) => {
@@ -291,17 +314,181 @@ async function askDeleteSession(id) {
     if (go.disabled) return;
     go.disabled = true;
     try {
-      await api(`/api/sessions/${encodeURIComponent(x.id)}`, { method: "DELETE" });
+      const res = await api(`/api/sessions/${encodeURIComponent(x.id)}`, { method: "DELETE" });
       dlg.close();
-      state.openSessions.delete(x.id);
-      if (current) {                         // the open campaign is gone: back to the empty start
-        state.session = null; await loadForm(); clearForm(); state.videoId = null; state.card = null;
-        await renderHome();
-      } else await refreshSessionList();
+      await afterRemoved([x.id], current || !!res?.closed_open_session);
     } catch (e) { go.disabled = false; dlg.querySelector("#del-msg").textContent = `Not deleted: ${e.message}`; }
   });
   dlg.showModal();
   input.focus();
+}
+
+// --- Collection delete and bulk run delete (FEAT-015, FEAT-016), admin only -----------------------------------
+// state.runSel: collection id -> Set of selected run ids. Run 001 of an auto-created parent (source_is_run) is the
+// collection's source and can only go with the whole collection, so it never gets a checkbox.
+state.runSel = {};
+const runSel = (cid) => (state.runSel[cid] ||= new Set());
+const NA = "not available";
+const runNo = (i) => (i == null ? NA : `run ${String(i).padStart(3, "0")}`);
+const isSourceRun = (id, c) => !!c?.source_is_run && id === c?.source;
+const whoLabel = (by) => (by?.user_id ? `${ownerLabel(by.user_id)}${by.role ? ` (${by.role})` : ""}` : NA);
+
+function runCheckbox(cid, id, c) {
+  if (!isAdminUser()) return "";
+  if (isSourceRun(id, c)) return '<span class="run-sel-none" title="Run 001 is the source: delete the whole collection instead"></span>';
+  return `<input type="checkbox" class="run-sel" data-run-sel="${esc(id)}" data-cid="${esc(cid)}"
+    ${runSel(cid).has(id) ? "checked" : ""} aria-label="Select run ${esc(id)}">`;
+}
+
+function selectAllBox(cid, ids) {
+  if (!isAdminUser() || !ids.length) return "";
+  const all = ids.every((id) => runSel(cid).has(id));
+  return `<label class="hint run-selall"><input type="checkbox" data-run-selall="${esc(cid)}" ${all ? "checked" : ""}> Select all runs</label>`;
+}
+
+function bulkBar(cid) {
+  if (!isAdminUser()) return "";
+  const n = runSel(cid).size;
+  return `<div class="bulk-bar" data-bulk-bar="${esc(cid)}" ${n ? "" : "hidden"}><span>${n} selected</span> ·
+    <button class="btn danger small" data-delete-runs="${esc(cid)}" ${state.job?.running ? "disabled" : ""}>Delete…</button>
+    <button class="btn ghost small" data-run-selnone="${esc(cid)}">Clear</button></div>`;
+}
+
+// The removals still on record (not restored): "N runs removed", each with who, when and why.
+function removedRunsBlock(r) {
+  const rows = r?.removed_runs || [];
+  if (!r?.removed_count && !rows.length) return "";
+  return `<div class="removed-runs"><b>${plural(r.removed_count ?? rows.length, "run")} removed</b>
+    <span class="hint">(left out of this evaluation)</span>
+    <ul>${rows.map((x) => `<li>${esc(runNo(x.index))} · ${esc(x.name || x.session_id || NA)} ·
+      removed by ${esc(whoLabel(x.by))} · ${esc(localTime(x.at) || NA)} ·
+      reason: ${x.reason ? `<i>${esc(x.reason)}</i>` : NA}</li>`).join("")}</ul></div>`;
+}
+
+// One run of a delete preview: what it holds and whether it is open or running now.
+function memberLine(m) {
+  const bits = [runNo(m.index), m.name || m.id, `owner: ${m.owner_id ? ownerLabel(m.owner_id) : "unowned"}`,
+    m.ground_truth_locked ? "locked ground truth" : "ground truth not locked",
+    m.decisions == null ? `decisions: ${NA}` : plural(m.decisions, "decision"),
+    m.iterations == null ? `iterations: ${NA}` : plural(m.iterations, "iteration")];
+  if (m.assignees?.length) bits.push(`assigned to ${m.assignees.map((a) => ownerLabel(a.user_id)).join(", ")}`);
+  return `<li>${bits.map(esc).join(" · ")}${m.open_now ? ' <span class="chip SCALE">open now</span>' : ""}${m.running ? ' <span class="chip DEFER_TO_HUMAN">running</span>' : ""}${m.source_of?.length ? ` <span class="hint">source of ${m.source_of.map(esc).join(", ")}</span>` : ""}</li>`;
+}
+
+function collDeleteBody(p) {
+  const members = p.members || [];
+  return `<h3 style="margin:0">Delete collection “${esc(p.name)}”?</h3>
+    <p class="warn-text" style="margin:0">The parent <code>uploads/_collections/${esc(p.id)}/</code> and ${plural(members.length, "run")}
+      move to the trash. An admin can restore them from the Trash tab.</p>
+    <ul class="del-list" style="margin:0">${members.map(memberLine).join("") || `<li>${NA}</li>`}</ul>
+    <p class="hint" style="margin:0">${p.source_action === "deleted"
+      ? "Run 001 is the session this collection was started from: it is deleted too."
+      : `The source session <code>${esc(p.source)}</code> is not a run of this collection: it is kept.`}</p>
+    ${p.open_now ? '<p class="hint" style="margin:0">One of these runs is the open campaign: the app closes it.</p>' : ""}
+    ${p.running ? '<p class="bad" style="margin:0">A pipeline or collection test is running: delete when it finishes.</p>' : ""}
+    <label>Type <b>${esc(p.name)}</b> to confirm
+      <input type="text" id="del-name" autocomplete="off" aria-label="Collection name to confirm"></label>`;
+}
+
+function runsDeleteBody(p) {
+  const runs = p.runs || [], refused = p.refused || [];
+  return `<h3 style="margin:0">Delete ${plural(runs.length, "run")} of “${esc(p.name)}”?</h3>
+    <p class="warn-text" style="margin:0">They leave this collection and move to the trash; the collection stays. Removing runs
+      changes the collection's evaluation, so the reason is recorded and shown with it. An admin can restore them.</p>
+    <ul class="del-list" style="margin:0">${runs.map(memberLine).join("") || "<li>No run can be deleted.</li>"}</ul>
+    ${refused.length ? `<p class="bad" style="margin:0">Not deleted:</p><ul style="margin:0">${refused.map((x) =>
+      `<li><code>${esc(x.id)}</code>: ${esc(x.reason)}</li>`).join("")}</ul>` : ""}
+    ${p.open_now ? '<p class="hint" style="margin:0">One of these runs is the open campaign: the app closes it.</p>' : ""}
+    ${p.stale_report ? '<p class="hint" style="margin:0">The collection test report in the folder is a snapshot: it still counts these runs.</p>' : ""}
+    ${p.removed_count ? `<p class="hint" style="margin:0">${plural(p.removed_count, "run")} already removed from this collection.</p>` : ""}
+    ${p.running ? '<p class="bad" style="margin:0">A pipeline or collection test is running: delete when it finishes.</p>' : ""}
+    <label>Reason (required)
+      <textarea id="del-reason" rows="2" maxlength="1000" aria-label="Why these runs are removed"></textarea></label>
+    <label>Type <b>${esc(p.confirm)}</b> to confirm
+      <input type="text" id="del-name" autocomplete="off" aria-label="Confirm text"></label>`;
+}
+
+function delForm(body, goLabel) {
+  return `<form method="dialog" class="vdlg-in" id="delform">${body}
+    <p class="msg" id="del-msg" style="margin:0"></p>
+    <div class="row" style="justify-content:flex-end">
+      <button type="button" class="btn ghost small" data-delclose>Cancel</button>
+      <button type="submit" class="btn danger small" id="del-go" disabled>${esc(goLabel)}</button></div></form>`;
+}
+
+const deleteFailures = (res) => (res?.failed?.length
+  ? `Moved ${plural(res.moved?.length || 0, "session")}; not moved: ${res.failed.map((f) => `${f.id} (${f.error})`).join(", ")}. Try again to finish.`
+  : "");
+
+async function askDeleteCollection(cid) {
+  if (!isAdminUser()) return;
+  let p;
+  try { p = await api(`/api/collections/${encodeURIComponent(cid)}/delete-preview`); }
+  catch (e) { const m = $("#home-msg") || $("#coll-msg"); if (m) m.textContent = `Cannot delete: ${e.message}`; return; }
+  const dlg = delDialog();
+  dlg.innerHTML = delForm(collDeleteBody(p), "Delete collection");
+  const input = dlg.querySelector("#del-name"), go = dlg.querySelector("#del-go");
+  input.addEventListener("input", () => { go.disabled = !!p.running || input.value.trim() !== String(p.name).trim(); });
+  dlg.querySelector("#delform").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (go.disabled) return;
+    go.disabled = true;
+    try {
+      const res = await api(`/api/collections/${encodeURIComponent(cid)}`, { method: "DELETE",
+        headers: { "content-type": "application/json" }, body: JSON.stringify({ confirm_name: input.value.trim() }) });
+      const fail = deleteFailures(res);
+      if (fail) { dlg.querySelector("#del-msg").textContent = fail; go.disabled = false; }
+      else dlg.close();
+      delete state.runSel[cid];
+      state.openCollections.delete(cid);
+      await afterRemoved(res.moved, res.closed_open_session, state.view === "coll" && res.collection_moved);
+    } catch (e) { go.disabled = false; dlg.querySelector("#del-msg").textContent = `Not deleted: ${e.message}`; }
+  });
+  dlg.showModal();
+  input.focus();
+}
+
+async function askDeleteRuns(cid) {
+  if (!isAdminUser()) return;
+  const ids = [...runSel(cid)];
+  if (!ids.length) return;
+  let p;
+  try { p = await api(`/api/collections/${encodeURIComponent(cid)}/runs/delete-preview`, { method: "POST",
+    headers: { "content-type": "application/json" }, body: JSON.stringify({ ids }) }); }
+  catch (e) { const m = $("#home-msg") || $("#coll-msg"); if (m) m.textContent = `Cannot delete: ${e.message}`; return; }
+  const ok = (p.runs || []).map((m) => m.id);
+  const dlg = delDialog();
+  dlg.innerHTML = delForm(runsDeleteBody(p), `Delete ${plural(ok.length, "run")}`);
+  const input = dlg.querySelector("#del-name"), reason = dlg.querySelector("#del-reason"), go = dlg.querySelector("#del-go");
+  const typed = () => input.value.trim();
+  const check = () => { go.disabled = !!p.running || !ok.length || !reason.value.trim()
+    || !(typed() === p.confirm || (ok.length === 1 && typed() === "delete 1 run")); };
+  input.addEventListener("input", check);
+  reason.addEventListener("input", check);
+  dlg.querySelector("#delform").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (go.disabled) return;
+    go.disabled = true;
+    try {
+      const res = await api(`/api/collections/${encodeURIComponent(cid)}/runs/delete`, { method: "POST",
+        headers: { "content-type": "application/json" }, body: JSON.stringify({ ids: ok, confirm: typed(), reason: reason.value.trim() }) });
+      const fail = deleteFailures(res);
+      if (fail) { dlg.querySelector("#del-msg").textContent = fail; go.disabled = false; }
+      else dlg.close();
+      await afterRemoved(res.moved, res.closed_open_session);
+    } catch (e) { go.disabled = false; dlg.querySelector("#del-msg").textContent = `Not deleted: ${e.message}`; }
+  });
+  dlg.showModal();
+  reason.focus();
+}
+
+// Ticking a run (or select all) keeps state.runSel, the select-all box and the sticky bar in step without a re-render.
+function syncRunSel(cid) {
+  const boxes = [...main.querySelectorAll(`[data-run-sel][data-cid="${CSS.escape(cid)}"]`)];
+  const all = main.querySelector(`[data-run-selall="${CSS.escape(cid)}"]`);
+  if (all) all.checked = boxes.length > 0 && boxes.every((b) => b.checked);
+  const bar = main.querySelector(`[data-bulk-bar="${CSS.escape(cid)}"]`);
+  if (bar) bar.outerHTML = bulkBar(cid);
 }
 
 // Admin only: who owns each session (FEAT-014). state.userNames comes from /api/admin/users; an owner id no longer
@@ -353,6 +540,7 @@ function collectionGroup(cid, kids, c) {
   kids.sort((a, b) => (a.collection.index || 0) - (b.collection.index || 0));
   const t = c?.test, scored = kids.filter((k) => k.scored).length;
   const open = state.openCollections.has(cid) || kids.some((k) => k.id === state.session?.id);
+  const selectable = c ? kids.map((k) => k.id).filter((id) => !isSourceRun(id, c)) : [];
   return `<details class="coll" data-collection="${esc(cid)}" ${open ? "open" : ""}>
     <summary><b>${esc(c?.name || kids[0].collection.name)}</b>
       <span class="chip">collection</span>
@@ -365,10 +553,15 @@ function collectionGroup(cid, kids, c) {
         updated ${esc(localTime(t.updated_at) || "—")}${t.report ? " · report in the folder below" : ""}`
         : "not run yet (scripts/run_collection_test.py)"}</dd>
       <dt>Saved in</dt><dd><code>uploads/_collections/${esc(cid)}/</code></dd>
+      ${c?.removed_count ? `<dt>Removed</dt><dd>${removedRunsBlock(c)}</dd>` : ""}
     </dl>
     <div class="row">${c ? `<button class="btn small" data-open-collection="${esc(cid)}">Open dashboard</button>
-      <button class="btn ghost small" data-coll-tab="reviews" data-cid="${esc(cid)}">Reviews</button>` : ""}</div>
-    <div class="coll-kids">${kids.map(sessionItem).join("")}</div>
+      <button class="btn ghost small" data-coll-tab="reviews" data-cid="${esc(cid)}">Reviews</button>
+      ${isAdminUser() ? `<button class="btn danger small" data-delete-collection="${esc(cid)}" ${state.job?.running ? "disabled" : ""}>Delete collection</button>` : ""}` : ""}</div>
+    ${selectAllBox(cid, selectable)}
+    <div class="coll-kids">${kids.map((k) => (isAdminUser() && c     // no record: run 001 cannot be told apart, so no boxes
+      ? `<div class="run-row">${runCheckbox(cid, k.id, c)}${sessionItem(k)}</div>` : sessionItem(k))).join("")}</div>
+    ${bulkBar(cid)}
   </details>`;
 }
 
@@ -500,12 +693,21 @@ async function openCollection(cid, tab = "dashboard") {
   const base = `/api/collections/${encodeURIComponent(cid)}`;
   let r;
   state.collUnique ??= true;                       // repeats are the norm (every run starts as a copy), so unique first
-  try { r = await api(`${base}/${tab === "reviews" ? `reviews?unique=${state.collUnique}` : "evaluation"}`); }
+  const admin = isAdminUser() && tab !== "reviews";
+  let rec = null;
+  try {
+    [r, rec] = await Promise.all([api(`${base}/${tab === "reviews" ? `reviews?unique=${state.collUnique}` : "evaluation"}`),
+      admin ? api(base).catch(() => null) : null]);      // the evaluation has no source / source_is_run: the record does
+  }
   catch (e) { if (state.coll === mine) main.innerHTML = `<p class="empty">Error: ${esc(e.message)}</p>`; return; }
   if (state.view !== "coll" || state.coll !== mine) return;
+  // without the record the source run cannot be told apart: no checkboxes rather than one on run 001
+  const opts = { admin: admin && !!rec, cid, source: rec?.source, source_is_run: rec?.source_is_run };
   main.innerHTML = `<section class="panel"><div class="row"><button class="btn ghost small" id="coll-back">← Sessions</button>
-      <b class="session-title">${esc(r.name)}</b></div>${collectionMenu(cid, tab)}<p class="msg" id="coll-msg"></p>
-      ${tab === "reviews" ? "" : collectionDashboard(r)}</section>${tab === "reviews" ? collectionReviews(r) : ""}`;
+      <b class="session-title">${esc(r.name)}</b>
+      ${admin ? `<button class="btn danger small" data-delete-collection="${esc(cid)}" ${state.job?.running ? "disabled" : ""}>Delete collection</button>` : ""}</div>
+      ${collectionMenu(cid, tab)}<p class="msg" id="coll-msg"></p>
+      ${tab === "reviews" ? "" : collectionDashboard(r, opts)}</section>${tab === "reviews" ? collectionReviews(r) : ""}`;
 }
 
 function collectionMenu(cid, tab) {
@@ -517,9 +719,10 @@ function routeFromHash() {
   if (isTesterUser()) return;                        // a tester has one screen: assigned sessions -> blind review
   if (location.hash === "#/prompts") { if (state.view !== "prompts") openPromptLibrary(); return; }
   if (location.hash === "#/users") { if (state.view !== "users") openUsersView(); return; }
+  if (location.hash === "#/trash") { if (state.view !== "trash") openTrash(); return; }
   const r = parseCollRoute(location.hash);
   if (r) { if (state.view !== "coll" || state.coll?.cid !== r.cid || state.coll.tab !== r.tab) openCollection(r.cid, r.tab); }
-  else if (state.view === "coll" || state.view === "prompts" || state.view === "users") renderHome();
+  else if (state.view === "coll" || state.view === "prompts" || state.view === "users" || state.view === "trash") renderHome();
 }
 window.addEventListener("hashchange", routeFromHash);
 
@@ -1254,7 +1457,7 @@ function poll() {
       clearInterval(state.pollId);
       $("#generate")?.removeAttribute("disabled");
       if (state.session) $("#ds-reset")?.removeAttribute("disabled");
-      if (state.view === "home") main.querySelectorAll("[data-copy-session], [data-delete-session]").forEach((b) => b.removeAttribute("disabled"));
+      if (state.view === "home") main.querySelectorAll("[data-copy-session], [data-delete-session], [data-delete-collection], [data-delete-runs]").forEach((b) => b.removeAttribute("disabled"));
       loadList();
       if (state.view === "review" && state.videoId) openVideo(state.videoId);
     }
@@ -1652,7 +1855,9 @@ function timingPanel(pt) {
 }
 
 // The evaluation of every child session of a parent, and the mean across them.
-function collectionDashboard(r) {
+// opts {admin, cid, source, source_is_run}: an admin gets a checkbox per run (never on run 001 of an auto-created
+// parent) and the bulk bar; everyone sees the runs removed from the collection.
+function collectionDashboard(r, opts = {}) {
   const pc = (x) => (x == null ? "—" : `${Math.round(x * 100)}%`);
   const aggRows = Object.entries(r.aggregate).map(([name, m]) => `<tr><td>${esc(name)}</td>
     ${["cac_outcome"].map((k) => `<td class="num">${m[k].runs ? `<b>${pc(m[k].mean_accuracy)}</b>
@@ -1660,15 +1865,20 @@ function collectionDashboard(r) {
       <td class="num">${pc(m[k].mean_recall)}</td>`).join("")}</tr>`).join("");
   const cellAcc = (a) => (a && a.n ? `${pc(a.accuracy)} <span class="hint">${a.correct}/${a.n}</span>` : "—");
   const names = Object.keys(r.aggregate);
+  const sel = opts.admin ? r.runs.filter((x) => !isSourceRun(x.id, opts)).map((x) => x.id) : [];
+  const box = (x) => (opts.admin ? `<td>${runCheckbox(opts.cid, x.id, opts)}</td>` : "");
   return `<h4>${esc(r.name)}: ${r.evaluated} of ${r.runs.length} runs evaluated${r.failed ? `, ${r.failed} failed` : ""}</h4>
+    ${r.removed_count || r.removed_runs?.length ? removedRunsBlock(r) : ""}
+    ${opts.admin ? selectAllBox(opts.cid, sel) : ""}
     ${r.runs.length ? `${aggRows ? `<table><tr><th rowspan="2">Prompt (mean over runs)</th><th colspan="2">vs CAC outcome</th></tr><tr><th>Accuracy</th><th>Recall</th></tr>${aggRows}</table>` : ""}
-      <table><tr><th>Run</th><th>Prompt · model</th><th>Scored</th>${names.map((n) => `<th>${esc(n)}</th>`).join("")}<th></th></tr>
-      ${r.runs.map((x) => `<tr><td>${esc(x.name ?? x.id)}</td><td>${x.run ? `<b>${esc(x.run.prompt_id)}</b> · ${esc(x.run.provider)} / ${esc(x.run.model)}${x.run.status && x.run.status !== "done" ? ` <span class="hint">${esc(x.run.status)}</span>` : ""}` : esc(x.llm.model ?? x.llm.provider)}</td>
+      <table><tr>${opts.admin ? '<th><span class="sr">Select</span></th>' : ""}<th>Run</th><th>Prompt · model</th><th>Scored</th>${names.map((n) => `<th>${esc(n)}</th>`).join("")}<th></th></tr>
+      ${r.runs.map((x) => `<tr>${box(x)}<td>${esc(x.name ?? x.id)}</td><td>${x.run ? `<b>${esc(x.run.prompt_id)}</b> · ${esc(x.run.provider)} / ${esc(x.run.model)}${x.run.status && x.run.status !== "done" ? ` <span class="hint">${esc(x.run.status)}</span>` : ""}` : esc(x.llm.model ?? x.llm.provider)}</td>
         ${x.error ? `<td colspan="${names.length + 1}" class="bad">${esc(x.error)}</td>`
           : `<td class="num">${x.scored}/${x.videos}</td>${names.map((n) => `<td class="num">${cellAcc(x.verdict_accuracy[n]?.cac)}</td>`).join("")}`}
         <td><button class="btn ghost small" data-open-session="${esc(x.id)}" data-then="eval">Open</button></td></tr>`).join("")}</table>
       <p class="hint">Accuracy against the real CAC outcome (CAC vs target CAC); a blank means that run has not been scored. Averages skip blanks, never count them as 0.</p>`
-      : `<p class="hint">This collection has no runs.</p>`}`;
+      : `<p class="hint">This collection has no runs.</p>`}
+    ${opts.admin ? bulkBar(opts.cid) : ""}`;
 }
 
 // Every run's submitted reviews per video; identical calls from all reviewers show once.
@@ -2250,6 +2460,20 @@ main.addEventListener("change", (ev) => {
   if (ev.target.name === "llm-which") saveLlm(ev.target.value);
   if (ev.target.id === "owner-filter") { state.ownerFilter = ev.target.value; refreshSessionList(); }
   if (ev.target.id === "coll-unique" && state.coll) { state.collUnique = ev.target.checked; openCollection(state.coll.cid, "reviews"); }
+  if (ev.target.dataset?.runSel) {
+    const cid = ev.target.dataset.cid;
+    runSel(cid)[ev.target.checked ? "add" : "delete"](ev.target.dataset.runSel);
+    syncRunSel(cid);
+  }
+  if (ev.target.id === "trash-all") main.querySelectorAll("[data-trash-item]").forEach((b) => { b.checked = ev.target.checked; });
+  if (ev.target.dataset?.runSelall) {
+    const cid = ev.target.dataset.runSelall;
+    for (const b of main.querySelectorAll(`[data-run-sel][data-cid="${CSS.escape(cid)}"]`)) {
+      b.checked = ev.target.checked;
+      runSel(cid)[b.checked ? "add" : "delete"](b.dataset.runSel);
+    }
+    syncRunSel(cid);
+  }
 });
 main.addEventListener("click", async (ev) => {
   const t = ev.target.closest("button");
@@ -2319,6 +2543,18 @@ main.addEventListener("click", async (ev) => {
   if (t.dataset.openSession) return openSession(t.dataset.openSession, t.dataset.then, +t.dataset.scored || 0);
   if (t.dataset.copySession) return copySession(t);
   if (t.dataset.deleteSession) return askDeleteSession(t.dataset.deleteSession);
+  if (t.dataset.deleteCollection) return askDeleteCollection(t.dataset.deleteCollection);
+  if (t.dataset.trashOpen) { state.trashEid = t.dataset.trashOpen; return renderTrash(); }
+  if (t.dataset.trashClose != null) { state.trashEid = null; return renderTrash(); }
+  if (t.dataset.trashRestore) return restoreTrash(t.dataset.trashRestore, !!t.dataset.standalone, t);
+  if (t.dataset.trashPurge) return purgeTrash(t.dataset.trashPurge, t);
+  if (t.dataset.deleteRuns) return askDeleteRuns(t.dataset.deleteRuns);
+  if (t.dataset.runSelnone) {
+    const cid = t.dataset.runSelnone;
+    runSel(cid).clear();
+    for (const b of main.querySelectorAll(`[data-run-sel][data-cid="${CSS.escape(cid)}"]`)) b.checked = false;
+    return syncRunSel(cid);
+  }
   if (t.id === "ds-reset") return resetDataset();
   if (t.id === "form-clear") { clearForm(); saveDraft(); renderForm(); $("#form-msg").textContent = ""; return; }
   if (t.id === "ak-upload") return uploadAnswerKeys();
@@ -2452,11 +2688,12 @@ const SESSION_VIEWS = ["setup", "review", "eval", "recap"];
 function setView(v) {
   state.view = v;
   if (v !== "coll") state.coll = null;
-  if (!(v === "coll" || v === "prompts" || v === "users") && /^#\/(collections\/|prompts$|users$)/.test(location.hash)) history.replaceState(null, "", location.pathname + location.search);
+  if (!(v === "coll" || v === "prompts" || v === "users" || v === "trash") && /^#\/(collections\/|prompts$|users$|trash$)/.test(location.hash)) history.replaceState(null, "", location.pathname + location.search);
   const inside = SESSION_VIEWS.includes(v);
   $("#session-tabs").hidden = !inside;
   $(".layout").classList.toggle("wide", !inside);
-  $("#tab-home").classList.toggle("active", !inside && v !== "prompts" && v !== "users");
+  $("#tab-home").classList.toggle("active", !inside && v !== "prompts" && v !== "users" && v !== "trash");
+  $("#tab-trash")?.classList.toggle("active", v === "trash");
   $("#tab-prompts").classList.toggle("active", v === "prompts");
   const tabUsers = $("#tab-users");
   if (tabUsers) tabUsers.classList.toggle("active", v === "users");
@@ -2466,6 +2703,7 @@ function setView(v) {
 $("#tab-prompts").addEventListener("click", () => openPromptLibrary());
 $("#tab-home").addEventListener("click", () => renderHome());
 $("#tab-users")?.addEventListener("click", () => openUsersView());
+$("#tab-trash")?.addEventListener("click", () => openTrash());
 $("#tab-setup").addEventListener("click", () => { setView("setup"); clearInterval(state.timerId); renderSetup(); });
 $("#tab-recap").addEventListener("click", () => { setView("recap"); clearInterval(state.timerId); renderRecap(); });
 $("#tab-review").addEventListener("click", () => { setView("review"); state.card ? renderCard(state.card) : (main.innerHTML = '<p class="empty">Select a video.</p>'); });
@@ -2928,6 +3166,153 @@ async function openTesterCard(vid) {
     <div class="row" style="justify-content:flex-end"><button class="btn ghost small" data-testerclose>Close</button></div></div>`;
 }
 
+// --- Admin Trash (FEAT-017) ------------------------------------------------------------------------------------
+// Every user delete (a session, selected runs, a whole collection) is one trash entry under uploads/_trash/. Admins
+// list them, look inside one (what a restore would do: id conflicts, each run's parent, warnings), restore all or
+// some items under their original ids, or purge an entry for good after typing its id. Brands and testers never
+// see the tab and the routes refuse them.
+const TRASH_KIND = { session: "Session", runs: "Runs of a collection", collection: "Collection" };
+const fmtBytes = (n) => (n == null ? NA : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB`
+  : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`);
+const trashNames = (m) => {
+  const items = (m.items || []).map((i) => i.name || i.id).filter(Boolean);
+  const coll = m.collection_snapshot?.name;
+  return [coll ? `collection ${coll}` : "", ...items].filter(Boolean).join(", ") || NA;
+};
+const PARENT_STATUS = { live: "live", restored_with_entry: "restored with this entry", missing: "missing" };
+
+function trashList(data) {
+  const entries = data?.entries || [];
+  return `<section class="panel"><h3>Trash</h3>
+    <p class="hint">Deleted sessions, runs and collections, kept until an admin purges them. Restoring brings every file back
+      under its original id; the restored session is not opened.</p>
+    <p>${((n) => `${n} ${n === 1 ? "entry" : "entries"}`)(data?.count ?? entries.length)} · disk usage <b>${esc(fmtBytes(data?.total_bytes))}</b></p>
+    <p class="msg" id="trash-msg"></p>
+    ${entries.length ? `<div class="fwrap"><table class="trash-table"><tr><th>Kind</th><th>Names</th><th>Items left</th>
+      <th>Deleted by</th><th>When</th><th>Reason</th><th>Size</th><th></th></tr>
+      ${entries.map((m) => `<tr class="${m.eid === state.trashEid ? "current" : ""}"><td>${esc(TRASH_KIND[m.kind] || m.kind || NA)}</td>
+        <td>${esc(trashNames(m))}<div class="cap"><code>${esc(m.eid)}</code></div></td>
+        <td class="num">${m.pending == null ? NA : `${m.pending} of ${(m.items || []).length}`}</td>
+        <td>${esc(whoLabel(m.deleted_by))}</td><td>${esc(localTime(m.deleted_at) || NA)}</td>
+        <td>${m.reason ? esc(m.reason) : NA}</td><td class="num">${esc(fmtBytes(m.bytes))}</td>
+        <td><button class="btn ghost small" data-trash-open="${esc(m.eid)}">Open</button></td></tr>`).join("")}</table></div>`
+      : '<p class="hint">The trash is empty.</p>'}</section>`;
+}
+
+function trashParent(p) {
+  if (!p) return "no collection";
+  const st = PARENT_STATUS[p.status] || NA;
+  const held = p.status === "missing"
+    ? (p.held_by ? ` · held by trash entry <code>${esc(p.held_by)}</code>` : " · not in the trash any more (purged)") : "";
+  return `<code>${esc(p.id || NA)}</code> · ${esc(st)}${held}${p.full ? ' · <span class="bad">full</span>' : ""}`;
+}
+
+function trashDetail(d) {
+  const m = d?.entry || {}, p = d?.preview || {};
+  const items = p.items || [], warnings = p.warnings || [], other = p.other_trash || [], blocked = p.blocked || [];
+  const done = (m.items || []).filter((i) => i.restored_at);
+  const missing = items.some((i) => i.parent?.status === "missing");
+  const col = p.collection;
+  return `<section class="panel" id="trash-detail"><h3>${esc(TRASH_KIND[m.kind] || m.kind || NA)} · <code>${esc(m.eid)}</code></h3>
+    <dl class="features">
+      <dt>Deleted by</dt><dd>${esc(whoLabel(m.deleted_by))} · ${esc(localTime(m.deleted_at) || NA)}</dd>
+      <dt>Reason</dt><dd>${m.reason ? esc(m.reason) : NA}</dd>
+      <dt>Size</dt><dd>${esc(fmtBytes(d?.bytes))}</dd>
+      ${m.collection_snapshot ? `<dt>Collection</dt><dd>${esc(m.collection_snapshot.name || NA)} · <code>${esc(m.cid || NA)}</code>
+        ${col?.action === "restore" ? ` · the parent is restored first${col.conflict ? ' · <span class="bad">id already in use</span>' : ""}`
+          : m.kind === "collection" ? " · parent already restored" : ""}</dd>` : ""}
+    </dl>
+    ${items.length ? `<table class="trash-items"><tr><th><input type="checkbox" id="trash-all" checked aria-label="Select all items"></th>
+      <th>Session</th><th>Run</th><th>Parent collection</th><th>Restore</th></tr>
+      ${items.map((i) => `<tr><td><input type="checkbox" data-trash-item="${esc(i.id)}" checked aria-label="Restore ${esc(i.id)}"></td>
+        <td>${esc(i.name || NA)}<div class="cap"><code>${esc(i.id)}</code></div></td><td>${esc(runNo(i.index))}</td>
+        <td>${trashParent(i.parent)}</td>
+        <td>${i.conflict ? '<span class="bad">id already in use</span>' : esc(i.action === "restore_standalone" ? "standalone" : "under its id")}</td></tr>`).join("")}</table>`
+      : '<p class="hint">No item left to restore in this entry.</p>'}
+    ${done.length ? `<p class="hint">Already restored: ${done.map((i) => `${esc(i.name || i.id)} (${esc(localTime(i.restored_at) || NA)})`).join(", ")}</p>` : ""}
+    ${warnings.length ? `<ul class="warn-list">${warnings.map((w) => `<li><b>${esc(w.code || "warning")}</b> · <code>${esc(w.id || NA)}</code>: ${esc(w.message)}</li>`).join("")}</ul>` : ""}
+    ${other.length ? `<p class="hint">Runs of this collection held elsewhere (restored separately): ${other.map((o) =>
+      `<code>${esc(o.id)}</code> ${o.eid ? `in <code>${esc(o.eid)}</code>` : "(not in the trash)"}`).join(", ")}</p>` : ""}
+    ${blocked.length ? `<ul class="bad">${blocked.map((b) => `<li>${esc(b)}</li>`).join("")}</ul>` : ""}
+    <div class="row">
+      <button class="btn small" data-trash-restore="${esc(m.eid)}">Restore selected</button>
+      ${missing ? `<button class="btn ghost small" data-trash-restore="${esc(m.eid)}" data-standalone="1"
+        title="The parent collection is gone: bring the run back as a session on its own">Restore as standalone</button>` : ""}
+      <button class="btn ghost small" data-trash-close>Close</button></div>
+    <p class="msg" id="trash-detail-msg"></p>
+    <div class="row trash-purge"><label>Type <b>${esc(m.eid)}</b> to purge for good
+      <input type="text" id="trash-purge-name" autocomplete="off" aria-label="Trash entry id to confirm purge"></label>
+      <button class="btn danger small" data-trash-purge="${esc(m.eid)}" disabled>Purge for good</button></div></section>`;
+}
+
+async function openTrash() {
+  if (!isAdminUser()) return renderHome();
+  setView("trash");
+  clearInterval(state.timerId);
+  if (location.hash !== "#/trash") location.hash = "#/trash";
+  return renderTrash();
+}
+
+async function renderTrash(msg = "") {
+  if (!isAdminUser()) return renderHome();
+  setView("trash");
+  let data, d = null;
+  try {
+    [data] = await Promise.all([api("/api/admin/trash"), state.userNames ? null : loadUserNames()]);
+    if (state.trashEid) d = await api(`/api/admin/trash/${encodeURIComponent(state.trashEid)}`).catch(() => (state.trashEid = null));
+  } catch (e) { main.innerHTML = `<p class="empty">Error: ${esc(e.message)}</p>`; return; }
+  if (state.view !== "trash") return;
+  main.innerHTML = trashList(data) + (d ? trashDetail(d) : "");
+  if (msg) $("#trash-msg").textContent = msg;
+  const name = $("#trash-purge-name"), go = main.querySelector("[data-trash-purge]");
+  name?.addEventListener("input", () => { go.disabled = name.value.trim() !== go.dataset.trashPurge; });
+}
+
+const trashSelected = () => [...main.querySelectorAll("[data-trash-item]")].filter((b) => b.checked).map((b) => b.dataset.trashItem);
+
+// Session names and collections changed: the next Sessions screen (or the list on screen) must show them.
+async function refreshLists() {
+  const [list, colls] = await Promise.all([api("/api/sessions").catch(() => null), api("/api/collections").catch(() => null)]);
+  if (colls) state.collections = colls;
+  for (const x of list || []) state.sessionNames[x.id] = x.name;
+  const el = $("#session-list");
+  if (el && list) el.innerHTML = sessionList(filterByOwner(list));
+}
+
+async function restoreTrash(eid, standalone, btn) {
+  const msg = $("#trash-detail-msg");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api(`/api/admin/trash/${encodeURIComponent(eid)}/restore`, { method: "POST",
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ ids: trashSelected(), standalone: !!standalone }) });
+    const gt = Object.entries(res.ground_truth || {});
+    const failed = (res.results || []).filter((r) => !r.ok);
+    const parts = [`Restored ${plural((res.restored || []).length, "session")}${res.collection_restored ? " and the collection" : ""}.`,
+      gt.length && `Locked ground truth: ${gt.map(([sid, g]) => `${sid} ${g.match ? "unchanged" : "CHANGED"}`).join(", ")}.`,
+      failed.length && `Not restored: ${failed.map((r) => `${r.id} (${r.error})`).join(", ")}.`,
+      ...(res.warnings || []).map((w) => w.message)].filter(Boolean);
+    if (res.entry_removed) state.trashEid = null;
+    await refreshLists();
+    await renderTrash(parts.join(" "));
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    if (msg) msg.textContent = `Not restored: ${e.message}`;     // 409 names the trash entry holding a missing parent
+  }
+}
+
+async function purgeTrash(eid, btn) {
+  const msg = $("#trash-detail-msg"), typed = $("#trash-purge-name")?.value.trim();
+  if (typed !== eid) return;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api(`/api/admin/trash/${encodeURIComponent(eid)}`, { method: "DELETE",
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ confirm: typed }) });
+    state.trashEid = null;
+    await renderTrash(`Purged ${eid} (${fmtBytes(res?.bytes)}).`);
+  } catch (e) { if (btn) btn.disabled = false; if (msg) msg.textContent = `Not purged: ${e.message}`; }
+}
+// --- end Admin Trash
+
 // --- Interactive Authentication Gateway (FEAT-008) --------------------------
 
 async function initAuth() {
@@ -2941,6 +3326,7 @@ async function initAuth() {
   const loginPw = $("#login-pw");
   const tabUsers = $("#tab-users");
   const tabPrompts = $("#tab-prompts");
+  const tabTrash = $("#tab-trash");
   const tabEval = $("#tab-eval");
 
   function showLogin(show = true) {
@@ -2957,6 +3343,7 @@ async function initAuth() {
       if (badge) { badge.textContent = "SIGN IN"; badge.className = "chip muted"; }
       if (tabPrompts) tabPrompts.hidden = true;
       if (tabUsers) tabUsers.hidden = true;
+      if (tabTrash) tabTrash.hidden = true;
       if (tabEval) tabEval.hidden = true;
       if (btnLogout) btnLogout.hidden = true;
       return;
@@ -2980,6 +3367,7 @@ async function initAuth() {
     if (modeSet) modeSet.hidden = tester;
     if (tabPrompts) tabPrompts.hidden = !isAdmin;
     if (tabUsers) tabUsers.hidden = !isAdmin;
+    if (tabTrash) tabTrash.hidden = !isAdmin;
     if (tabEval) tabEval.hidden = !isAdmin;
   }
 
@@ -3009,6 +3397,9 @@ async function initAuth() {
         else renderHome();
       } else if (state.view === "prompts") {
         if (currentUser.role === "admin") openPromptLibrary();
+        else renderHome();
+      } else if (state.view === "trash") {
+        if (currentUser.role === "admin") renderTrash();
         else renderHome();
       } else if (!state.coll) {
         renderHome();
@@ -3058,7 +3449,7 @@ async function initAuth() {
       updateRoleUI();
       showLogin(false);
       routeFromHash();
-      if (!state.coll && state.view !== "prompts" && state.view !== "users") renderHome();
+      if (!state.coll && state.view !== "prompts" && state.view !== "users" && state.view !== "trash") renderHome();
     } catch (_) {
       currentAuthToken = "";
       currentUser = null;
