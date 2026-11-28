@@ -1,4 +1,7 @@
-"""Offline tests for Blind Manual Review Shareable Links (TASK-2-05 / FEAT-003)."""
+"""Offline tests for Blind Manual Review Shareable Links (TASK-2-05 / FEAT-003).
+
+Runs on a temp uploads/ (conftest isolate_uploads moves config.UPLOADS and everything derived from it), never the
+real one; the conftest audit-hook guard fails the test on any write there."""
 
 import io
 import json

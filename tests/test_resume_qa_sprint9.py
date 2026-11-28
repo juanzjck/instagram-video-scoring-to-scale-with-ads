@@ -2,15 +2,13 @@
 
 Covers what the dev tests leave open: the rule guard on the ANTHROPIC answers of a claude_code run resumed on the paid
 API (the reverse direction of tests/test_mixed_attribution.py), no sampling parameters on those calls, an iteration
-stopping on a stop error (behaviour change of jobs.start), and a strict xfail for a stale stopped bulk job whose session
-run was finished outside it.
+stopping on a stop error (behaviour change of jobs.start), and a regression test for a stale stopped bulk job whose session
+run was finished outside it (BUG-004, fixed in sprint-10: jobs._reconcile).
 
 Reuses the isolated env of tests/test_bulk_runs_offline.py (temp uploads/, fake Anthropic messages + models, vision
 counter, Whisper / ffmpeg / download forbidden) and the fake `claude -p` of tests/test_mixed_runs.py. No key, network
 or real model call; never data/users.json.
 """
-
-import pytest
 
 from app import config, iterations, jobs, llm, pipeline, runs
 from tests.test_bulk_runs_offline import OPEN, S1, VIDEOS, _sj, _wait_idle, env  # noqa: F401  (env is a fixture)
@@ -60,11 +58,6 @@ def test_iteration_stops_on_a_stop_error_and_freezes_the_rest_as_not_started(env
     assert rec["videos"]["v2"]["error"].startswith("not started: the job stopped on ProviderAuthError")
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "BUG: a partial bulk job stays listed in GET /api/admin/stopped after its session's run was finished another "
-    "way (POST /api/admin/runs/{sid}/resume, or Start pipeline in the session). Its resume preview then says 'child' "
-    "and resuming it re-scores every video in a new child run (paid on anthropic). jobs.stopped() / bulk_resume_plan "
-    "(app/jobs.py) do not check whether the target session's run is already complete."))
 def test_stale_bulk_job_after_its_run_was_resumed_elsewhere(env, cc):     # noqa: F811
     cc.fail[(S1, "v2")] = _limit()
     job = jobs.start_bulk([S1], "P6", *CC.values(), "full", background=False)
@@ -78,4 +71,6 @@ def test_stale_bulk_job_after_its_run_was_resumed_elsewhere(env, cc):     # noqa
     cc.calls.clear()
     plan = jobs.bulk_resume_plan(jid)
     listed = {x["id"] for x in jobs.stopped()}
-    assert jid not in listed or (plan["action"] != "child" and plan["calls"]["total"] == 0)
+    assert jid not in listed
+    assert plan["calls"]["total"] == 0 and "complete" in {b["code"] for b in plan["blocking"]}
+    assert cc.calls == [] and env.msgs.calls == []

@@ -1,7 +1,9 @@
-"""Offline tests for Admin Superuser Session Lifecycle Parity (TASK-2-04 / FEAT-002)."""
+"""Offline tests for Admin Superuser Session Lifecycle Parity (TASK-2-04 / FEAT-002).
+
+Runs on a temp uploads/ (conftest isolate_uploads moves config.UPLOADS and everything derived from it), never the
+real one; the conftest audit-hook guard fails the test on any write there."""
 
 import io
-import shutil
 import pytest
 from app import auth, config, dataset, trash
 
@@ -110,4 +112,3 @@ def test_admin_copy_and_delete_brand_session(admin_client, brand_nike_client):
     entry = next(m for m in trash.entries() if [i["id"] for i in m["items"]] == [new_sess_id])
     assert (trash.root() / entry["eid"] / "sessions" / new_sess_id / "session.json").is_file()
     assert entry["deleted_by"]["role"] == "admin"
-    shutil.rmtree(trash.root() / entry["eid"])                  # this test's own throwaway entry in the real uploads/

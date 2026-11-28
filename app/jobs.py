@@ -130,7 +130,11 @@ def start(video_ids, force=False, prompt_id=None, baseline=False, on_finish=None
 #    carry each call's provider), origin ("run_resume": the one-session job of POST /api/admin/runs/{sid}/resume),
 #    settings.provider = the latest pass's provider,
 #    sessions: {sid: {status: pending|running|done|partial|error, videos, done, errors, done_videos, error,
-#                     target_session, created_child, run_n (full) | answers_path (score_only)}}}
+#                     target_session, created_child, run_n (full) | answers_path (score_only),
+#                     run_at_start: {n, started_at} of the session's recorded run when the job started, or None,
+#                     reconciled: {at, session_id, run_n, job_id} (full: done because its target run was finished
+#                     another way, see _finished_for)}},
+#    reconciled_at (set when reconciling made the whole job done)}
 
 BULK = so.BULK
 JOB_FILE = "job.json"
@@ -363,12 +367,85 @@ def _settings(st):
     return {k: st[k] for k in ("session_ids", "prompt_id", "prompt_sha256", "provider", "model", "mode")}
 
 
+def _finished_for(job, sid, ent):
+    """The recorded run that finished full-mode session `sid` of `job` outside it (BUG-004), else None.
+    The run looked at is the target session's (ent.target_session: the job's own child when it made one, else `sid`).
+    It counts when all of these hold:
+      - it is a recorded run (not inferred) with status "done";
+      - same setup as the job: prompt id + prompt text SHA-256 and model id of job.settings, and at least one provider
+        in common (the run's provider / pass providers vs the job's settings.provider / pass providers: a mixed run that
+        resumed the job's run on another provider with the same model id counts, a run only ever on another provider
+        does not);
+      - it is not the run the session already had when the job started (that complete run is why the job planned a new
+        child): the target is the job's own child, or run.job_id is this job, or the run differs from ent.run_at_start
+        ({n, started_at} recorded by start_bulk; every resume in place writes a new started_at); a job from before
+        run_at_start was recorded falls back to finished_at >= job.created_at (second precision).
+    Reads session.json only; never vision / score caches."""
+    s = job.get("settings") or {}
+    target = ent.get("target_session") or sid
+    if not config.DATASET_ID_RE.match(target or ""):
+        return None
+    run = (_session_json(target) or {}).get("run")
+    if not isinstance(run, dict) or run.get("inferred") or run.get("status") != "done":
+        return None
+    if (run.get("prompt_id"), run.get("prompt_sha256"), run.get("model")) != (s.get("prompt_id"), s.get("prompt_sha256"),
+                                                                               s.get("model")):
+        return None
+    mine = {s.get("provider")} | {x.get("provider") for x in job.get("passes") or []}
+    theirs = {run.get("provider")} | {x.get("provider") for x in run.get("passes") or []}
+    if not (mine - {None}) & (theirs - {None}):
+        return None
+    if target != sid or run.get("job_id") == job.get("job_id"):
+        return run
+    if "run_at_start" in ent:
+        return run if _run_mark(run) != ent["run_at_start"] else None
+    return run if (run.get("finished_at") or "") >= (job.get("created_at") or "") else None
+
+
+def _run_mark(run):
+    """What identifies one execution of a session's recorded run: {n, started_at}, or None (no recorded run)."""
+    if not isinstance(run, dict) or run.get("inferred"):
+        return None
+    return {"n": run.get("n"), "started_at": run.get("started_at")}
+
+
+def _reconcile(job):
+    """Mark full-mode sessions of a stopped job done whose target run was finished another way (_finished_for: admin run
+    resume, Start pipeline in that session, another bulk job); the job becomes "done" once every session is. Persisted
+    to job.json when anything changed. The job running now and score-only jobs (their sessions count only from their
+    own answers.jsonl) are returned unchanged. No model call, no cache is read or touched. Returns the job."""
+    if (job.get("settings") or {}).get("mode") != "full" or job.get("status") not in ("partial", "done"):
+        return job
+    live = snapshot()
+    if live["running"] and (live.get("bulk") or {}).get("job_id") == job.get("job_id"):
+        return job
+    changed = False
+    for sid, ent in (job.get("sessions") or {}).items():
+        if ent.get("status") == "done":
+            continue
+        run = _finished_for(job, sid, ent)
+        if run is None:
+            continue
+        target = ent.get("target_session") or sid
+        ent.update(status="done", target_session=target, created_child=bool(ent.get("created_child")),
+                   run_n=run.get("n"), done=run.get("scored"), errors=0, error=None,
+                   reconciled={"at": _now(), "session_id": target, "run_n": run.get("n"), "job_id": run.get("job_id")})
+        changed = True
+    if changed and job.get("status") != "done" and all(e.get("status") == "done" for e in job["sessions"].values()):
+        job.update(status="done", reconciled_at=_now())
+    if changed:
+        _write_job(job)
+    return job
+
+
 def run_resume_plan(sid, provider=None, model=None):
     """What POST /api/admin/runs/{sid}/resume would do to session `sid`'s recorded run: resume (same provider),
     mixed (same prompt + model id, another provider: runs.run_for_session(allow_switch=True)) or child (another model
     id). provider / model default to the run's (a provider alone keeps the run's model id). KeyError for an unknown
     session; BulkConflict when it has no recorded run; ValueError (422) for an unusable prompt / provider.
-    Blocking: complete, running, busy."""
+    Blocking: complete, running, busy. A run whose run.job_id names a partial bulk job resumes normally here; that job
+    is reconciled afterwards (_reconcile in stopped() / its resume plan / resume_bulk) once this run is done, so it is
+    neither listed twice nor re-run."""
     if not (config.DATASET_ID_RE.match(sid or "") and (config.UPLOADS / sid / "session.json").is_file()):
         raise KeyError(sid)
     s = json.loads((config.UPLOADS / sid / "session.json").read_text(encoding="utf-8"))
@@ -394,8 +471,10 @@ def bulk_resume_plan(job_id, provider=None, model=None):
     yet, full mode as _plan_full(allow_switch) on the session that runs (its child when one was made), score-only the
     unanswered videos (missing same-model features for the provider: blocking missing_features). KeyError for an
     unknown job; ValueError (422) for an unusable prompt / provider or a changed prompt text. Blocking: complete,
-    running, model_changed, missing_features, busy."""
-    job = read_job(job_id)
+    running, model_changed, missing_features, busy.
+    Full mode: sessions whose target run was finished another way are reconciled first (_reconcile, written to
+    job.json): they are not planned, and a job reconciled to done is blocking complete with 0 calls. No model call."""
+    job = _reconcile(read_job(job_id))
     s = job["settings"]
     provider, model = provider or s["provider"], model or s["model"]
     st = check_bulk(s["session_ids"], s["prompt_id"], provider, model, s["mode"])
@@ -460,11 +539,12 @@ def _collection_mark(s):
 
 
 def stopped():
-    """Every stopped run, newest first, read only (nothing is written, nothing resumes):
+    """Every stopped run, newest first (nothing resumes; the only write is _reconcile's job.json update):
     partial bulk jobs (uploads/_bulk/*/job.json) and partial recorded session runs (uploads/<id>/session.json,
-    collection runs included; the _bulk / _collections / _prompts / ... internals are not sessions). A session run
-    whose record names a listed partial bulk job (run.job_id) is resumed through that job and not listed twice; the
-    job or session running now is left out.
+    collection runs included; the _bulk / _collections / _prompts / ... internals are not sessions). A full-mode job
+    whose every session's target run was finished another way is reconciled to done and not listed (BUG-004). A
+    session run whose record names a listed partial bulk job (run.job_id) is resumed through that job and not listed
+    twice; the job or session running now is left out.
     [{kind: "bulk"|"run", id, session_id, job_id, name, collection, prompt_id, provider, model, mixed, scored, videos,
       reason: cancelled|interrupted|stop_error|errors, stop_error, resets_at, updated_at, mode, origin}]"""
     live = snapshot()
@@ -472,7 +552,7 @@ def stopped():
     live_sid = live.get("session_id") if live["running"] else None
     out, listed = [], set()
     for j in list_jobs():
-        if j.get("status") != "partial" or j.get("job_id") == live_job:
+        if j.get("status") != "partial" or j.get("job_id") == live_job or _reconcile(j).get("status") != "partial":
             continue
         st, ss = j.get("settings") or {}, j.get("sessions") or {}
         ids = st.get("session_ids") or list(ss)
@@ -694,7 +774,9 @@ def start_bulk(session_ids, prompt_id, provider, model=None, mode="full", starte
                        "model": settings["model"]}],
            "sessions": {sid: {"status": "pending", "videos": st["videos"][sid], "done": 0, "errors": 0, "done_videos": [],
                               "error": None, "target_session": None, "created_child": False, "run_n": None,
-                              "answers_path": None} for sid in settings["session_ids"]}}
+                              "answers_path": None,
+                              "run_at_start": _run_mark((_session_json(sid) or {}).get("run"))}
+                        for sid in settings["session_ids"]}}
     return _launch(job, st["videos"], started_by, background)
 
 
@@ -707,11 +789,14 @@ def resume_bulk(job_id, started_by=None, background=True, provider=None, model=N
     without same-model features for the new provider: BulkMissingFeatures, nothing is copied). Another model id:
     BulkConflict (a job is one model; start a new job).
     KeyError for an unknown job; BulkConflict when it is complete or running; ValueError when its prompt or provider
-    is gone; BulkMissingFeatures as start. Returns the job dict, False when another job is running."""
+    is gone; BulkMissingFeatures as start. Returns the job dict, False when another job is running.
+    Full mode reconciles first (_reconcile): sessions whose target run was finished another way are skipped, and a job
+    reconciled to done is BulkConflict complete (no model call, no child)."""
     job = read_job(job_id)
     live = snapshot()
     if live["running"] and (live.get("bulk") or {}).get("job_id") == job_id:
         raise BulkConflict(f"{job_id} is running")
+    job = _reconcile(job)
     if job["status"] == "done":
         raise BulkConflict(f"{job_id} is complete; start a new job")
     s = job["settings"]

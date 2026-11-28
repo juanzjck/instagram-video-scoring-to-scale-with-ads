@@ -9,7 +9,30 @@ from pathlib import Path
 import pytest
 
 from scripts import report_runs
-from app import config
+from app import config, ingest
+from tests.test_claude_code import _csv
+from tests.test_prompt_evidence import CHOICE, VIDEOS, _session
+
+S1, S2 = "20260401-000000-000000", "20260401-000001-000000"     # two scored sessions built in the temp uploads/
+
+
+@pytest.fixture(autouse=True)
+def scored_sessions():
+    """Two small scored sessions (P5 + P6 caches, locked-style ground truth, minimal CSVs) in the per-test temp
+    uploads/ that tests/conftest.py provides; the report used to read real sessions from the user's uploads/."""
+    for sid in (S1, S2):
+        _session(config.UPLOADS, sid, f"XTB · {sid[-8:]}")
+        d = config.UPLOADS / sid
+        meta = json.loads((d / "session.json").read_text(encoding="utf-8"))
+        (d / "session.json").write_text(json.dumps({**meta, "llm": CHOICE}), encoding="utf-8")
+        _csv(d / "campaigns.csv", ["campaign_id", "brand", "target_cac"], [["1", "XTB", 20]])
+        _csv(d / "creators.csv", ["creator_id", "handle"], [["c1", "@a"]])
+        _csv(d / "videos.csv", ["video_id", "creator_id", "campaign_id", "hours_since_post", "reach", "views",
+                                "total_interactions", "saved", "shares"],
+             [[v, "c1", "1", 200, 50000, 60000, 3000, 500, 200] for v in VIDEOS])
+    yield
+    config.activate(None)
+    ingest.load_inputs.cache_clear()
 
 
 def test_fmt_val_adheres_to_blank_is_not_zero():
@@ -185,7 +208,7 @@ def test_cli_list_invocation(capsys):
 
 def test_cli_out_file_and_json(tmp_path, capsys):
     out_file = tmp_path / "report.json"
-    target = "20261114-185729-965972"
+    target = S1
     with pytest.MonkeyPatch.context() as m:
         m.setattr("sys.argv", ["report_runs.py", target, "--format", "json", "--out", str(out_file)])
         report_runs.main()
@@ -207,12 +230,12 @@ def test_cli_nonexistent_session_exits_nonzero(capsys):
 
 def test_generate_sessions_report():
     out = report_runs.generate_sessions_report(
-        session_ids=["20261114-185729-965972", "20261114-185727-947748"],
+        session_ids=[S1, S2],
         format_type="markdown",
     )
     assert "# Cross-Session Evaluation Report" in out
-    assert "20261114-185729-965972" in out
-    assert "20261114-185727-947748" in out
+    assert S1 in out
+    assert S2 in out
     assert "MEAN / TOTAL" in out
     assert "P6 Mean Accuracy" in out
 
@@ -228,21 +251,21 @@ def test_cli_by_sessions_flag(capsys):
 
 def test_cli_multiple_sessions_positional(capsys):
     with pytest.MonkeyPatch.context() as m:
-        m.setattr("sys.argv", ["report_runs.py", "20261114-185729-965972", "20261114-185727-947748"])
+        m.setattr("sys.argv", ["report_runs.py", S1, S2])
         report_runs.main()
     captured = capsys.readouterr()
     assert "# Cross-Session Evaluation Report" in captured.out
-    assert "20261114-185729-965972" in captured.out
-    assert "20261114-185727-947748" in captured.out
+    assert S1 in captured.out
+    assert S2 in captured.out
     assert "Beats P5?" in captured.out
 
 
 def test_cli_multi_sessions_json(capsys):
     with pytest.MonkeyPatch.context() as m:
-        m.setattr("sys.argv", ["report_runs.py", "20261114-185729-965972", "--format", "json", "-s"])
+        m.setattr("sys.argv", ["report_runs.py", S1, "--format", "json", "-s"])
         report_runs.main()
     captured = capsys.readouterr()
     data = json.loads(captured.out)
     assert isinstance(data, list)
-    assert data[0]["session_id"] == "20261114-185729-965972"
+    assert data[0]["session_id"] == S1
     assert "evaluation" in data[0]
