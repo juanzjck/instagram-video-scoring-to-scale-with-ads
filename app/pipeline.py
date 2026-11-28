@@ -75,6 +75,43 @@ def _exists(video_id, stage):
     return stage_file(config.RUNS, video_id, stage, config.llm_choice()) is not None
 
 
+def _recorded_run():
+    """The current (pinned or open) session's recorded run, or None. Never inferred, never written."""
+    if config.DATA is None:
+        return None
+    try:
+        return json.loads((config.DATA / "session.json").read_text(encoding="utf-8")).get("run")
+    except (OSError, ValueError):
+        return None
+
+
+def video_choice(video_id, run=None, stage=None, default=None):
+    """{"provider", "model"} whose cached answers hold `video_id`'s result in `run` (a run record; default the current
+    session's recorded run). A mixed run (app/runs.py, FEAT-019) answers per video from run["video_provider"] (the
+    provider that scored it, with the run's model id) for its own score stage and for "features"; everything else,
+    and every unmixed run, reads `default` (None: the session's model, config.llm_choice()), exactly as before.
+    stage: the stage about to be read (None = the run's own score stage). A reader of another session's runs/ by
+    path passes that session's run and its own default choice."""
+    run = _recorded_run() if run is None else run
+    if isinstance(run, dict) and run.get("mixed"):
+        owner = (run.get("video_provider") or {}).get(video_id)
+        own = run.get("prompt_id") and pv.stage(run["prompt_id"])
+        if owner and (stage is None or stage in ("features", own)):
+            return {"provider": owner, "model": run.get("model")}
+    return default or config.llm_choice()
+
+
+def stage_path(video_id, stage, run=None):
+    """stage_file() of the current session's runs/ through video_choice(): where a run's cached stage for this video
+    is read from, or None."""
+    return stage_file(config.RUNS, video_id, stage, video_choice(video_id, run, stage))
+
+
+def load_run(video_id, stage, run=None):
+    """load() through video_choice(): a run's cached stage for this video, from the provider that scored it."""
+    return load(video_id, stage, video_choice(video_id, run, stage))
+
+
 def load(video_id, stage, choice=None):
     """A cached stage, or None. choice: whose model answers to read (default: the open session's model)."""
     p = stage_file(config.RUNS, video_id, stage, choice or config.llm_choice())
@@ -213,12 +250,14 @@ def status(video_id, prompt_id=None):
     run_pid = r.get("prompt_id") if (r and isinstance(r, dict)) else None
     view_pid = prompt_id or runs.view_prompt() or run_pid
     st = pv.stage(view_pid) if view_pid else active_stage()
-    is_scored = _exists(video_id, st) or _exists(video_id, active_stage())
+    rec = r if isinstance(r, dict) and not r.get("inferred") else {}
+    is_scored = (stage_path(video_id, st, rec) is not None
+                 or stage_path(video_id, active_stage(), rec) is not None)
     return {
         "has_clip": ingest.clip_path(video_id) is not None,
         "source_url": ingest.video_url(video_id),
         "preprocessed": _exists(video_id, "preprocess"),
-        "analysed": _exists(video_id, "features"),
+        "analysed": stage_path(video_id, "features", rec) is not None,
         "scored": is_scored,
         "seconds": seconds(video_id),
     }
@@ -262,9 +301,10 @@ def card(video_id, prompt_id=None):
     """Everything the review card renders, in one payload. prompt_id shows that version's answer (default: the active one)."""
     row, comments = _row(video_id)
     pre = load(video_id, "preprocess") or {}
-    feats = load(video_id, "features") or {}
+    run = _recorded_run() or {}                   # a mixed run reads each video from the provider that scored it
+    feats = load_run(video_id, "features", run) or {}
     pid = prompt_id or pv.active()
-    s = load(video_id, pv.stage(pid))
+    s = load_run(video_id, pv.stage(pid), run)
     if s and s.get("prompt_sha256") not in (None, pv.get(pid)["sha256"]):
         s = None                             # an answer made from another text under this id is not this version's
     d = fl.derived_metrics(row)
