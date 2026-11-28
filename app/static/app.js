@@ -2184,8 +2184,10 @@ async function brModels(pid) {
 function brChanged() {
   const b = state.br;
   b.confirmed = false;
+  b.resumeAsk = null;
   if ($("#br-count")) $("#br-count").textContent = `${b.sel.size} selected`;
   if ($("#br-plan")) $("#br-plan").innerHTML = brPlanHtml(b);
+  if (b.jobId && b.jobDetail?.job_id === b.jobId && $("#br-detail")) $("#br-detail").innerHTML = brDetailHtml(b.jobDetail);
 }
 
 async function brPreview() {
@@ -2312,9 +2314,10 @@ function brDetailHtml(j) {
   }).join("");
   const canResume = !j.running && j.status !== "done" && j.status !== "running" && !state.job?.running;
   const ask = b?.resumeAsk?.job_id === j.job_id ? b.resumeAsk : null;
+  const resumeProv = b?.provider && b.provider !== s.provider ? b.provider : null;
   return `<div class="br-detail"><div class="row"><b>Job <code>${esc(j.job_id)}</code></b> ${brStatus(j.running ? "running" : j.status)}
       ${j.cancelled ? '<span class="hint">cancelled</span>' : ""}${j.stop_error ? ` <span class="err">stopped: ${esc(j.stop_error)}</span>` : ""}
-      ${canResume ? `<button class="btn small" data-br-resume="${esc(j.job_id)}">Resume</button>` : ""}
+      ${canResume ? `<button class="btn small" data-br-resume="${esc(j.job_id)}">Resume${resumeProv ? ` on ${esc(resumeProv)}` : ""}</button>` : ""}
       <button class="btn ghost small" id="br-detail-close">Close</button></div>
     <p class="hint">${esc(so ? "Score-only" : "Full")} · <b>${brNa(s.prompt_id)}</b>${s.prompt_sha256 ? ` <code title="prompt SHA-256">${esc(s.prompt_sha256.slice(0, 12))}</code>` : ""} ·
       ${brNa(s.provider)} / ${brNa(s.model)} · created ${brNa(localTime(j.created_at))} · finished ${brNa(localTime(j.finished_at))}</p>
@@ -2333,6 +2336,7 @@ async function brOpenJob(id) {
   try { j = await api(`/api/bulk/${encodeURIComponent(id)}`); }
   catch (e) { if ($("#br-detail")) $("#br-detail").innerHTML = `<p class="msg err">Job ${esc(id)}: ${esc(e.message)}</p>`; return; }
   if (state.br !== b || b.jobId !== id || !$("#br-detail")) return;
+  b.jobDetail = j;
   const keep = $("#br-resume-confirm")?.checked;               // the poll re-renders: keep a ticked box ticked
   const open = new Set([...main.querySelectorAll("#br-detail details[data-br-sid][open]")].map((d) => d.dataset.brSid));
   $("#br-detail").innerHTML = brDetailHtml(j);
@@ -2343,9 +2347,11 @@ async function brOpenJob(id) {
 async function brResume(id, confirm, btn) {
   const b = state.br;
   if (btn) btn.disabled = true;
+  const body = { confirm: !!confirm };
+  if (b?.provider) body.provider = b.provider;
   try {
     const res = await api(`/api/bulk/${encodeURIComponent(id)}/resume`, { method: "POST",
-      headers: { "content-type": "application/json" }, body: JSON.stringify({ confirm: !!confirm }) });
+      headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     b.resumeAsk = null; b.jobId = id;
     if (res.status) state.job = res.status;
     await brAfterStart();
@@ -3102,7 +3108,7 @@ main.addEventListener("click", async (ev) => {
     return brChanged();
   }
   if (t.dataset.brJob) { state.br.resumeAsk = null; return brOpenJob(t.dataset.brJob).then(() => $("#br-detail")?.scrollIntoView({ block: "nearest" })); }
-  if (t.id === "br-detail-close") { state.br.jobId = null; state.br.resumeAsk = null; $("#br-detail").innerHTML = ""; return; }
+  if (t.id === "br-detail-close") { state.br.jobId = null; state.br.jobDetail = null; state.br.resumeAsk = null; $("#br-detail").innerHTML = ""; return; }
   if (t.dataset.brResume) return brResume(t.dataset.brResume, false, t);
   if (t.id === "br-resume-go") return brResume(t.dataset.job, !!$("#br-resume-confirm")?.checked, t);
   if (t.dataset.srOpen) return srOpen(t.dataset.srOpen);

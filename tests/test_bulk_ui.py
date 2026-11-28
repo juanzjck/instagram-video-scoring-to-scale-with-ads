@@ -45,9 +45,12 @@ const pre = [
 ].map(grab).join("\n");
 const code = `const state = { sessionNames: {}, job: null }; const sessionName = (id) => state.sessionNames[id] || id;
   const localTime = (t) => t ? "T:" + t : ""; const isAdminUser = () => true; const $ = () => null;
-  ${pre}\n${sec}\n module.exports = { state, brPlanHtml, brDetailHtml, brJobsHtml, brCanStart, brKey, brForm };`;
+  const updateJobBanner = () => {}; const main = { querySelectorAll: () => [] };
+  let apiCalls = []; let apiImpl = async (p, o) => { apiCalls.push([p, o]); return { status: { running: false } }; };
+  const api = (p, o) => apiImpl(p, o);
+  ${pre}\n${sec}\n module.exports = { state, brPlanHtml, brDetailHtml, brJobsHtml, brCanStart, brKey, brForm, brResume, apiCalls };`;
 const m = new module.constructor(); m._compile(code, "br.js");
-const { state, brPlanHtml, brDetailHtml, brJobsHtml, brCanStart, brKey, brForm } = m.exports;
+const { state, brPlanHtml, brDetailHtml, brJobsHtml, brCanStart, brKey, brForm, brResume, apiCalls } = m.exports;
 const plan = { settings: { session_ids: ["a", "b"], prompt_id: "P6.4", prompt_sha256: "abc", provider: "anthropic", model: "claude-opus-5-5", mode: "score_only" },
   sessions: [{ session_id: "a", videos: 10, action: "score_only", vision_calls: 0, scoring_calls: 8, vision_reused: true, disk_bytes: 0, missing_features: ["vid_002", "vid_009"] },
              { session_id: "b", videos: 10, action: "score_only", vision_calls: 0, scoring_calls: 10, vision_reused: true, disk_bytes: 0, missing_features: [] }],
@@ -79,8 +82,16 @@ h = brDetailHtml(full); out.push(["full: new child + run 002", h.includes("new c
 h = brJobsHtml({ jobs: [{ job_id: "bulk_1", status: "partial", settings: plan.settings, runs_done: 1, runs_total: 2, created_at: "x", finished_at: null }] });
 out.push(["jobs list", h.includes("1 / 2") && h.includes("Details")]);
 h = brForm(b); out.push(["form: names", h.includes("Sess A") && h.includes("this parent")]);
-let bad = out.filter(([, ok]) => !ok); out.forEach(([n, ok]) => console.log(ok ? "ok  " : "FAIL", n));
-process.exit(bad.length ? 1 : 0);
+b.provider = "claude_code";
+h = brDetailHtml(job);
+out.push(["detail shows chosen provider on Resume button", h.includes("Resume on claude_code")]);
+(async () => {
+  await brResume("bulk_1", false, { disabled: false });
+  const sent = JSON.parse(apiCalls[0][1].body);
+  out.push(["brResume sends chosen provider without overriding model", sent.provider === "claude_code" && !("model" in sent) && sent.confirm === false]);
+  let bad = out.filter(([, ok]) => !ok); out.forEach(([n, ok]) => console.log(ok ? "ok  " : "FAIL", n));
+  process.exit(bad.length ? 1 : 0);
+})();
 """)
     p = subprocess.run(["node", str(t), str(STATIC / "app.js")], capture_output=True, text=True)
     assert p.returncode == 0, p.stderr + p.stdout
