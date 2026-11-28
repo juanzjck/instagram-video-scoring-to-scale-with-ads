@@ -1317,6 +1317,14 @@ def _bulk_gate(plan, confirm, what="start"):
                                              f"confirm=true", "code": "confirm_required", "preview": plan})
 
 
+def _key_gate(plan):
+    """The free key check (llm.check_key: Models API, no model call; a no-op for claude_code / ollama /
+    openai_compatible) BEFORE a job takes the one-job slot: 422 key_rejected with the reason and the plan."""
+    why = llm.check_key(plan["settings"]["provider"], plan["settings"]["model"])
+    if why:
+        raise HTTPException(422, {"message": why, "code": "key_rejected", "preview": plan})
+
+
 @app.get("/api/bulk/plan")
 def bulk_plan(session_ids: list[str] = Query(default=[]), prompt_id: str = "", provider: str = "",
               model: Optional[str] = None, mode: str = "full", _admin: auth.User = Depends(auth.require_admin)):
@@ -1344,9 +1352,11 @@ def bulk_start(body: BulkStart, admin: auth.User = Depends(auth.require_admin)):
     """Start one bulk job over body.session_ids (sequential, in the background; poll GET /api/pipeline/status).
     422: invalid settings (no / unknown session, bad mode, P5 / unknown prompt, unknown or unconfigured provider).
     409: a job is running; score_only with missing features ({missing: {session: [videos]}}); a paid provider without
-    confirm ({preview: <plan>}). Returns {job_id, job (job.json), status (the snapshot)}."""
+    confirm ({preview: <plan>}). 422 key_rejected: a paid provider's key fails the free check (llm.check_key) before
+    the job takes the slot. Returns {job_id, job (job.json), status (the snapshot)}."""
     plan = _bulk_plan(body.session_ids, body.prompt_id, body.provider, body.model, body.mode)
     _bulk_gate(plan, body.confirm)
+    _key_gate(plan)
     try:
         job = jobs.start_bulk(body.session_ids, body.prompt_id, body.provider, body.model, body.mode,
                               started_by=_by(admin))
@@ -1412,9 +1422,7 @@ def _resume_gate(plan, confirm):
         if code in codes:
             raise HTTPException(409, {"message": codes[code]["message"], "code": code, "preview": plan})
     _bulk_gate(plan, confirm, "resume")
-    why = llm.check_key(plan["settings"]["provider"], plan["settings"]["model"])
-    if why:
-        raise HTTPException(422, {"message": why, "code": "key_rejected", "preview": plan})
+    _key_gate(plan)
 
 
 @app.get("/api/bulk/{job_id}/resume/plan")
