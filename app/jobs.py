@@ -75,6 +75,8 @@ def _run_pinned(video_ids, force, prompt_id, baseline, on_finish):
             if baseline:
                 _set(vid, state="scoring P5 baseline")
                 pipeline.run_p5(vid, force=force)
+            # the answer process() just made or read is always in the current provider's slug, mixed run or not
+            # (runs._start_job never hands this job a video another pass scored), so no video_choice lookup here
             verdict = (pipeline.load(vid, pipeline.pv.stage(prompt_id)) or {}).get("verdict") if prompt_id \
                 else (card.get("score") or {}).get("verdict")
             _set(vid, state="done", verdict=verdict)

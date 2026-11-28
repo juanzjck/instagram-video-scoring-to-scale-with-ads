@@ -85,6 +85,22 @@ def _recorded_run():
         return None
 
 
+def recorded_run():
+    """The current (pinned or open) session's recorded run ({} when none). For readers that resolve many videos of one
+    run through video_choice / load_run with the record read once."""
+    return _recorded_run() or {}
+
+
+def run_providers(run):
+    """The providers whose answers a run's videos are read from: sorted, from run["video_provider"] of a mixed run,
+    else [run["provider"]] ([] for no run)."""
+    if not isinstance(run, dict):
+        return []
+    if run.get("mixed"):
+        return sorted(set((run.get("video_provider") or {}).values()))
+    return [run["provider"]] if run.get("provider") else []
+
+
 def video_choice(video_id, run=None, stage=None, default=None):
     """{"provider", "model"} whose cached answers hold `video_id`'s result in `run` (a run record; default the current
     session's recorded run). A mixed run (app/runs.py, FEAT-019) answers per video from run["video_provider"] (the
@@ -347,6 +363,8 @@ def card(video_id, prompt_id=None):
                                 else num(row.get("avg_watch_time_ms")) / 1000,
         },
         "score": s,
+        "provider": video_choice(video_id, run, pv.stage(pid))["provider"] if s else None,   # who scored this answer
+        "mixed": bool(run.get("mixed")),
         "prompt_id": prompt_id or pv.active(),
         "active_prompt": pv.active(),
         "injection_flags": flags,

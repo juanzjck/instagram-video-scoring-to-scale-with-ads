@@ -38,7 +38,7 @@ MEDIA_SUFFIXES = {".mp4", ".mov", ".m4v", ".webm", ".wav", ".mp3", ".m4a", ".jpg
 RESULT_COLUMNS = [
     "video_id", "campaign_id", "brand", "creator_id", "creator_handle", "hours_since_post", "reach",
     "p6_verdict", "p6_model_verdict", "p6_score", "p6_score_low", "p6_score_high", "p6_confidence",
-    "p6_rule_override", "p6_rule_hits", "p6_reasons", "p6_provider", "p6_model", "p6_prompt",
+    "p6_rule_override", "p6_rule_hits", "p6_reasons", "p6_provider", "p6_model", "p6_prompt", "run_mixed",
     "p5_verdict", "p5_model_verdict", "p5_score", "p5_confidence",
     "human_verdict", "human_action", "reviewer", "agrees_with_ai", "decision_note", "decided_at",
     "decisions_logged",
@@ -109,12 +109,19 @@ def results(f):
     is_open = _is_open(f)
     choice = session_llm(f)
     from . import prompt_versions as pv
-    p6_stage = pv.stage(pv.active_in(_json(f / "session.json") or {}))   # the session's active prompt version
+    session = _json(f / "session.json") or {}
+    p6_stage = pv.stage(pv.active_in(session))   # the session's active prompt version
+    run = session.get("run") if isinstance(session.get("run"), dict) else {}
+    mixed = bool(run.get("mixed"))
+
+    def owner(vid, stage):
+        """The provider + model whose answer is read: a mixed run's video from the provider that scored it."""
+        return pipeline.video_choice(vid, run, stage, default=choice)
 
     def score(vid, stage):
         if is_open:
-            return pipeline.load(vid, stage)     # re-guarded with the session's current thresholds
-        p = pipeline.stage_file(f / "runs", vid, stage, choice)   # the model this session runs on
+            return pipeline.load_run(vid, stage, run)     # re-guarded with the session's current thresholds
+        p = pipeline.stage_file(f / "runs", vid, stage, owner(vid, stage))   # the model this session runs on
         return _json(p) if p else None
 
     videos, creators, campaigns = _rows(f, "videos.csv"), _rows(f, "creators.csv"), _rows(f, "campaigns.csv")
@@ -136,9 +143,11 @@ def results(f):
             "p6_rule_override": p6.get("rule_override") if p6 else None,
             "p6_rule_hits": "; ".join(p6.get("rule_hits") or []) or None,
             "p6_reasons": " | ".join(p6.get("reasons") or []) or None,
-            "p6_provider": (p6.get("usage") or {}).get("provider") or ("anthropic" if p6.get("usage") else None),
+            "p6_provider": (p6.get("usage") or {}).get("provider") or ("anthropic" if p6.get("usage") else None)
+                           or (owner(vid, p6_stage)["provider"] if p6 else None),
             "p6_model": (p6.get("usage") or {}).get("model"),
             "p6_prompt": p6.get("prompt_id"),
+            "run_mixed": mixed,
             "p5_verdict": p5.get("verdict"), "p5_model_verdict": p5.get("model_verdict"),
             "p5_score": p5.get("score"), "p5_confidence": p5.get("confidence"),
             "human_verdict": last.get("human_verdict"), "human_action": last.get("action"),
@@ -218,6 +227,9 @@ def _manifest(session, f, rows, decisions, is_open, locked, media, evaluation, f
         f"session:      {session.get('name') or ''} ({f.name})",
         f"exported_at:  {datetime.now(timezone.utc).isoformat(timespec='seconds')}",
         f"llm:          {llm_label(session_llm(f))} (provider / model; answers of other models stay in runs/<video>/llm/)",
+        *([f"run:          {(session.get('run') or {}).get('n')} is MIXED (same model id on "
+           f"{', '.join(pipeline.run_providers(session.get('run')))}); each row's p6_provider is who scored it"]
+          if (session.get("run") or {}).get("mixed") else []),
         f"videos:       {len(rows)} ({scored} scored with P6)",
         f"decisions:    {len(decisions)}",
         f"ground truth: {'locked ' + session['ground_truth']['locked_at'] if locked else 'not locked (answer keys left out)'}",
@@ -305,8 +317,9 @@ def prompt_pack(session_id):
     manual = _manual_reasons(f)
 
     entries = []
+    run = pipeline.recorded_run()
     for vid, row in videos.items():
-        p6 = pipeline.load(vid, pipeline.active_stage())
+        p6 = pipeline.load_run(vid, pipeline.active_stage(), run)
         if not p6:
             continue
         t = truth.get(vid) or {}

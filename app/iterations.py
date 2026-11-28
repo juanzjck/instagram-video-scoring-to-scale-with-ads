@@ -63,8 +63,8 @@ def start(prompt_id, force=False, note=""):
     def finish(job):
         out = {}
         for vid in videos:
-            c = pipeline.load(vid, pv.stage(prompt_id)) or {}
-            b = pipeline.load(vid, "score_p5") or {}
+            c = pipeline.load_run(vid, pv.stage(prompt_id)) or {}   # a mixed run: from the provider that scored it
+            b = pipeline.load(vid, "score_p5") or {}                 # the baseline stays on the session's model
             if c and c.get("prompt_sha256") not in (None, v["sha256"]):
                 c = {}                       # never count an answer from a different prompt text
             out[vid] = {"final": c.get("verdict"), "model_verdict": c.get("model_verdict"), "score": c.get("score"),

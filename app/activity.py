@@ -27,7 +27,8 @@ from . import prompt_versions as pv
 UNOWNED = "unowned"
 LINK_PREFIX = "link: "
 VERDICTS = ("SCALE", "DO_NOT_SCALE", "DEFER_TO_HUMAN", "FLAG_AUTHENTICITY")
-RUN_FIELDS = ("n", "prompt_id", "provider", "model", "started_at", "finished_at", "status", "scored", "videos", "errors")
+RUN_FIELDS = ("n", "prompt_id", "provider", "model", "started_at", "finished_at", "status", "scored", "videos", "errors",
+              "mixed")
 
 _cache = {}                     # session id -> (mtime key, parsed session); one entry per folder
 _cache_lock = threading.Lock()
@@ -310,7 +311,8 @@ def user_detail(user_id, session_id=None):
 
 def _ai_verdicts(s, vids):
     """Per video the AI verdict cached for the session's run (its prompt + model; else the session's effective prompt and
-    model), read by path. None where it was not scored. The raw cached verdict (rule guard at scoring time)."""
+    model), read by path. None where it was not scored. The raw cached verdict (rule guard at scoring time).
+    A mixed run (FEAT-019) reads each video from the provider that scored it."""
     session = s["session"]
     run = session.get("run") or {}
     pid = run.get("prompt_id") or pv.active_in(session)
@@ -319,7 +321,7 @@ def _ai_verdicts(s, vids):
     runs_dir = config.UPLOADS / s["id"] / "runs"
     out = {}
     for vid in vids:
-        p = pipeline.stage_file(runs_dir, vid, pv.stage(pid), choice)
+        p = pipeline.stage_file(runs_dir, vid, pv.stage(pid), pipeline.video_choice(vid, run, pv.stage(pid), choice))
         try:
             out[vid] = (json.loads(p.read_text(encoding="utf-8")) or {}).get("verdict") if p else None
         except (OSError, ValueError):

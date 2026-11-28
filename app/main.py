@@ -642,7 +642,7 @@ def tester_decision(session_id: str, video_id: str, body: BlindDecision,
     _scan_notes(body.note)
     with config.pinned(_tester_paths(session_id, user)):
         _check(video_id)
-        s = pipeline.load(video_id, pipeline.active_stage()) or {}
+        s = pipeline.load_run(video_id, pipeline.active_stage()) or {}   # a mixed run: from the provider that scored it
         record = {
             "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "video_id": video_id,
@@ -1050,7 +1050,7 @@ def submit_blind_decision(token: str, video_id: str, body: BlindDecision):
         if guard.scan(body.note):
             raise HTTPException(422, "Review note contains blocked injection patterns")
 
-    s = pipeline.load(video_id, pipeline.active_stage()) or {}
+    s = pipeline.load_run(video_id, pipeline.active_stage()) or {}   # a mixed run: from the provider that scored it
     record = {
         "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "video_id": video_id,
@@ -1427,12 +1427,15 @@ def list_videos(prompt: Optional[str] = None,
         prompt = _run_prompt(prompt) or runs.view_prompt()
     decided = {d["video_id"] for d in evaluate.read_decisions()}
     stage = pipeline.pv.stage(prompt) if prompt else pipeline.active_stage()
+    rec = pipeline.recorded_run()            # a mixed run (FEAT-019): each video from the provider that scored it
     out = []
     for vid, row in ingest.load_inputs()[0].items():
-        s = pipeline.load(vid, stage) or {}
+        choice = pipeline.video_choice(vid, rec, stage)
+        s = pipeline.load(vid, stage, choice) or {}
         out.append({"video_id": vid, "brand": row.get("brand"), "creator": row.get("handle"),
                     "caption": row.get("caption"), "verdict": s.get("verdict"),
                     "score": s.get("score"), "decided": vid in decided,
+                    "provider": choice["provider"] if s else None, "mixed": bool(rec.get("mixed")),
                     "prompt_id": prompt or pipeline.pv.active(), "active_prompt": pipeline.pv.active(),
                     **pipeline.status(vid, prompt)})
     return out
@@ -1600,7 +1603,7 @@ def _decide(video_id: str, body: Decision, current_user: Optional[auth.User]):
     if body.action == "override" and not body.note.strip():
         raise HTTPException(422, "override needs a note explaining why")
 
-    s = pipeline.load(video_id, pipeline.active_stage()) or {}
+    s = pipeline.load_run(video_id, pipeline.active_stage()) or {}   # a mixed run: from the provider that scored it
     human = {"scale": "SCALE", "do_not_scale": "DO_NOT_SCALE"}.get(body.action, body.override_verdict)
     record = {
         "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
