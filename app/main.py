@@ -1430,7 +1430,8 @@ def bulk_resume_plan(job_id: str, provider: Optional[str] = None, model: Optiona
                      _admin: auth.User = Depends(auth.require_admin)):
     """What POST /api/bulk/{job_id}/resume would do with provider / model (default the job's): {kind: "bulk", job_id,
     action: resume|mixed|child, calls: {vision, scoring, total}, paid, confirm_required, execution_mode, confirm_text,
-    blocking: [{code, message, ...}], can_start, settings, sessions}. No model call, nothing written. 404 / 422."""
+    blocking: [{code, message, ...}], can_start, settings, sessions}. No model call; the only write is job.json when a
+    session is reconciled with a run finished elsewhere (BUG-004). 404 / 422."""
     return _resume_plan(lambda: jobs.bulk_resume_plan(job_id, provider, model))
 
 
@@ -1468,7 +1469,8 @@ def bulk_resume(job_id: str, body: Optional[BulkResume] = None, admin: auth.User
 
 @app.get("/api/admin/stopped")
 def admin_stopped(_admin: auth.User = Depends(auth.require_admin)):
-    """Every stopped run, newest first (read only; writes nothing, resumes nothing): partial bulk jobs and partial
+    """Every stopped run, newest first (resumes nothing; the only write is job.json when a bulk session is reconciled
+    with a run finished elsewhere, BUG-004): partial bulk jobs and partial
     recorded session runs incl. collection runs. [{kind: "bulk"|"run", id, session_id, job_id, name, collection
     ({id, name, index} | null), prompt_id, provider, model, mixed, scored, videos, reason: cancelled|interrupted|
     stop_error|errors, stop_error, resets_at (epoch s | null), updated_at, mode, origin, run_n (run) | session_ids
