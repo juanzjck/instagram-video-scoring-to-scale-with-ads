@@ -297,6 +297,32 @@ marked `partial` at startup, and *Resume* redoes only what is missing. All `/api
 `GET /api/bulk/plan`, `POST /api/bulk`, `POST /api/bulk/cancel`, `GET /api/bulk`, `GET /api/bulk/{job_id}`,
 `POST /api/bulk/{job_id}/resume`. Progress shows in `GET /api/pipeline/status` under `bulk`.
 
+### Stopped runs and resume (admin)
+
+The admin-only **Stopped runs** tab (`#/stopped`, `GET /api/admin/stopped`) lists every partial bulk job and
+every partial session run (collection runs included) with the reason: cancelled, interrupted (server restart),
+stopped by a provider error (`stop_error`), or finished with failed videos. A usage limit on `claude_code` stores
+`resets_at`, shown as "resumable after HH:MM". Nothing resumes by itself; the admin presses *Resume*.
+
+*Resume* asks where to run: **Claude API (paid)** = `anthropic`, or **This machine (subscription)** = `claude_code`,
+plus the model (default: the run's). The preview (`GET /api/admin/runs/{sid}/resume/plan`,
+`GET /api/bulk/{job_id}/resume/plan`) says what will happen and how many calls it makes:
+
+- **resume in place**: same provider and model; only videos without an answer are scored.
+- **continue as a mixed run**: another provider, same model id and same prompt text. The run keeps its number;
+  `run.passes` records each pass (provider, model, videos), `run.video_provider` who scored each video, and
+  `run.mixed=true`. Vision `features.json` is copied across provider folders; score answers never are. Views,
+  Evaluation, exports (`p6_provider`, `run_mixed`) and collection dashboards read each video from the provider that
+  scored it and label the run *mixed*; the per-provider comparison (`aggregate_by_llm`) leaves mixed runs out.
+- **new child run**: a different model id (a bulk job, being one model, refuses it with `model_changed`).
+
+Score-only bulk jobs can switch provider only when the new provider has same-model vision features (else 409
+`missing_features`; resume a full run with the switch first). A paid resume needs a confirm (409
+`confirm_required` with the preview, zero calls) and passes a free key check (`llm.check_key`, `models.list`)
+before it takes the one-job slot (422 `key_rejected`). A dead key (401), missing permission (403), "credit balance"
+error or rate limit / usage limit (`llm.ProviderAuthError`, `llm.RateLimited`) stops a bulk job, a single-session
+run and an iteration at once (`partial`, `stop_error`, `resets_at`); an overloaded (529) answer only fails that video.
+
 ## Runs
 
 A **run** is one pipeline execution with a fixed prompt version, provider and model, recorded in `session.json` under
