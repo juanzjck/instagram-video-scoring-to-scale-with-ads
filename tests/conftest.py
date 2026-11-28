@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
-import shutil
+import os
+import sys
+
 import pytest
 from fastapi.testclient import TestClient
 
-from app import auth, config, prompt_versions as pv
+from app import auth, collection, config, jobs, trash, prompt_versions as pv
 from app.auth import Role, User
 from app.main import app
 
@@ -85,6 +87,103 @@ def brand_nike_client(brand_nike_headers: dict[str, str]) -> TestClient:
 def brand_adidas_client(brand_adidas_headers: dict[str, str]) -> TestClient:
     return TestClient(app, headers=brand_adidas_headers)
 
+# --- Real uploads/ guard (TEST-001) -------------------------------------------------------------------------------
+# The real uploads/ holds the user's sessions and a live server on :8000 may write there while the suite runs, so
+# the guard never snapshots it. Instead (1) every test gets its own temp uploads/ by default (isolate_uploads), and
+# (2) an audit hook (sys.addaudithook) sees every file write *this test process* makes: a write, mkdir, rename, delete
+# or rmtree under the real uploads/ raises PermissionError at the call site and fails the test. The live server is
+# another process, so its activity can never trip the hook.
+REAL_UPLOADS = config.ROOT / "uploads"                       # taken at import, before any test moves config.UPLOADS
+_REAL_PREFIXES = tuple({os.path.abspath(REAL_UPLOADS), os.path.realpath(REAL_UPLOADS)})
+_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
+_ONE_PATH = {"os.mkdir", "os.remove", "os.rmdir", "shutil.rmtree", "os.truncate", "os.chmod", "os.utime"}
+_SRC_DST = {"os.rename", "shutil.move"}                       # both ends change
+_DST = {"shutil.copyfile", "shutil.copytree", "os.link", "os.symlink"}   # the source is only read
+_guard = {"on": False, "test": None, "hits": []}
+
+
+def _in_real_uploads(p) -> bool:
+    if p is None or isinstance(p, int):
+        return False
+    try:
+        s = os.path.abspath(os.fsdecode(p))
+    except (TypeError, ValueError):
+        return False
+    return any(s == r or s.startswith(r + os.sep) for r in _REAL_PREFIXES)
+
+
+def _audit(event, args):
+    if not _guard["on"]:
+        return
+    if event == "open":
+        paths = args[:1] if isinstance(args[2], int) and args[2] & _WRITE_FLAGS else ()
+    elif event in _ONE_PATH:
+        if event in ("os.remove", "os.rmdir") and args[-1] not in (None, -1):
+            return                                           # relative to a dir fd (rmtree internals); rmtree itself is checked
+        paths = args[:1]
+    elif event in _SRC_DST:
+        paths = args[:2]
+    elif event in _DST:
+        paths = args[1:2]
+    else:
+        return
+    hits = [os.fsdecode(p) for p in paths if _in_real_uploads(p)]
+    if hits:
+        _guard["hits"].append((_guard["test"], event, hits))
+        raise PermissionError(f"test wrote to the real uploads/ ({event} {hits}); use the temp config.UPLOADS")
+
+
+sys.addaudithook(_audit)                                     # cannot be removed; inert until the session fixture turns it on
+
+
+def _app_paths() -> dict:
+    """Every path the app derives from config.UPLOADS or the open session; none may point into the real uploads/."""
+    out = {k: getattr(config, k) for k in ("UPLOADS", "DATA", "MEDIA", "RUNS", "DECISIONS_LOG")}
+    out.update({"trash.root()": trash.root(), "collection.root()": collection.root(),
+                "jobs.bulk_root()": jobs.bulk_root(), "pv._lib_path()": pv._lib_path()})
+    return out
+
+
+def _assert_not_real(when: str):
+    bad = {k: str(v) for k, v in _app_paths().items() if v is not None and _in_real_uploads(v)}
+    assert not bad, f"{when}: app paths point into the real uploads/: {bad}"
+
+
+def _take_hits(nodeid):
+    hits, _guard["hits"][:] = list(_guard["hits"]), []
+    assert not hits, f"{nodeid} wrote to the real uploads/: {hits}"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def real_uploads_write_guard():
+    _guard["on"] = True
+    try:
+        yield
+    finally:
+        _guard["on"] = False
+    _take_hits("test session")                               # e.g. a background thread that wrote after its test ended
+
+
+@pytest.fixture(autouse=True)
+def isolate_uploads(request, tmp_path_factory, real_uploads_write_guard):
+    """Point config.UPLOADS at a fresh temp folder for every test (trash, collections, bulk jobs and the prompt library
+    all derive from it at call time) and restore the open-session paths afterwards. Tests that set their own temp
+    UPLOADS keep working; the paths are checked at setup and teardown. Uses its own MonkeyPatch so a test calling
+    monkeypatch.undo() falls back to this temp folder, not to the real uploads/."""
+    mp = pytest.MonkeyPatch()
+    for k in ("UPLOADS", "DATASET_ID", "DATA", "MEDIA", "RUNS", "DECISIONS_LOG"):
+        mp.setattr(config, k, getattr(config, k))           # restored after the test
+    up = tmp_path_factory.mktemp("uploads")                  # outside tmp_path: tests use tmp_path as their own UPLOADS
+    mp.setattr(config, "UPLOADS", up)
+    _guard["test"] = request.node.nodeid
+    try:
+        _assert_not_real("setup")
+        yield up
+        _assert_not_real("teardown")
+        _take_hits(request.node.nodeid)
+    finally:
+        mp.undo()
+
 
 @pytest.fixture(autouse=True)
 def isolate_users_file(tmp_path, monkeypatch):
@@ -97,32 +196,18 @@ def isolate_users_file(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def isolate_prompt_library(tmp_path_factory, monkeypatch):
+def isolate_prompt_library(tmp_path_factory, monkeypatch, isolate_uploads):
     """Point the global prompt library (uploads/_prompts/library.json) at a temp file so no test reads or
     mutates the real one (e.g. setting the production prompt). It starts empty and already migrated, so the
-    one-time import never rewrites real sessions; production is the built-in P6. Tests that move
+    one-time import never rewrites sessions; production is the built-in P6. Tests that move
     config.UPLOADS to their own temp folder keep their library under it, as before."""
-    real_uploads = config.UPLOADS
+    default_uploads = isolate_uploads
     test_lib = tmp_path_factory.mktemp("prompt_library") / "library.json"   # outside tmp_path: tests use it as UPLOADS
     test_lib.write_text(json.dumps({"next": 2, "versions": [], "migrated": True,
                                     "system_default_prompt": pv.DEFAULT_ACTIVE}), encoding="utf-8")
-    monkeypatch.setattr(pv, "_lib_path", lambda: test_lib if config.UPLOADS == real_uploads
+    monkeypatch.setattr(pv, "_lib_path", lambda: test_lib if config.UPLOADS == default_uploads
                         else config.UPLOADS / "_prompts" / "library.json")
 
-
-@pytest.fixture(autouse=True)
-def cleanup_test_sessions():
-    """Clean up any sessions created in config.UPLOADS during a test so tests do not pollute disk."""
-    if not config.UPLOADS.exists():
-        yield
-        return
-    before = set(p.name for p in config.UPLOADS.iterdir())
-    yield
-    after = set(p.name for p in config.UPLOADS.iterdir())
-    for sid in after - before:
-        p = config.UPLOADS / sid
-        if p.is_dir():
-            shutil.rmtree(p, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)

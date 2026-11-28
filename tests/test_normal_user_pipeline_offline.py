@@ -1,4 +1,7 @@
-"""Offline tests for Normal (Brand) User Dataset Upload and Pipeline Execution (TASK-2-02, TASK-2-03 / FEAT-005)."""
+"""Offline tests for Normal (Brand) User Dataset Upload and Pipeline Execution (TASK-2-02, TASK-2-03 / FEAT-005).
+
+Runs on a temp uploads/ (conftest isolate_uploads moves config.UPLOADS and everything derived from it), never the
+real one; the conftest audit-hook guard fails the test on any write there."""
 
 import io
 import pytest
@@ -113,6 +116,14 @@ def test_normal_user_executes_pipeline_with_admin_prompt(brand_nike_client, admi
 
 
 def test_normal_user_prompt_override_forbidden(brand_nike_client):
+    # Nike has its own session open (each test starts with a clean temp uploads/, nothing left by earlier tests)
+    files = [
+        ("files", ("campaigns.csv", io.BytesIO(VALID_CAMPAIGN_CSV), "text/csv")),
+        ("files", ("creators.csv", io.BytesIO(VALID_CREATORS_CSV), "text/csv")),
+        ("files", ("videos.csv", io.BytesIO(VALID_VIDEOS_CSV), "text/csv")),
+    ]
+    assert brand_nike_client.post("/api/sessions/upload", files=files, data={"name": "Nike Override"}).status_code == 200
+
     # Brand user attempting to pass custom prompt parameter
     res = brand_nike_client.post("/api/videos/vid_test_01/process?prompt=P5")
     assert res.status_code == 403
