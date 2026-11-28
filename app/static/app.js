@@ -85,6 +85,7 @@ async function loadList() {
     <li><button data-id="${esc(v.video_id)}" class="${v.video_id === state.videoId ? "active" : ""}">
       <span class="row1"><span>${esc(v.video_id)}${v.decided ? " ✓" : ""}</span>${chip(v.verdict)}</span>
       ${v.prompt_id !== v.active_prompt ? `<span class="cap">prompt ${esc(v.prompt_id)} (active: ${esc(v.active_prompt)})</span>` : ""}
+      ${v.mixed ? `<span class="cap">mixed run · scored on ${esc(v.provider || "not available")}</span>` : ""}
       <span class="cap">${esc(v.brand)} · @${esc(v.creator)}</span>
       <span class="cap">${esc(v.caption)}</span>
     </button></li>`).join("");
@@ -109,7 +110,7 @@ function videoStatus(v, job) {
   const j = jobIsHere(job) ? job?.videos?.[v.video_id] : null;
   if (j?.state === "error") return `<span class="err">${esc(j.error)}</span>`;
   if (j && j.state !== "done") return `<span class="busy">${esc(STEPS[j.state] || j.state)}</span>`;
-  if (v.scored) return `${chip(v.verdict)}${v.prompt_id !== v.active_prompt ? ` <span class="hint">${esc(v.prompt_id)}</span>` : ""}${v.seconds != null ? ` <span class="hint" title="End-to-end pipeline time of its last full run">${dur(v.seconds)}</span>` : ""}`;
+  if (v.scored) return `${chip(v.verdict)}${v.prompt_id !== v.active_prompt ? ` <span class="hint">${esc(v.prompt_id)}</span>` : ""}${v.mixed ? ` <span class="hint" title="Mixed run: the provider that scored this video">on ${esc(v.provider || "not available")}</span>` : ""}${v.seconds != null ? ` <span class="hint" title="End-to-end pipeline time of its last full run">${dur(v.seconds)}</span>` : ""}`;
   if (v.source_url) return v.has_clip ? "downloaded, not scored" : "URL set, not downloaded";
   return v.has_clip ? "clip in dataset, not scored" : '<span class="na">no video: add a URL or file</span>';
 }
@@ -136,7 +137,7 @@ function updateJobBanner(job) {
   const bk = job.kind === "bulk" ? job.bulk : null;
   if (bk) {                                            // an admin bulk job (FEAT-018); non-admins get only the counts
     const cur = bk.current_target || bk.current_session;
-    el.innerHTML = `Bulk run <b>${esc(bk.job_id)}</b> (${bk.mode === "score_only" ? "score-only" : "full"}${bk.prompt_id
+    el.innerHTML = `${state.sr?.jobId === bk.job_id ? "Run resume" : "Bulk run"} <b>${esc(bk.job_id)}</b> (${bk.mode === "score_only" ? "score-only" : "full"}${bk.prompt_id
       ? ` · ${esc(bk.prompt_id)} on ${esc(bk.provider)} / ${esc(bk.model)}` : ""}): ${bk.runs_done} / ${bk.runs_total} sessions,
       ${job.done} / ${job.total} videos${cur ? ` · now in <b>${esc(sessionName(cur))}</b>` : ""}.
       ${bk.cancel_requested ? "Stopping after the video in progress…"
@@ -733,9 +734,10 @@ function routeFromHash() {
   if (location.hash === "#/prompts") { if (state.view !== "prompts") openPromptLibrary(); return; }
   if (location.hash === "#/users") { if (state.view !== "users") openUsersView(); return; }
   if (location.hash === "#/trash") { if (state.view !== "trash") openTrash(); return; }
+  if (location.hash === "#/stopped") { if (state.view !== "stopped") openStoppedRuns(); return; }
   const r = parseCollRoute(location.hash);
   if (r) { if (state.view !== "coll" || state.coll?.cid !== r.cid || state.coll.tab !== r.tab) openCollection(r.cid, r.tab); }
-  else if (state.view === "coll" || state.view === "prompts" || state.view === "users" || state.view === "trash") renderHome();
+  else if (["coll", "prompts", "users", "trash", "stopped"].includes(state.view)) renderHome();
 }
 window.addEventListener("hashchange", routeFromHash);
 
@@ -1226,7 +1228,9 @@ async function refreshRunLine() {
   catch (e) { line.textContent = `Run: ${e.message}`; return; }
   const r = p.run;
   line.innerHTML = r ? `This session's run ${String(r.n ?? 1).padStart(3, "0")}${r.inferred ? " (inferred)" : ""}: <b>${esc(r.prompt_id)}</b> on
-      ${esc(r.provider)} / ${esc(r.model)} · ${esc(r.status)}${r.scored != null ? ` ${r.scored}/${r.videos}` : ""}.`
+      ${esc(r.provider)} / ${esc(r.model)} · ${esc(r.status)}${r.scored != null ? ` ${r.scored}/${r.videos}` : ""}.${r.mixed
+        ? ` <span class="chip mixed" title="Resumed on another provider with the same model id">mixed: ${[...new Set((r.passes || []).map((x) => x.provider).filter(Boolean))].map(esc).join(" + ") || "more than one provider"}</span>` : ""}${
+      r.status === "partial" && isAdminUser() && !state.job?.running ? ' <a class="chip stopped" href="#/stopped" title="Resume this run on the Claude API or this machine">Stopped: resume…</a>' : ""}`
     : "No run yet: Start runs the first one in this session.";
   if (btn) btn.textContent = p.button || "Start pipeline";
 }
@@ -1671,7 +1675,8 @@ function renderCard(c) {
       <div class="meta">${esc(c.video_id)} · ${esc(c.brand_category)} · posted ${c.hours_since_post ?? "?"}h ago ·
         spoken language: ${esc(c.language || "not available")} · media: ${esc(c.media_source || "not available")}</div>
       <div class="cap">${esc(c.caption)}</div>${c.prompt_id !== c.active_prompt
-        ? `<p class="hint">This session's run used <b>${esc(c.prompt_id)}</b>; the active (adopted) prompt is <b>${esc(c.active_prompt)}</b>.</p>` : ""}${mode() === "card" ? banners(c) : ""}</section>`;
+        ? `<p class="hint">This session's run used <b>${esc(c.prompt_id)}</b>; the active (adopted) prompt is <b>${esc(c.active_prompt)}</b>.</p>` : ""}${c.mixed
+        ? `<p class="hint"><span class="chip mixed">mixed run</span> This video was scored on <b>${esc(c.provider || "not available")}</b> (the run used more than one provider with the same model id).</p>` : ""}${mode() === "card" ? banners(c) : ""}</section>`;
 
   if (!c.score) {
     main.innerHTML = head + `<section class="panel" style="text-align:center">
@@ -1885,13 +1890,30 @@ function collectionDashboard(r, opts = {}) {
     ${opts.admin ? selectAllBox(opts.cid, sel) : ""}
     ${r.runs.length ? `${aggRows ? `<table><tr><th rowspan="2">Prompt (mean over runs)</th><th colspan="2">vs CAC outcome</th></tr><tr><th>Accuracy</th><th>Recall</th></tr>${aggRows}</table>` : ""}
       <table><tr>${opts.admin ? '<th><span class="sr">Select</span></th>' : ""}<th>Run</th><th>Prompt · model</th><th>Scored</th>${names.map((n) => `<th>${esc(n)}</th>`).join("")}<th></th></tr>
-      ${r.runs.map((x) => `<tr>${box(x)}<td>${esc(x.name ?? x.id)}</td><td>${x.run ? `<b>${esc(x.run.prompt_id)}</b> · ${esc(x.run.provider)} / ${esc(x.run.model)}${x.run.status && x.run.status !== "done" ? ` <span class="hint">${esc(x.run.status)}</span>` : ""}` : esc(x.llm.model ?? x.llm.provider)}</td>
+      ${r.runs.map((x) => `<tr>${box(x)}<td>${esc(x.name ?? x.id)}</td><td>${x.run ? `<b>${esc(x.run.prompt_id)}</b> · ${esc(x.run.provider)} / ${esc(x.run.model)}${x.run.status && x.run.status !== "done" ? ` <span class="hint">${esc(x.run.status)}</span>` : ""}` : esc(x.llm?.model ?? x.llm?.provider ?? "not available")}${x.mixed
+          ? ` <span class="chip mixed" title="Resumed on another provider with the same model id">mixed${x.providers?.length ? `: ${x.providers.map(esc).join(" + ")}` : ""}</span>` : ""}${
+          opts.admin && x.run?.status === "partial" ? ' <a class="chip stopped" href="#/stopped">Stopped</a>' : ""}</td>
         ${x.error ? `<td colspan="${names.length + 1}" class="bad">${esc(x.error)}</td>`
           : `<td class="num">${x.scored}/${x.videos}</td>${names.map((n) => `<td class="num">${cellAcc(x.verdict_accuracy[n]?.cac)}</td>`).join("")}`}
         <td><button class="btn ghost small" data-open-session="${esc(x.id)}" data-then="eval">Open</button></td></tr>`).join("")}</table>
-      <p class="hint">Accuracy against the real CAC outcome (CAC vs target CAC); a blank means that run has not been scored. Averages skip blanks, never count them as 0.</p>`
+      <p class="hint">Accuracy against the real CAC outcome (CAC vs target CAC); a blank means that run has not been scored. Averages skip blanks, never count them as 0.</p>
+      ${collByLlm(r)}`
       : `<p class="hint">This collection has no runs.</p>`}
     ${opts.admin ? bulkBar(opts.cid) : ""}`;
+}
+
+// The per provider / model comparison (aggregate_by_llm). Mixed runs span providers, so the server leaves them out of it;
+// they are named here and still count in the per-prompt means above. Shown only when there is something to compare.
+function collByLlm(r) {
+  const by = r.aggregate_by_llm || {}, mixed = r.mixed_runs || [];
+  if (Object.keys(by).length < 2 && !mixed.length) return "";
+  const pc = (x) => (x == null ? '<span class="na">not available</span>' : `${Math.round(x * 100)}%`);
+  const rows = Object.entries(by).flatMap(([llm, agg]) => Object.entries(agg).map(([name, m]) => `<tr><td>${esc(llm)}</td><td>${esc(name)}</td>
+    <td class="num">${m.cac_outcome?.runs ? `<b>${pc(m.cac_outcome.mean_accuracy)}</b> <span class="hint">${plural(m.cac_outcome.runs, "run")}</span>` : '<span class="na">not available</span>'}</td>
+    <td class="num">${pc(m.cac_outcome?.mean_recall)}</td></tr>`)).join("");
+  const name = (id) => esc(r.runs.find((x) => x.id === id)?.name ?? id);
+  return `<h4>By provider / model</h4>${rows ? `<table><tr><th>Provider / model</th><th>Prompt</th><th>Accuracy vs CAC outcome</th><th>Recall</th></tr>${rows}</table>` : '<p class="hint">No unmixed run to compare.</p>'}
+    ${mixed.length ? `<p class="hint">${plural(mixed.length, "mixed run")} (${mixed.map(name).join(", ")}) left out of this comparison: each spans more than one provider.</p>` : ""}`;
 }
 
 // Every run's submitted reviews per video; identical calls from all reviewers show once.
@@ -1971,7 +1993,8 @@ async function renderResults(runMissing = false) {
   const pi = e.prompt_info || {};
   const methodsPanel = `<section class="panel"><h3>Methods evaluated</h3>
     <p style="font-size:13px;margin:0"><b>Human (blind)</b> · <b>P5 text-only</b> · <b>${esc(evalP)} multimodal</b>
-      <span class="hint">on ${esc(e.llm?.provider || "")} / ${esc(e.llm?.model || "no model")}</span><br>
+      <span class="hint">on ${e.mixed ? esc((e.providers || []).join(" + ") || "not available") : esc(e.llm?.provider || "")} / ${esc(e.llm?.model || "no model")}</span>${e.mixed
+        ? ` <span class="chip mixed" title="Resumed on another provider with the same model id: the per-video table says who scored each video">mixed run</span>` : ""}<br>
       <span class="hint">${esc(evalP)}: ${pi.scored ?? "?"} of ${pi.videos ?? "?"} videos scored${pi.other_text ? `, ${pi.other_text} from a different text under this id (re-score)` : ""}${
         pi.active && pi.active !== evalP ? ` · this session's run used ${esc(evalP)}; the active (adopted) prompt is ${esc(pi.active)}` : ""}.</span></p></section>`;
   body.innerHTML = methodsPanel + exportPanel + reviewerFilter(e.reviewers) + thresholdPanel(th) + keyPanel + classificationPanel(e.classification, has) + manualPanel + `
@@ -1997,12 +2020,13 @@ async function renderResults(runMissing = false) {
     <section class="panel"><h3>Per video</h3>
       <table><tr><th>Video</th><th>Scenario</th><th>Expected (text / multimodal)</th>
         ${has.p5 ? "<th>P5 model</th><th>P5 final</th>" : ""}
-        ${has.p6 ? `<th>${esc(evalP)} model</th><th>${esc(evalP)} final</th><th>${esc(evalP)} reasons citing time</th>` : ""}<th>Human (blind)</th></tr>
+        ${has.p6 ? `<th>${esc(evalP)} model</th><th>${esc(evalP)} final</th><th>${esc(evalP)} reasons citing time</th>` : ""}${e.mixed ? "<th>Scored on</th>" : ""}<th>Human (blind)</th></tr>
       ${e.videos.map((v) => `<tr><td>${esc(v.video_id)}</td><td>${esc(label(v.scenario))}</td>
         <td>${esc(label(v.expected))} / ${esc(label(v.expected_multimodal))}</td>
         ${has.p5 ? cell(v.p5_model, v.expected) + cell(v.p5_final, v.expected) : ""}
         ${has.p6 ? `${cell(v.p6_model, v.expected_multimodal)}${cell(v.p6_final, v.expected_multimodal)}
         <td class="num">${esc(v.p6_reasons_citing_time ?? "—")}</td>` : ""}
+        ${e.mixed ? `<td>${v.provider ? esc(v.provider) : '<span class="na">not available</span>'}</td>` : ""}
         <td>${Object.entries(v.manual).map(([who, d]) => `<span class="${v.expected_scale == null ? "" : d === v.expected_scale ? "ok-text" : "bad-text"}"
           title="${esc(who)}">${esc(label(d))}</span>`).join("<br>") || "—"}</td></tr>`).join("")}</table></section>
     <section class="panel"><h3>Content features vs ground truth</h3>
@@ -2137,8 +2161,9 @@ function brJobsHtml(b) {
   if (!b.jobs?.length) return '<p class="hint">No bulk job yet.</p>';
   const running = state.job?.running && state.job?.bulk?.job_id;
   return `<div class="fwrap"><table><tr><th>Job</th><th>Status</th><th>Mode</th><th>Prompt · model</th><th>Sessions done</th><th>Created</th><th>Finished</th><th></th></tr>
-    ${b.jobs.slice(0, 20).map((j) => `<tr${j.job_id === b.jobId ? ' class="current"' : ""}><td><code>${esc(j.job_id)}</code></td>
-      <td>${brStatus(j.job_id === running ? "running" : j.status)}${j.cancelled ? ' <span class="hint">cancelled</span>' : ""}${j.stop_error ? ` <span class="err">${esc(j.stop_error)}</span>` : ""}</td>
+    ${b.jobs.slice(0, 20).map((j) => `<tr${j.job_id === b.jobId ? ' class="current"' : ""}><td><code>${esc(j.job_id)}</code>${j.origin === "run_resume" ? '<div class="cap">Run resume</div>' : ""}</td>
+      <td>${brStatus(j.job_id === running ? "running" : j.status)}${j.cancelled ? ' <span class="hint">cancelled</span>' : ""}${j.stop_error ? ` <span class="err">${esc(j.stop_error)}</span>` : ""}${j.mixed ? ' <span class="chip mixed">mixed</span>' : ""}
+        ${j.status === "partial" && j.job_id !== running ? '<a class="chip stopped" href="#/stopped" title="Resume it on the Stopped runs page (choose the provider there)">Stopped</a>' : ""}</td>
       <td>${esc(j.settings?.mode === "score_only" ? "Score-only" : j.settings?.mode === "full" ? "Full" : NA)}</td>
       <td>${brNa(j.settings?.prompt_id)} · ${brNa(j.settings?.provider)} / ${brNa(j.settings?.model)}</td>
       <td class="num">${j.runs_done} / ${j.runs_total}</td><td>${brNa(localTime(j.created_at))}</td><td>${brNa(localTime(j.finished_at))}</td>
@@ -2794,6 +2819,232 @@ async function makeRecap(btn) {
   }
 }
 
+// ------------------------------------------------------------------ stopped runs (admin, FEAT-019)
+// Top-level admin page #/stopped: every partial bulk job and partial session run (GET /api/admin/stopped), why it
+// stopped and when a usage limit resets. Resume is manual only: pick where it runs (Claude API, paid; this machine,
+// subscription; or another configured provider) and the model (default: the run's model id), Preview (GET .../resume/plan,
+// no model call), then Resume. Resume stays disabled until the preview matches the current choice, nothing blocks and,
+// on a paid provider, the confirm box is ticked. Like the bulk panel it has its own provider / model picker (never
+// PUT /api/llm) and never opens a session: the open session stays as it was.
+state.sr = null;
+const SR_PROVIDERS = [["anthropic", "Claude API (paid)"], ["claude_code", "This machine (subscription)"]];
+const SR_ACTION = { resume: "Resume in place: the same run continues on the same provider",
+  mixed: "Continue as a mixed run: the same run, the same model id, the missing videos on another provider",
+  child: "New child run: another model id, so a new session copy is scored" };
+const SR_REASON = { cancelled: "Cancelled by an admin", interrupted: "Interrupted (the server stopped mid-run)",
+  stop_error: "Stopped by a provider error", errors: "Finished with failed videos" };
+const srNa = () => `<span class="na">${NA}</span>`;
+const hhmm = (d) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+// resets_at is epoch seconds (a usage-limit reset); shown in local time, with the date when it is not today
+function srResets(t, now = Date.now()) {
+  if (t == null || !Number.isFinite(+t)) return srNa();
+  const d = new Date(+t * 1000), today = new Date(now);
+  const at = `${d.toDateString() === today.toDateString() ? "" : `${d.toLocaleDateString([], { month: "short", day: "numeric" })} `}${hhmm(d)}`;
+  return d.getTime() <= now ? `resumable now <span class="hint">(limit reset at ${esc(at)})</span>` : `resumable after <b>${esc(at)}</b>`;
+}
+const srKind = (x) => (x.kind === "run" ? "Session run" : x.origin === "run_resume" ? "Run resume" : "Bulk job");
+const srMixed = (mixed, providers) => (mixed ? ` <span class="chip mixed" title="Scored on more than one provider with the same model id">mixed${providers?.length ? `: ${providers.map(esc).join(" + ")}` : ""}</span>` : "");
+const srCount = (a, b) => `${a == null ? srNa() : esc(a)} / ${b == null ? srNa() : esc(b)}`;
+const srRowKey = (x) => `${x.kind}:${x.kind === "run" ? x.session_id : x.job_id}`;
+const srKey = (s) => JSON.stringify([s.rowKey, s.provider, s.model]);
+const srPaid = (p) => !!(p && (p.paid || p.confirm_required));
+const srCanResume = (s) => !!(s?.plan && s.planKey === srKey(s) && s.plan.can_start && !state.job?.running
+  && (!srPaid(s.plan) || s.confirmed));
+const srRow = (s) => s?.list?.find((x) => srRowKey(x) === s.rowKey) || null;
+
+async function openStoppedRuns() {
+  if (!isAdminUser()) return renderHome();
+  setView("stopped");
+  clearInterval(state.timerId);
+  if (location.hash !== "#/stopped") location.hash = "#/stopped";
+  return renderStopped();
+}
+
+async function renderStopped(msg = "") {
+  if (!isAdminUser()) return renderHome();
+  setView("stopped");
+  let list, info, job;
+  try { [list, info, job] = await Promise.all([api("/api/admin/stopped"), api("/api/llm"), api("/api/pipeline/status").catch(() => null)]); }
+  catch (e) { main.innerHTML = `<p class="empty">Error: ${esc(e.message)}</p>`; return; }
+  if (state.view !== "stopped") return;
+  if (job) state.job = job;
+  state.sr = Object.assign(state.sr || { rowKey: null, provider: null, model: "", plan: null, planKey: null, confirmed: false, jobId: null }, { list, info });
+  const s = state.sr;
+  if (s.rowKey && !srRow(s)) Object.assign(s, { rowKey: null, plan: null, planKey: null, confirmed: false });
+  main.innerHTML = `<section class="panel"><h3>Stopped runs <span class="chip admin">admin</span></h3>
+      <p class="hint">Bulk jobs and session runs that stopped before every video was scored. Nothing resumes on its own:
+        Resume asks where to run (the Claude API is billed, this machine uses the Claude Code subscription), previews the
+        calls without any model call, and scores only the missing videos.</p>
+      <p class="msg" id="sr-msg">${esc(msg)}</p><div id="sr-list">${srListHtml(s)}</div></section>
+    <section class="panel sr-dialog" id="sr-dialog" role="dialog" aria-label="Resume a stopped run"${s.rowKey ? "" : " hidden"}>${srDialogHtml(s)}</section>`;
+  if (s.rowKey) srModels(s.provider);
+  if (state.job?.running) { updateJobBanner(state.job); srPoll(); }
+}
+
+function srListHtml(s) {
+  if (!s.list?.length) return '<p class="hint">No stopped run: every bulk job and session run finished.</p>';
+  const busy = !!state.job?.running;
+  return `<div class="fwrap"><table class="sr-table"><tr><th>Kind</th><th>Name</th><th>Prompt</th><th>Provider / model</th><th>Scored</th>
+      <th>Reason</th><th>Resumable</th><th>Updated</th><th></th></tr>
+    ${s.list.map((x) => `<tr${srRowKey(x) === s.rowKey ? ' class="current"' : ""}><td>${esc(srKind(x))}${x.kind === "bulk" && x.mode ? `<div class="cap">${esc(x.mode === "score_only" ? "score-only" : "full")}</div>` : ""}</td>
+      <td><b>${x.name ? esc(x.name) : srNa()}</b>${x.collection ? `<div class="cap">${esc(x.collection.name || x.collection.id)}${x.collection.index != null ? ` · run ${String(x.collection.index).padStart(3, "0")}` : ""}</div>` : ""}
+        ${x.kind === "run" && x.run_n != null ? `<div class="cap">run ${String(x.run_n).padStart(3, "0")}</div>` : ""}<div class="cap"><code>${esc(x.id)}</code></div></td>
+      <td>${x.prompt_id ? esc(x.prompt_id) : srNa()}</td>
+      <td>${x.provider ? esc(x.provider) : srNa()} / ${x.model ? esc(x.model) : srNa()}${srMixed(x.mixed)}</td>
+      <td class="num">${srCount(x.scored, x.videos)}</td>
+      <td>${esc(SR_REASON[x.reason] || x.reason || NA)}${x.stop_error ? `<div class="cap err">${esc(x.stop_error)}</div>` : ""}</td>
+      <td>${srResets(x.resets_at)}</td><td>${x.updated_at ? esc(localTime(x.updated_at)) : srNa()}</td>
+      <td><button class="btn small" data-sr-open="${esc(srRowKey(x))}" ${busy ? "disabled" : ""}>Resume…</button></td></tr>`).join("")}</table></div>
+    ${busy ? '<p class="hint">A job is running; resume after it finishes.</p>' : ""}`;
+}
+
+function srPickerHtml(s) {
+  const info = s.info, ok = (p) => !!(p && p.configured && !p.missing_sdk);
+  const two = SR_PROVIDERS.map(([id]) => id);
+  const opt = (id, name) => {
+    const p = info?.providers?.find((x) => x.id === id);
+    return `<label class="llm-opt${ok(p) ? "" : " off"}" title="${esc(llmReason(p))}"><input type="radio" name="sr-provider" value="${esc(id)}"
+      ${s.provider === id ? "checked" : ""} ${ok(p) ? "" : "disabled"}> <b>${esc(name)}</b> <span class="hint">${esc(llmReason(p))}</span></label>`;
+  };
+  const others = (info?.providers || []).filter((x) => !two.includes(x.id) && ok(x));
+  return `<fieldset class="llm-two" aria-label="Where the resume runs"><legend>Resume on</legend>
+      ${SR_PROVIDERS.map(([id, name]) => opt(id, name)).join("")}
+      ${others.map((x) => opt(x.id, x.label || x.id)).join("")}</fieldset>
+    <div class="row llm"><label>Model <input id="sr-model" list="sr-models" autocomplete="off" value="${esc(s.model)}" placeholder="loading…"></label>
+      <datalist id="sr-models"></datalist><span class="hint" id="sr-model-msg"></span></div>
+    <p class="hint">The same model id on another provider continues the run as a mixed run; another model id makes a new child run.</p>`;
+}
+
+function srPlanHtml(s) {
+  const p = s.plan;
+  if (!p) return '<p class="hint">Preview shows what the resume does, the model calls and anything that blocks it. Resume unlocks after a current preview with no blocking issue.</p>';
+  const stale = s.planKey !== srKey(s), st = p.settings || {};
+  const blocking = p.blocking?.length ? `<div class="banner danger"><b>Blocking:</b><ul>${p.blocking.map((x) => `<li>${esc(x.message || x.code)}</li>`).join("")}</ul></div>` : "";
+  const confirm = srPaid(p) && p.can_start ? `<label class="br-confirm"><input type="checkbox" id="sr-confirm" ${s.confirmed ? "checked" : ""} ${stale ? "disabled" : ""}>
+      I confirm this paid resume on ${esc(st.provider)}: about ${esc(p.calls?.total ?? NA)} billed model calls.</label>` : "";
+  const c = p.calls || {};
+  return `${stale ? '<p class="banner warn">The provider or model changed since this preview: preview again before resuming.</p>' : ""}
+    <p><b>${esc(SR_ACTION[p.action] || p.action || NA)}</b>${p.run_n != null ? ` <span class="hint">(run ${String(p.run_n).padStart(3, "0")})</span>` : ""}</p>
+    <table class="br-calls"><tr><th>Settings</th><th>Vision</th><th>Scoring</th><th>Total</th><th>Runs on</th></tr>
+      <tr><td>${st.prompt_id ? esc(st.prompt_id) : srNa()} · ${st.provider ? esc(st.provider) : srNa()} / ${st.model ? esc(st.model) : srNa()}</td>
+        <td class="num">${c.vision ?? srNa()}</td><td class="num">${c.scoring ?? srNa()}</td><td class="num"><b>${c.total ?? srNa()}</b></td>
+        <td>${p.execution_mode === "local_machine" ? "this machine" : p.execution_mode === "cloud_api" ? "cloud API" : NA}${srPaid(p) ? ' · <span class="warn-text">paid</span>' : ""}</td></tr></table>
+    ${blocking}${p.confirm_text ? `<p class="hint">${esc(p.confirm_text)}</p>` : ""}${confirm}`;
+}
+
+function srDialogHtml(s) {
+  const x = srRow(s);
+  if (!x) return "";
+  return `<div class="row"><h4 style="margin:0">Resume ${esc(srKind(x).toLowerCase())}: ${x.name ? esc(x.name) : srNa()}</h4>
+      <button class="btn ghost small" id="sr-close">Close</button></div>
+    <p class="hint">Stopped on ${x.provider ? esc(x.provider) : NA} / ${x.model ? esc(x.model) : NA} · ${srCount(x.scored, x.videos)} scored ·
+      ${esc(SR_REASON[x.reason] || x.reason || NA)} · ${srResets(x.resets_at)}</p>
+    ${srPickerHtml(s)}
+    <div class="row"><button class="btn ghost" id="sr-preview" ${state.job?.running ? "disabled" : ""}>Preview</button><span class="msg" id="sr-dmsg"></span></div>
+    <div id="sr-plan">${srPlanHtml(s)}</div>
+    <div class="row"><button class="btn" id="sr-go" ${srCanResume(s) ? "" : "disabled"}>Resume</button>
+      ${state.job?.running ? '<span class="hint">A job is running; wait for it to finish.</span>' : ""}</div>`;
+}
+
+function srRedrawPlan() {
+  const s = state.sr;
+  if ($("#sr-plan")) $("#sr-plan").innerHTML = srPlanHtml(s);
+  if ($("#sr-go")) $("#sr-go").disabled = !srCanResume(s);
+}
+
+function srOpen(key) {
+  const s = state.sr, x = s?.list?.find((r) => srRowKey(r) === key);
+  if (!x) return;
+  Object.assign(s, { rowKey: key, provider: x.provider || "", model: x.model || "", plan: null, planKey: null, confirmed: false });
+  const d = $("#sr-dialog");
+  if (!d) return;
+  d.hidden = false;
+  d.innerHTML = srDialogHtml(s);
+  if ($("#sr-list")) $("#sr-list").innerHTML = srListHtml(s);
+  srModels(s.provider);
+  d.scrollIntoView?.({ block: "nearest" });
+}
+
+async function srModels(pid) {
+  if (!pid) return;
+  const r = await api(`/api/llm/models?provider=${encodeURIComponent(pid)}`).catch((e) => ({ models: [], error: e.message }));
+  if (state.sr?.provider !== pid || !$("#sr-models")) return;       // the provider changed meanwhile
+  $("#sr-models").innerHTML = (r.models || []).map((m) => `<option value="${esc(m.id)}">${esc(visionNote(m.vision))}</option>`).join("");
+  $("#sr-model").placeholder = r.models?.length ? "choose or type a model id" : "type a model id";
+  const msg = $("#sr-model-msg");
+  msg.className = r.error ? "hint err" : "hint";
+  msg.textContent = r.error ? `Model list unavailable: ${r.error}` : `${plural(r.models?.length || 0, "model")} listed for ${pid}.`;
+}
+
+// Any provider / model change keeps the old preview on screen, marked stale, so Resume stays disabled until a new one.
+function srChanged() { state.sr.confirmed = false; srRedrawPlan(); }
+
+const srBase = (x) => (x.kind === "run" ? `/api/admin/runs/${encodeURIComponent(x.session_id)}` : `/api/bulk/${encodeURIComponent(x.job_id)}`);
+
+async function srPreview() {
+  const s = state.sr, x = srRow(s), msg = $("#sr-dmsg");
+  if (!x) return;
+  const q = new URLSearchParams();
+  if (s.provider) q.set("provider", s.provider);
+  if (s.model) q.set("model", s.model);
+  const key = srKey(s);
+  if (msg) msg.textContent = "Planning (no model call)…";
+  try {
+    s.plan = await api(`${srBase(x)}/resume/plan?${q}`);
+    s.planKey = key; s.confirmed = false;
+    if (msg) msg.textContent = "";
+  } catch (e) { s.plan = null; s.planKey = null; if (msg) msg.textContent = `No preview: ${srErrorText(e)}`; }
+  srRedrawPlan();
+}
+
+// 409 {code, message, preview} / 422 {code: key_rejected, message} or a plain string
+function srErrorText(e) {
+  const d = e.detail;
+  if (d && typeof d === "object" && d.code === "key_rejected") return `the ${state.sr?.provider || "provider"} key was rejected: ${d.message}`;
+  return (d && typeof d === "object" ? d.message : null) || e.message;
+}
+
+async function srResume(btn) {
+  const s = state.sr, x = srRow(s);
+  if (!x || !srCanResume(s)) return;
+  btn.disabled = true;
+  const st = s.plan.settings || {};           // exactly what was previewed (the server resolved the defaults)
+  const body = { provider: st.provider || s.provider, model: st.model || s.model, confirm: !!(srPaid(s.plan) && s.confirmed) };
+  const msg = $("#sr-dmsg");
+  try {
+    const res = await api(`${srBase(x)}/resume`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    s.jobId = res.job_id; s.plan = null; s.planKey = null; s.confirmed = false;
+    if (res.status) state.job = res.status;
+    if (msg) msg.textContent = `Resumed as job ${res.job_id}.`;
+    updateJobBanner(state.job);
+    if ($("#sr-preview")) $("#sr-preview").disabled = !!state.job?.running;
+    if ($("#sr-list")) $("#sr-list").innerHTML = srListHtml(s);
+    srRedrawPlan();
+    srPoll();
+  } catch (e) {
+    if (e.detail?.code === "confirm_required" && e.detail.preview) {      // the preview the server holds: confirm on it
+      s.plan = e.detail.preview; s.planKey = srKey(s); s.confirmed = false;
+      if (msg) msg.textContent = "Confirm the paid resume below, then press Resume.";
+    } else if (msg) msg.textContent = `Not resumed: ${srErrorText(e)}`;
+    srRedrawPlan();
+  }
+}
+
+// Progress: the bulk-variant banner (updateJobBanner, with Cancel) from /api/pipeline/status; the list once it ends.
+function srPoll() {
+  clearInterval(state.srPollId);
+  state.srPollId = setInterval(async () => {
+    let job;
+    try { job = await api("/api/pipeline/status"); } catch (_) { return; }
+    state.job = job;
+    updateJobBanner(job);
+    if (!job.running) {
+      clearInterval(state.srPollId);
+      if (state.view === "stopped") renderStopped(state.sr?.jobId ? `Job ${state.sr.jobId} finished (${job.bulk?.status || "see the list"}).` : "");
+    }
+  }, 1500);
+}
+
 // ------------------------------------------------------------------ events
 main.addEventListener("change", (ev) => {
   if (ev.target.id === "run-prompt") { state.runPrompt = ev.target.value; refreshRunLine(); }
@@ -2806,6 +3057,12 @@ main.addEventListener("change", (ev) => {
     if (t.name === "br-mode") { b.mode = t.value; if ($("#br-mode-hint")) $("#br-mode-hint").textContent = `${BR_MODES[b.mode]}.`; return brChanged(); }
     if (t.id === "br-confirm") { b.confirmed = t.checked; if ($("#br-start")) $("#br-start").disabled = !brCanStart(b); return; }
     if (t.id === "br-resume-confirm") { if ($("#br-resume-go")) $("#br-resume-go").disabled = !t.checked; return; }
+  }
+  if (state.sr && ev.target.closest?.("#sr-dialog")) {          // resume choice: any change makes the preview stale
+    const t = ev.target, sr = state.sr;
+    if (t.name === "sr-provider") { sr.provider = t.value; sr.model = srRow(sr)?.model || ""; if ($("#sr-model")) $("#sr-model").value = sr.model; srModels(t.value); return srChanged(); }
+    if (t.id === "sr-model") { sr.model = t.value.trim(); return srChanged(); }
+    if (t.id === "sr-confirm") { sr.confirmed = t.checked; if ($("#sr-go")) $("#sr-go").disabled = !srCanResume(sr); return; }
   }
   if (ev.target.name === "llm-which") saveLlm(ev.target.value);
   if (ev.target.id === "owner-filter") { state.ownerFilter = ev.target.value; refreshSessionList(); }
@@ -2848,6 +3105,10 @@ main.addEventListener("click", async (ev) => {
   if (t.id === "br-detail-close") { state.br.jobId = null; state.br.resumeAsk = null; $("#br-detail").innerHTML = ""; return; }
   if (t.dataset.brResume) return brResume(t.dataset.brResume, false, t);
   if (t.id === "br-resume-go") return brResume(t.dataset.job, !!$("#br-resume-confirm")?.checked, t);
+  if (t.dataset.srOpen) return srOpen(t.dataset.srOpen);
+  if (t.id === "sr-close") { Object.assign(state.sr, { rowKey: null, plan: null, planKey: null, confirmed: false }); $("#sr-dialog").hidden = true; $("#sr-list").innerHTML = srListHtml(state.sr); return; }
+  if (t.id === "sr-preview") return srPreview();
+  if (t.id === "sr-go") return srResume(t);
   if (t.id === "coll-create") return createCollection(t);
   if (t.dataset.openCollection) return openCollection(t.dataset.openCollection);
   if (t.dataset.collTab) return openCollection(t.dataset.cid, t.dataset.collTab);
@@ -3052,12 +3313,13 @@ const SESSION_VIEWS = ["setup", "review", "eval", "recap"];
 function setView(v) {
   state.view = v;
   if (v !== "coll") state.coll = null;
-  if (!(v === "coll" || v === "prompts" || v === "users" || v === "trash") && /^#\/(collections\/|prompts$|users$|trash$)/.test(location.hash)) history.replaceState(null, "", location.pathname + location.search);
+  if (!(v === "coll" || v === "prompts" || v === "users" || v === "trash" || v === "stopped") && /^#\/(collections\/|prompts$|users$|trash$|stopped$)/.test(location.hash)) history.replaceState(null, "", location.pathname + location.search);
   const inside = SESSION_VIEWS.includes(v);
   $("#session-tabs").hidden = !inside;
   $(".layout").classList.toggle("wide", !inside);
-  $("#tab-home").classList.toggle("active", !inside && v !== "prompts" && v !== "users" && v !== "trash");
+  $("#tab-home").classList.toggle("active", !inside && v !== "prompts" && v !== "users" && v !== "trash" && v !== "stopped");
   $("#tab-trash")?.classList.toggle("active", v === "trash");
+  $("#tab-stopped")?.classList.toggle("active", v === "stopped");
   $("#tab-prompts").classList.toggle("active", v === "prompts");
   const tabUsers = $("#tab-users");
   if (tabUsers) tabUsers.classList.toggle("active", v === "users");
@@ -3068,6 +3330,7 @@ $("#tab-prompts").addEventListener("click", () => openPromptLibrary());
 $("#tab-home").addEventListener("click", () => renderHome());
 $("#tab-users")?.addEventListener("click", () => openUsersView());
 $("#tab-trash")?.addEventListener("click", () => openTrash());
+$("#tab-stopped")?.addEventListener("click", () => openStoppedRuns());
 $("#tab-setup").addEventListener("click", () => { setView("setup"); clearInterval(state.timerId); renderSetup(); });
 $("#tab-recap").addEventListener("click", () => { setView("recap"); clearInterval(state.timerId); renderRecap(); });
 $("#tab-review").addEventListener("click", () => { setView("review"); state.card ? renderCard(state.card) : (main.innerHTML = '<p class="empty">Select a video.</p>'); });
@@ -3691,6 +3954,7 @@ async function initAuth() {
   const tabUsers = $("#tab-users");
   const tabPrompts = $("#tab-prompts");
   const tabTrash = $("#tab-trash");
+  const tabStopped = $("#tab-stopped");
   const tabEval = $("#tab-eval");
 
   function showLogin(show = true) {
@@ -3708,6 +3972,7 @@ async function initAuth() {
       if (tabPrompts) tabPrompts.hidden = true;
       if (tabUsers) tabUsers.hidden = true;
       if (tabTrash) tabTrash.hidden = true;
+      if (tabStopped) tabStopped.hidden = true;
       if (tabEval) tabEval.hidden = true;
       if (btnLogout) btnLogout.hidden = true;
       return;
@@ -3732,6 +3997,7 @@ async function initAuth() {
     if (tabPrompts) tabPrompts.hidden = !isAdmin;
     if (tabUsers) tabUsers.hidden = !isAdmin;
     if (tabTrash) tabTrash.hidden = !isAdmin;
+    if (tabStopped) tabStopped.hidden = !isAdmin;
     if (tabEval) tabEval.hidden = !isAdmin;
   }
 
@@ -3764,6 +4030,9 @@ async function initAuth() {
         else renderHome();
       } else if (state.view === "trash") {
         if (currentUser.role === "admin") renderTrash();
+        else renderHome();
+      } else if (state.view === "stopped") {
+        if (currentUser.role === "admin") renderStopped();
         else renderHome();
       } else if (!state.coll) {
         renderHome();
@@ -3813,7 +4082,7 @@ async function initAuth() {
       updateRoleUI();
       showLogin(false);
       routeFromHash();
-      if (!state.coll && state.view !== "prompts" && state.view !== "users" && state.view !== "trash") renderHome();
+      if (!state.coll && state.view !== "prompts" && state.view !== "users" && state.view !== "trash" && state.view !== "stopped") renderHome();
     } catch (_) {
       currentAuthToken = "";
       currentUser = null;

@@ -389,3 +389,11 @@ p.bad, ul.bad, span.bad { color: var(--danger); font-weight: 600; }
 .br-confirm { display: block; margin: 8px 0; font-weight: 600; color: var(--warn); }
 .br-detail { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
 #br-jobs tr.current td { background: var(--bg-card); }
+/* stopped runs + resume (admin, FEAT-019) */
+.chip.mixed { background: var(--flag-bg); color: var(--flag); }
+.chip.stopped { background: var(--warn-bg); color: var(--warn); text-decoration: none; }
+.chip.stopped:hover { text-decoration: underline; }
+.sr-table tr.current td { background: var(--bg-mint); }
+.sr-table td { vertical-align: top; }
+.sr-dialog { border: 1px solid var(--primary); }
+.sr-dialog .row h4 { flex: 1; }
