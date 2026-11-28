@@ -35,8 +35,22 @@ class ProviderUnavailable(LLMError):
     """The provider cannot be used as configured: missing SDK, key, server or model."""
 
 
+class ProviderAuthError(ProviderUnavailable):
+    """The provider refused the account: dead key (401), no permission (403) or no credit balance. Every further
+    call would fail too, so batch runners stop on it (score_only.STOP_ERRORS)."""
+
+
 class VisionUnsupported(LLMError):
     """Images were sent to a model that cannot read them."""
+
+
+class RateLimited(LLMError):
+    """A rate or usage limit (Claude Code login, or an Anthropic 429 after the SDK's retries).
+    resets_at: epoch seconds, when known."""
+
+    def __init__(self, msg, resets_at=None):
+        super().__init__(msg)
+        self.resets_at = resets_at
 
 
 _SDK = {"openai": ("openai", "openai"), "openai_compatible": ("openai", "openai"),
@@ -86,6 +100,29 @@ def _call_anthropic(stream, kwargs):
     return client().messages.create(**kwargs)
 
 
+def _retry_at(response):
+    """Epoch seconds from a 429's retry-after header (seconds), else None."""
+    try:
+        v = (response.headers or {}).get("retry-after") if response is not None else None
+        return time.time() + float(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _anthropic_error(e):
+    """The llm exception for an Anthropic API error that every further call would repeat (dead key, no
+    permission, no credit, rate limit after the SDK's own retries), or None to re-raise it as is."""
+    if isinstance(e, anthropic.AuthenticationError):
+        return ProviderAuthError(f"Anthropic rejected the API key (401): {e}")
+    if isinstance(e, anthropic.PermissionDeniedError):
+        return ProviderAuthError(f"the Anthropic API key has no permission for this (403): {e}")
+    if isinstance(e, anthropic.BadRequestError) and "credit balance" in str(e).lower():
+        return ProviderAuthError(f"the Anthropic account has no credit balance: {e}")
+    if isinstance(e, anthropic.RateLimitError):
+        return RateLimited(f"Anthropic rate limit (429): {e}", _retry_at(getattr(e, "response", None)))
+    return None
+
+
 def _anthropic(model, content, system, max_tokens, json_schema, stream):
     kwargs = dict(model=model, max_tokens=max_tokens,
                   messages=[{"role": "user", "content": content}])
@@ -96,13 +133,19 @@ def _anthropic(model, content, system, max_tokens, json_schema, stream):
     if WORKSPACE_ID:
         kwargs["workspace_id"] = WORKSPACE_ID
     try:
-        resp = _call_anthropic(stream, kwargs)
-    except anthropic.NotFoundError as e:
-        if "workspace" in str(e).lower() and "workspace_id" in kwargs:
-            kwargs.pop("workspace_id", None)
+        try:
             resp = _call_anthropic(stream, kwargs)
-        else:
-            raise
+        except anthropic.NotFoundError as e:
+            if "workspace" in str(e).lower() and "workspace_id" in kwargs:
+                kwargs.pop("workspace_id", None)
+                resp = _call_anthropic(stream, kwargs)
+            else:
+                raise
+    except anthropic.APIStatusError as e:
+        mapped = _anthropic_error(e)
+        if mapped is None:
+            raise                                    # 529 overloaded, 5xx, other 4xx: a per-video error
+        raise mapped from e
     return {"text": "".join(b.text for b in resp.content if b.type == "text"),
             "input_tokens": resp.usage.input_tokens, "output_tokens": resp.usage.output_tokens,
             "stop_reason": resp.stop_reason, "detail": None}
@@ -274,14 +317,6 @@ def _ollama(model, content, system, max_tokens, json_schema, stream):
 
 
 # ---------------------------------------------------------------- claude code CLI (subscription login)
-
-class RateLimited(LLMError):
-    """The Claude Code login hit a rate or usage limit. resets_at: epoch seconds, when known."""
-
-    def __init__(self, msg, resets_at=None):
-        super().__init__(msg)
-        self.resets_at = resets_at
-
 
 # Clean context: the scoring call must see only our prompt. --bare would be cleaner but drops the
 # subscription (OAuth) login, so each source of user context is switched off one by one instead:
@@ -558,6 +593,47 @@ def unavailable_reason(provider):
     if not p["configured"]:
         return ("the claude CLI was not found (install Claude Code and log in, or set CLAUDE_CODE_BIN)"
                 if provider == "claude_code" else f"{p['env']} is not set")
+    return None
+
+
+def check_key(provider, model=None):
+    """Whether the provider's key works, before a paid run. Returns None (usable) or a reason string; never the key.
+
+    Free calls only: Anthropic models.list (models.retrieve(model) when a model is given), OpenAI models.list,
+    Gemini models.list. claude_code, ollama and openai_compatible have no key to check: None. A missing key or SDK
+    is reported by unavailable_reason first. A no-credit balance is not visible to a free call: it still stops
+    the run on its first scoring call (ProviderAuthError)."""
+    if provider in ("claude_code", "ollama", "openai_compatible"):
+        return None
+    why = unavailable_reason(provider)
+    if why:
+        return why
+    try:
+        if provider == "anthropic":
+            if model:
+                client().models.retrieve(model)
+            else:
+                next(iter(client().models.list(limit=1)), None)
+        elif provider == "openai":
+            _openai_conn(provider).models.list()
+        elif provider == "gemini":
+            next(iter(gemini_client().models.list()), None)
+        else:
+            return f"unknown provider {provider!r}"
+    except anthropic.AuthenticationError:
+        return "Anthropic rejected the API key (401 invalid x-api-key): the key is dead, replace ANTHROPIC_API_KEY"
+    except anthropic.PermissionDeniedError:
+        return "the Anthropic API key has no permission for the Models API (403)"
+    except anthropic.NotFoundError:
+        return f"Anthropic has no model {model!r} for this key"
+    except anthropic.APIConnectionError:
+        return "cannot reach the Anthropic API (network)"
+    except ProviderUnavailable as e:
+        return str(e)
+    except Exception as e:                       # openai / google SDK errors: name + status only, no payload
+        status = getattr(e, "status_code", None) or getattr(e, "code", None)
+        return f"{config.LLM_PROVIDERS.get(provider, provider)} key check failed: {type(e).__name__}" + \
+            (f" ({status})" if status else "")
     return None
 
 

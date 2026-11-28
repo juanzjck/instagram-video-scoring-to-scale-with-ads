@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 
 from . import collection, config, dataset, ingest, jobs, pipeline
 from . import prompt_versions as pv
+from . import score_only as so
 
 
 class Conflict(Exception):
@@ -184,9 +185,11 @@ def _start_job(pid, force, extra):
         vs = job.get("videos") or {}
         scored = sum(1 for v in vs.values() if v.get("state") == "done" and v.get("verdict"))
         errors = sum(1 for v in vs.values() if v.get("state") == "error")
-        done = scored == len(videos) and errors == 0 and not job.get("finish_error")
-        _patch(sid, lambda s: s.__setitem__("run", dict(rec, finished_at=_now(), scored=scored, errors=errors,
-                                                        status="done" if done else "partial")))
+        done = scored == len(videos) and errors == 0 and not job.get("finish_error") and not job.get("stop_error")
+        final = dict(rec, finished_at=_now(), scored=scored, errors=errors, status="done" if done else "partial")
+        if job.get("stop_error"):                              # the job stopped: no further video was started
+            final.update(stop_error=job["stop_error"], resets_at=job.get("resets_at"))
+        _patch(sid, lambda s: s.__setitem__("run", final))
     prev = _read(sid).get("run")
 
     def restore(s):
@@ -306,8 +309,11 @@ def run_for_session(sid, prompt_id, provider, model, started_by=None, force=Fals
     true no further video is started (the one in progress always finishes, its caches are kept); the record is
     written with status "partial" and cancelled=True, so the next run_for_session with the same setup resumes it.
     Cancelled before anything was written: returns None and creates nothing.
+    A STOP_ERRORS error (score_only.stop_error: dead key, no permission / credit, rate or usage limit, provider
+    unavailable) stops the run the same way: no further video starts, the record is "partial" with stop_error (the
+    exception name) and resets_at (RateLimited epoch seconds, else None). A 529 overloaded stays a per-video error.
     progress: optional callable(video_id, fields) with fields like {"state": "scoring"} / {"state": "done",
-    "verdict": ...} / {"state": "error", "error": ...}, for the caller's own status (e.g. a bulk job's snapshot).
+    "verdict": ...} / {"state": "error", "error": ...[, "stop_error", "resets_at"]}, for the caller's own status (e.g. a bulk job's snapshot).
     It is called pinned to the session that runs, so config.DATASET_ID there names it (sid or the new child).
     job_id: the bulk job running it, recorded on the run record as "job_id".
     """
@@ -363,6 +369,7 @@ def _run_pinned(sid, pid, llm, force, mode, extra, cancel, progress):
     _patch(sid, lambda s: s.__setitem__("run", rec))
     scored = errors = 0
     cancelled = False
+    stop = None                                                # (name, resets_at) of a STOP_ERRORS error
     try:
         for vid in videos:
             if cancel and cancel():
@@ -373,14 +380,23 @@ def _run_pinned(sid, pid, llm, force, mode, extra, cancel, progress):
                 verdict = (pipeline.load(vid, pv.stage(pid)) or {}).get("verdict")
                 scored += bool(verdict)
                 note(vid, {"state": "done", "verdict": verdict})
-            except Exception as e:                             # one bad video must not stop the rest
+            except Exception as e:                             # one bad video must not stop the rest...
                 errors += 1
-                note(vid, {"state": "error", "error": f"{type(e).__name__}: {e}"})
+                name = so.stop_error(e)
+                fields = {"state": "error", "error": f"{type(e).__name__}: {e}"}
+                if name:                                       # ...unless every further call would fail too
+                    stop = (name, getattr(e, "resets_at", None))
+                    fields.update(stop_error=name, resets_at=stop[1])
+                note(vid, fields)
+                if stop:
+                    break
     finally:
-        done = scored == len(videos) and errors == 0 and not cancelled
+        done = scored == len(videos) and errors == 0 and not cancelled and not stop
         final = dict(rec, finished_at=_now(), scored=scored, errors=errors, status="done" if done else "partial")
         if cancelled:
             final["cancelled"] = True
+        if stop:
+            final.update(stop_error=stop[0], resets_at=stop[1])
         _patch(sid, lambda s: s.__setitem__("run", final))
     return final
 

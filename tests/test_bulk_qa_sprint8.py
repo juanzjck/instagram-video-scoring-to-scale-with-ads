@@ -24,24 +24,25 @@ def _dead_key():
     return anthropic.AuthenticationError("invalid x-api-key", response=httpx.Response(401, request=req), body=None)
 
 
-@pytest.mark.xfail(reason="BUG: a dead key (anthropic.AuthenticationError, 401) is not in score_only.STOP_ERRORS, "
-                          "so a bulk job keeps making one failing call per video in every session instead of stopping",
-                   strict=True)
 def test_dead_key_401_stops_the_bulk_job(env):
+    """Fixed in sprint-9 (TASK-9-01): llm maps the 401 to ProviderAuthError, a STOP_ERRORS error."""
     env.msgs.fail.update({(s, v): _dead_key() for s in (S1, S2) for v in VIDEOS})
     job = _start()
     j = jobs.read_job(job["job_id"])
     assert j["status"] == "partial"
     assert len(env.msgs.calls) == 1, env.msgs.pairs()             # every further call would fail too
-    assert j["stop_error"] is not None
+    assert j["stop_error"] == "ProviderAuthError"
 
 
 def test_dead_key_401_marks_sessions_partial_and_resume_redoes_all(env):
-    """What happens today with a dead key: every video errors, nothing is marked done, and a resume redoes all."""
+    """A dead key stops the job on its first call (sprint-9): the session that ran ends partial with nothing done,
+    the next one is never started (pending), and a resume with a working key redoes every video."""
     env.msgs.fail.update({(s, v): _dead_key() for s in (S1, S2) for v in VIDEOS})
     job = _start()
     j = jobs.read_job(job["job_id"])
-    assert j["status"] == "partial" and all(e["status"] == "partial" and e["done"] == 0 for e in j["sessions"].values())
+    assert j["status"] == "partial" and j["stop_error"] == "ProviderAuthError"
+    assert (j["sessions"][S1]["status"], j["sessions"][S1]["done"]) == ("partial", 0)
+    assert (j["sessions"][S2]["status"], j["sessions"][S2]["done"]) == ("pending", 0)
     env.msgs.fail.clear()
     env.msgs.calls.clear()
     jobs.resume_bulk(job["job_id"], background=False)

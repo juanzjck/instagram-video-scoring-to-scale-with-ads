@@ -225,7 +225,7 @@ def test_a_usage_limit_fails_the_run_fast_and_is_flagged(uploads, cli):
     r = h._run_phase(kid, "claude_code", MODEL, None, "shared")
     assert r["status"] == "error" and r["rate_limited"] is True
     backoff = [x for x in fake.sleeps if x >= 30]                # (the 0.5 s entries are the harness's own job poll)
-    assert len(fake.calls) == len(VIDEOS) and backoff == []       # one call per video, no backoff, P5 never tried
+    assert len(fake.calls) == 1 and backoff == []                 # sprint-9: the job stops at the first usage limit
     assert "RateLimited" in r["error"]
 
 

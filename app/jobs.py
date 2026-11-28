@@ -26,7 +26,7 @@ from . import score_only as so
 _lock = threading.Lock()
 _state = {"running": False, "total": 0, "done": 0, "videos": {}, "kind": "pipeline", "prompt_id": None,
           "iteration": None, "session_id": None, "started_at": None, "finished_at": None, "elapsed_s": None,
-          "bulk": None}
+          "bulk": None, "stop_error": None, "resets_at": None}
 
 
 def _now():
@@ -48,7 +48,8 @@ def reset():
     with _lock:
         if not _state["running"]:
             _state.update(total=0, done=0, videos={}, kind="pipeline", prompt_id=None, iteration=None,
-                          session_id=None, started_at=None, finished_at=None, elapsed_s=None, bulk=None)
+                          session_id=None, started_at=None, finished_at=None, elapsed_s=None, bulk=None,
+                          stop_error=None, resets_at=None)
 
 
 def _set(video_id, **fields):
@@ -63,7 +64,11 @@ def _run(video_ids, force, prompt_id, baseline, on_finish, paths):
 
 def _run_pinned(video_ids, force, prompt_id, baseline, on_finish):
     run_t0 = time.perf_counter()
-    for vid in video_ids:
+    for i, vid in enumerate(video_ids):
+        if _state["stop_error"]:                     # a STOP_ERRORS error: every further call would fail too
+            for rest in video_ids[i:]:
+                _set(rest, state="stopped", error=f"not started: the job stopped on {_state['stop_error']}")
+            break
         t0 = time.perf_counter()
         try:
             card = pipeline.process(vid, force=force, progress=lambda step: _set(vid, state=step), prompt_id=prompt_id)
@@ -73,8 +78,11 @@ def _run_pinned(video_ids, force, prompt_id, baseline, on_finish):
             verdict = (pipeline.load(vid, pipeline.pv.stage(prompt_id)) or {}).get("verdict") if prompt_id \
                 else (card.get("score") or {}).get("verdict")
             _set(vid, state="done", verdict=verdict)
-        except Exception as e:                       # one bad video must not stop the rest
+        except Exception as e:                       # one bad video must not stop the rest, unless it is a stop error
             _set(vid, state="error", error=f"{type(e).__name__}: {e}")
+            if name := so.stop_error(e):
+                with _lock:
+                    _state.update(stop_error=name, resets_at=getattr(e, "resets_at", None))
         _set(vid, elapsed_s=round(time.perf_counter() - t0, 1))   # cached stages make this shorter than a fresh run
         with _lock:
             _state["done"] += 1
@@ -92,14 +100,17 @@ def start(video_ids, force=False, prompt_id=None, baseline=False, on_finish=None
     """Returns False when a job is already running.
 
     prompt_id scores with that prompt version instead of the active one; baseline also scores P5;
-    on_finish(snapshot) runs in the job thread after the last video (an iteration freezes its results)."""
+    on_finish(snapshot) runs in the job thread after the last video (an iteration freezes its results).
+    A STOP_ERRORS error (score_only.stop_error) stops the job: no further video starts (they become state "stopped"),
+    the snapshot carries stop_error (exception name) and resets_at (RateLimited epoch seconds, else None)."""
     paths = config.current_paths()
     with _lock:
         if _state["running"]:
             return False
         _state.update(running=True, session_id=paths["DATASET_ID"], total=len(video_ids), done=0, started_at=_now(),
                       finished_at=None, elapsed_s=None, videos={v: {"state": "queued"} for v in video_ids},
-                      kind="iteration" if iteration else "pipeline", prompt_id=prompt_id, iteration=iteration, bulk=None)
+                      kind="iteration" if iteration else "pipeline", prompt_id=prompt_id, iteration=iteration, bulk=None,
+                      stop_error=None, resets_at=None)
         _state.pop("finish_error", None)
     threading.Thread(target=_run, args=(list(video_ids), force, prompt_id, baseline, on_finish, paths), daemon=True).start()
     return True
@@ -109,7 +120,8 @@ def start(video_ids, force=False, prompt_id=None, baseline=False, on_finish=None
 #
 # uploads/_bulk/<job_id>/job.json:
 #   {job_id, kind: "bulk", settings: {session_ids, prompt_id, prompt_sha256, provider, model, mode}, started_by,
-#    created_at, started_at, finished_at, status: running|done|partial, cancelled, stop_error, interrupted_at,
+#    created_at, started_at, finished_at, status: running|done|partial, cancelled, stop_error, resets_at (epoch s of a
+#    RateLimited reset, else None), interrupted_at,
 #    passes: [{started_at, started_by}],
 #    sessions: {sid: {status: pending|running|done|partial|error, videos, done, errors, done_videos, error,
 #                     target_session, created_child, run_n (full) | answers_path (score_only)}}}
@@ -119,7 +131,7 @@ JOB_FILE = "job.json"
 BULK_MODES = ("full", "score_only")
 PAID_PROVIDERS = ("anthropic", "openai", "gemini")        # cloud APIs billed per call: a bulk start needs confirm
 STOP_ERRORS = so.STOP_ERRORS                               # every further call would fail too: the job stops
-_ctl = {"job": None, "cancel": False, "stop_error": None, "thread": None}
+_ctl = {"job": None, "cancel": False, "stop_error": None, "resets_at": None, "thread": None}
 
 
 class BulkConflict(Exception):
@@ -307,7 +319,7 @@ def _block(job):
             "provider": job["settings"]["provider"], "model": job["settings"]["model"], "status": job["status"],
             "runs_total": len(ss), "runs_done": sum(1 for e in ss.values() if e["status"] in ("done", "partial", "error")),
             "current_session": cur, "current_target": (ss.get(cur) or {}).get("target_session") if cur else None,
-            "cancel_requested": _ctl["cancel"], "stop_error": job.get("stop_error"),
+            "cancel_requested": _ctl["cancel"], "stop_error": job.get("stop_error"), "resets_at": job.get("resets_at"),
             "sessions": {sid: {k: e.get(k) for k in ("status", "videos", "done", "errors", "error", "target_session",
                                                        "created_child", "run_n", "answers_path")}
                          for sid, e in ss.items()}}
@@ -329,8 +341,9 @@ def _should_stop():
     return bool(_ctl["cancel"] or _ctl["stop_error"])
 
 
-def _on_video(ent, vid, state, error=None, verdict=None):
-    """One video event of the running session: snapshot row, per-session counts, and stop on a STOP_ERRORS error."""
+def _on_video(ent, vid, state, error=None, verdict=None, stop_error=None, resets_at=None):
+    """One video event of the running session: snapshot row, per-session counts, and stop on a STOP_ERRORS error
+    (stop_error given by the caller, else the exception name at the start of `error`)."""
     row = {"state": state} | ({"verdict": verdict} if state == "done" else {}) | ({"error": error} if error else {})
     with _lock:
         _state["videos"].setdefault(vid, {}).update(row)
@@ -340,9 +353,9 @@ def _on_video(ent, vid, state, error=None, verdict=None):
         ent["done"] = len(ent["done_videos"])
     elif state == "error":
         ent["errors"] = (ent.get("errors") or 0) + 1
-        name = (error or "").split(":", 1)[0]
-        if name in STOP_ERRORS:
-            _ctl["stop_error"] = name
+        name = stop_error or (error or "").split(":", 1)[0]
+        if name in STOP_ERRORS or stop_error:
+            _ctl.update(stop_error=name, resets_at=resets_at)
     if state in ("done", "error"):
         _sync()
 
@@ -361,7 +374,8 @@ def _bulk_full(job, sid, ent, started_by):
         if not ent.get("target_session"):                    # called pinned: DATASET_ID is the session that runs
             ent.update(target_session=config.DATASET_ID, created_child=config.DATASET_ID != sid)
             _sync()
-        _on_video(ent, vid, fields.get("state"), fields.get("error"), fields.get("verdict"))
+        _on_video(ent, vid, fields.get("state"), fields.get("error"), fields.get("verdict"), fields.get("stop_error"),
+                  fields.get("resets_at"))
     res = runs.run_for_session(target, s["prompt_id"], s["provider"], s["model"], started_by=started_by,
                                cancel=_should_stop, progress=progress, job_id=job["job_id"])
     if res is None:                                          # cancelled before anything was written
@@ -381,7 +395,7 @@ def _bulk_score(job, sid, ent):
     res = so.score_session(job["job_id"], sid, s["prompt_id"], s["provider"], s["model"], should_stop=_should_stop,
                            on_video=on_video)
     if res["stop_error"]:
-        _ctl["stop_error"] = res["stop_error"]
+        _ctl.update(stop_error=res["stop_error"], resets_at=res.get("resets_at"))
     done = so.done_videos(job["job_id"], sid)
     n = res["planned"] + res["skipped"]
     ent.update(target_session=sid, created_child=False, videos=n, done=len(done), done_videos=sorted(done),
@@ -418,7 +432,8 @@ def _bulk_run(started_by):
             if e["status"] == "running":                     # only on an unexpected crash of the runner itself
                 e["status"] = "partial"
         job.update(status="done" if done else "partial", finished_at=_now(), current_session=None,
-                   cancelled=bool(_ctl["cancel"]), stop_error=_ctl["stop_error"])
+                   cancelled=bool(_ctl["cancel"]), stop_error=_ctl["stop_error"],
+                   resets_at=_ctl["resets_at"] if _ctl["stop_error"] else None)
         try:
             _sync()
         finally:
@@ -433,9 +448,9 @@ def _launch(job, settings_videos, started_by, background):
             return False
         _state.update(running=True, kind="bulk", session_id=None, prompt_id=job["settings"]["prompt_id"], iteration=None,
                       total=sum(settings_videos.values()), done=0, videos={}, started_at=_now(), finished_at=None,
-                      elapsed_s=None)
+                      elapsed_s=None, stop_error=None, resets_at=None)
         _state.pop("finish_error", None)
-    _ctl.update(job=job, cancel=False, stop_error=None)
+    _ctl.update(job=job, cancel=False, stop_error=None, resets_at=None)
     try:
         _sync()
     except BaseException:
@@ -470,7 +485,7 @@ def start_bulk(session_ids, prompt_id, provider, model=None, mode="full", starte
     now = _now()
     job = {"job_id": _new_job_id(), "kind": "bulk", "settings": settings, "started_by": started_by, "created_at": now,
            "started_at": now, "finished_at": None, "status": "running", "cancelled": False, "stop_error": None,
-           "current_session": None, "passes": [{"started_at": now, "started_by": started_by}],
+           "resets_at": None, "current_session": None, "passes": [{"started_at": now, "started_by": started_by}],
            "sessions": {sid: {"status": "pending", "videos": st["videos"][sid], "done": 0, "errors": 0, "done_videos": [],
                               "error": None, "target_session": None, "created_child": False, "run_n": None,
                               "answers_path": None} for sid in settings["session_ids"]}}
@@ -497,7 +512,7 @@ def resume_bulk(job_id, started_by=None, background=True):
     if running():
         return False
     now = _now()
-    job.update(status="running", finished_at=None, cancelled=False, stop_error=None)
+    job.update(status="running", finished_at=None, cancelled=False, stop_error=None, resets_at=None)
     job.setdefault("passes", []).append({"started_at": now, "started_by": started_by})
     for sid in todo:
         job["sessions"][sid]["status"] = "pending"
