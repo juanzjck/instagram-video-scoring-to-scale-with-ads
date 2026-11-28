@@ -158,6 +158,9 @@ def _view(rec, details=False):
         out["child_ids"] = present
         rp = root() / rec["id"] / "report.json"
         out["report"] = json.loads(rp.read_text(encoding="utf-8")) if rp.is_file() else None
+        # FEAT-019: runs resumed on another provider (same model id); the collection test's report.json counts only
+        # what its own workers scored on one provider, so these are flagged next to it
+        out["mixed_runs"] = [c for c in present if (dataset._load_session(config.UPLOADS / c).get("run") or {}).get("mixed")]
     return out
 
 
@@ -200,7 +203,11 @@ def evaluations(cid):
 
     Each run is opened in turn as the active session, so evaluate.run reads that run's own scores, ground
     truth copy and thresholds; the previously open session is restored afterwards. A run that fails is
-    reported with its error instead of stopping the others."""
+    reported with its error instead of stopping the others.
+
+    A mixed run (FEAT-019: passes on more than one provider, same model id) is labelled per run (mixed, providers),
+    counted in "aggregate" (per prompt) and listed in "mixed_runs", but left out of the per provider / model
+    comparison "aggregate_by_llm"."""
     rec = _read(cid)
     runs = []
     with _eval_lock:
@@ -217,12 +224,14 @@ def evaluations(cid):
                     info = runs_mod.current()
                     e = evaluate.run(run_missing=False, prompt_id=runs_mod.view_prompt())   # each run on its own prompt
                     pid = e["prompt"]
+                    row.update(mixed=bool(e.get("mixed")), providers=e.get("providers") or [])   # FEAT-019 mixed run
                     row.update(scored=sum(1 for v in e["videos"] if v["p6_final"]), videos=len(e["videos"]), error=None,
                                run=dict(info or {}, prompt_id=pid) if info or pid else None,
                                verdict_accuracy={(pid + k[2:] if k.startswith("P6") else k): v    # "P6.2 multimodal, ..."
                                                  for k, v in e["verdict_accuracy"].items()})
                 except Exception as ex:                         # one bad run must not hide the rest
-                    row.update(scored=None, videos=None, verdict_accuracy=None, run=None, error=f"{type(ex).__name__}: {ex}")
+                    row.update(scored=None, videos=None, verdict_accuracy=None, run=None, mixed=None, providers=None,
+                               error=f"{type(ex).__name__}: {ex}")
                 runs.append(row)
         finally:
             try:
@@ -231,8 +240,14 @@ def evaluations(cid):
                 dataset._activate(None)
     runs.sort(key=lambda r: r["index"] or 0)
     ok = [r for r in runs if not r["error"]]
+    plain = [r for r in ok if not r.get("mixed")]
+    by_llm = {}                                   # per provider / model: mixed runs are left out (they span providers)
+    for r in plain:
+        by_llm.setdefault(f"{r['llm'].get('provider')} / {r['llm'].get('model')}", []).append(r)
     return {"id": rec["id"], "name": rec["name"], "runs": runs, "evaluated": len(ok),
             "failed": len(runs) - len(ok), "aggregate": _aggregate(ok),
+            "aggregate_by_llm": {k: _aggregate(v) for k, v in by_llm.items()},
+            "mixed_runs": [r["id"] for r in ok if r.get("mixed")],
             "removed_count": len(_removed(rec)), "removed_runs": _removed(rec)}
 
 

@@ -26,7 +26,7 @@ from . import score_only as so
 _lock = threading.Lock()
 _state = {"running": False, "total": 0, "done": 0, "videos": {}, "kind": "pipeline", "prompt_id": None,
           "iteration": None, "session_id": None, "started_at": None, "finished_at": None, "elapsed_s": None,
-          "bulk": None}
+          "bulk": None, "stop_error": None, "resets_at": None}
 
 
 def _now():
@@ -48,7 +48,8 @@ def reset():
     with _lock:
         if not _state["running"]:
             _state.update(total=0, done=0, videos={}, kind="pipeline", prompt_id=None, iteration=None,
-                          session_id=None, started_at=None, finished_at=None, elapsed_s=None, bulk=None)
+                          session_id=None, started_at=None, finished_at=None, elapsed_s=None, bulk=None,
+                          stop_error=None, resets_at=None)
 
 
 def _set(video_id, **fields):
@@ -63,18 +64,27 @@ def _run(video_ids, force, prompt_id, baseline, on_finish, paths):
 
 def _run_pinned(video_ids, force, prompt_id, baseline, on_finish):
     run_t0 = time.perf_counter()
-    for vid in video_ids:
+    for i, vid in enumerate(video_ids):
+        if _state["stop_error"]:                     # a STOP_ERRORS error: every further call would fail too
+            for rest in video_ids[i:]:
+                _set(rest, state="stopped", error=f"not started: the job stopped on {_state['stop_error']}")
+            break
         t0 = time.perf_counter()
         try:
             card = pipeline.process(vid, force=force, progress=lambda step: _set(vid, state=step), prompt_id=prompt_id)
             if baseline:
                 _set(vid, state="scoring P5 baseline")
                 pipeline.run_p5(vid, force=force)
+            # the answer process() just made or read is always in the current provider's slug, mixed run or not
+            # (runs._start_job never hands this job a video another pass scored), so no video_choice lookup here
             verdict = (pipeline.load(vid, pipeline.pv.stage(prompt_id)) or {}).get("verdict") if prompt_id \
                 else (card.get("score") or {}).get("verdict")
             _set(vid, state="done", verdict=verdict)
-        except Exception as e:                       # one bad video must not stop the rest
+        except Exception as e:                       # one bad video must not stop the rest, unless it is a stop error
             _set(vid, state="error", error=f"{type(e).__name__}: {e}")
+            if name := so.stop_error(e):
+                with _lock:
+                    _state.update(stop_error=name, resets_at=getattr(e, "resets_at", None))
         _set(vid, elapsed_s=round(time.perf_counter() - t0, 1))   # cached stages make this shorter than a fresh run
         with _lock:
             _state["done"] += 1
@@ -92,14 +102,17 @@ def start(video_ids, force=False, prompt_id=None, baseline=False, on_finish=None
     """Returns False when a job is already running.
 
     prompt_id scores with that prompt version instead of the active one; baseline also scores P5;
-    on_finish(snapshot) runs in the job thread after the last video (an iteration freezes its results)."""
+    on_finish(snapshot) runs in the job thread after the last video (an iteration freezes its results).
+    A STOP_ERRORS error (score_only.stop_error) stops the job: no further video starts (they become state "stopped"),
+    the snapshot carries stop_error (exception name) and resets_at (RateLimited epoch seconds, else None)."""
     paths = config.current_paths()
     with _lock:
         if _state["running"]:
             return False
         _state.update(running=True, session_id=paths["DATASET_ID"], total=len(video_ids), done=0, started_at=_now(),
                       finished_at=None, elapsed_s=None, videos={v: {"state": "queued"} for v in video_ids},
-                      kind="iteration" if iteration else "pipeline", prompt_id=prompt_id, iteration=iteration, bulk=None)
+                      kind="iteration" if iteration else "pipeline", prompt_id=prompt_id, iteration=iteration, bulk=None,
+                      stop_error=None, resets_at=None)
         _state.pop("finish_error", None)
     threading.Thread(target=_run, args=(list(video_ids), force, prompt_id, baseline, on_finish, paths), daemon=True).start()
     return True
@@ -109,8 +122,13 @@ def start(video_ids, force=False, prompt_id=None, baseline=False, on_finish=None
 #
 # uploads/_bulk/<job_id>/job.json:
 #   {job_id, kind: "bulk", settings: {session_ids, prompt_id, prompt_sha256, provider, model, mode}, started_by,
-#    created_at, started_at, finished_at, status: running|done|partial, cancelled, stop_error, interrupted_at,
-#    passes: [{started_at, started_by}],
+#    created_at, started_at, finished_at, status: running|done|partial, cancelled, stop_error, resets_at (epoch s of a
+#    RateLimited reset, else None), interrupted_at,
+#    passes: [{started_at, started_by, provider, model}] (one per start / resume; older jobs lack provider / model),
+#    mixed (true once a resume switched the provider, same model id), allow_switch (set by such a resume: full runs
+#    resume a session's unfinished run on the new provider in place as a mixed run, score-only answers.jsonl lines
+#    carry each call's provider), origin ("run_resume": the one-session job of POST /api/admin/runs/{sid}/resume),
+#    settings.provider = the latest pass's provider,
 #    sessions: {sid: {status: pending|running|done|partial|error, videos, done, errors, done_videos, error,
 #                     target_session, created_child, run_n (full) | answers_path (score_only)}}}
 
@@ -119,7 +137,7 @@ JOB_FILE = "job.json"
 BULK_MODES = ("full", "score_only")
 PAID_PROVIDERS = ("anthropic", "openai", "gemini")        # cloud APIs billed per call: a bulk start needs confirm
 STOP_ERRORS = so.STOP_ERRORS                               # every further call would fail too: the job stops
-_ctl = {"job": None, "cancel": False, "stop_error": None, "thread": None}
+_ctl = {"job": None, "cancel": False, "stop_error": None, "resets_at": None, "thread": None}
 
 
 class BulkConflict(Exception):
@@ -232,21 +250,34 @@ def _disk_estimate(sid):
     return sum(p.stat().st_size for p in root.rglob("*") if p.is_file() and "llm" not in p.relative_to(root).parts)
 
 
-def _plan_full(sid, settings):
-    """What a full bulk run does to one session (mirrors runs.run_for_session): action, model calls, disk."""
+def _plan_full(sid, settings, allow_switch=False):
+    """What a full bulk run does to one session (mirrors runs.run_for_session): action, model calls, disk.
+    allow_switch: as run_for_session's; an unfinished run with the same prompt + model id on another provider is
+    planned as action "mixed" (features copied across provider slugs, only videos no pass answered are scored)."""
     from . import runs                                       # local: runs imports this module
     choice = {"provider": settings["provider"], "model": settings["model"]}
-    stage = pv.stage(settings["prompt_id"])
+    pid = settings["prompt_id"]
+    stage = pv.stage(pid)
     with config.pinned(so.session_paths(sid)):
         s = json.loads((config.DATA / "session.json").read_text(encoding="utf-8"))
         run = s.get("run") or runs.infer()
         videos = list(ingest.load_inputs()[0])
-        has = {v: (pipeline.stage_file(config.RUNS, v, "features", choice) is not None,
-                   pipeline.stage_file(config.RUNS, v, stage, choice) is not None) for v in videos}
+        switch = allow_switch and runs._can_switch(run, pid, choice)
+        in_place = run is None or switch or (not runs._completed(run) and runs._same_setup(run, pid, choice))
+        provs = [choice["provider"]]                         # whose answers count for this run: every pass's provider
+        if in_place and run:
+            provs += [x.get("provider") for x in run.get("passes") or []] + [run.get("provider")]
+        provs = [x for x in dict.fromkeys(provs) if x]
+
+        def cached(v, st, every):
+            return any(pipeline.stage_file(config.RUNS, v, st, {"provider": x, "model": choice["model"]}) is not None
+                       for x in (provs if every else provs[:1]))
+        has = {v: (cached(v, "features", switch), cached(v, stage, True)) for v in videos}
     out = {"session_id": sid, "name": s.get("name"), "videos": len(videos), "run": run}
-    if run is None or (not runs._completed(run) and runs._same_setup(run, settings["prompt_id"], choice)):
-        out |= {"action": "first" if run is None else "resume", "vision_reused": False, "disk_bytes": 0,
-                "vision_calls": sum(not f for f, _ in has.values()), "scoring_calls": sum(not c for _, c in has.values())}
+    if in_place:
+        out |= {"action": "first" if run is None else "mixed" if switch else "resume", "vision_reused": switch,
+                "disk_bytes": 0, "vision_calls": sum(not f for f, c in has.values() if not (switch and c)),
+                "scoring_calls": sum(not c for _, c in has.values())}
     else:
         keep = (run.get("provider"), run.get("model")) == (choice["provider"], choice["model"])
         out |= {"action": "child", "vision_reused": keep, "disk_bytes": _disk_estimate(sid),
@@ -297,6 +328,186 @@ def bulk_plan(session_ids, prompt_id, provider, model=None, mode="full"):
             "confirm_text": _confirm_text(settings, calls, disk, paid), "blocking": blocking, "can_start": not blocking}
 
 
+# ---- resume previews and the stopped list (FEAT-019)
+
+_RANK = {"first": 0, "resume": 0, "score_only": 0, "mixed": 1, "child": 2}
+
+
+def _resume_shape(settings, sessions, blocking, kind, **extra):
+    """The resume preview: {kind, action: resume|mixed|child, calls: {vision, scoring, total}, paid, confirm_required,
+    execution_mode, confirm_text, blocking, can_start, settings, sessions, ...}. No model call, nothing written."""
+    if running():
+        blocking.append({"code": "busy", "message": "a job is running; wait for it to finish"})
+    calls = {"vision": sum(x["vision_calls"] for x in sessions), "scoring": sum(x["scoring_calls"] for x in sessions)}
+    calls["total"] = calls["vision"] + calls["scoring"]
+    acts = [x["action"] for x in sessions] or ["resume"]
+    action = max(acts, key=_RANK.get)
+    action = "resume" if action in ("first", "score_only") else action
+    paid = settings["provider"] in PAID_PROVIDERS
+    disk = sum(x.get("disk_bytes") or 0 for x in sessions)
+    text = (f"Resume ({action}) {settings['prompt_id']} on {settings['provider']} / {settings['model']}: about "
+            f"{calls['total']} model calls ({calls['vision']} vision, {calls['scoring']} scoring).")
+    if action == "mixed":
+        text += " Same model id on another provider: the run is kept and marked mixed, each video keeps its provider."
+    if action == "child":
+        text += " Another model (or a completed run): a new child run scores every video again."
+    if paid:
+        text += f" {settings['provider']} is a paid API: these calls are billed. Confirm to resume."
+    return {"kind": kind, **extra, "action": action, "settings": settings, "sessions": sessions, "calls": calls,
+            "disk_bytes": disk, "paid": paid, "confirm_required": paid,
+            "execution_mode": config.execution_mode(settings["provider"]), "confirm_text": text,
+            "blocking": blocking, "can_start": not blocking}
+
+
+def _settings(st):
+    return {k: st[k] for k in ("session_ids", "prompt_id", "prompt_sha256", "provider", "model", "mode")}
+
+
+def run_resume_plan(sid, provider=None, model=None):
+    """What POST /api/admin/runs/{sid}/resume would do to session `sid`'s recorded run: resume (same provider),
+    mixed (same prompt + model id, another provider: runs.run_for_session(allow_switch=True)) or child (another model
+    id). provider / model default to the run's (a provider alone keeps the run's model id). KeyError for an unknown
+    session; BulkConflict when it has no recorded run; ValueError (422) for an unusable prompt / provider.
+    Blocking: complete, running, busy."""
+    if not (config.DATASET_ID_RE.match(sid or "") and (config.UPLOADS / sid / "session.json").is_file()):
+        raise KeyError(sid)
+    s = json.loads((config.UPLOADS / sid / "session.json").read_text(encoding="utf-8"))
+    run = s.get("run") if isinstance(s.get("run"), dict) and not s["run"].get("inferred") else None
+    if run is None:
+        raise BulkConflict(f"session {sid} has no recorded run to resume")
+    blocking = []
+    provider = provider or run.get("provider")
+    model = model or run.get("model")                        # a provider switch keeps the run's model id (mixed)
+    st = check_bulk([sid], run.get("prompt_id"), provider, model, "full")
+    settings = _settings(st)
+    if run.get("status") == "done":
+        blocking.append({"code": "complete", "message": f"run {run.get('n')} of {sid} is complete"})
+    elif run.get("status") == "running":
+        blocking.append({"code": "running", "message": f"run {run.get('n')} of {sid} is running"})
+    plan = _plan_full(sid, settings, allow_switch=True)
+    return _resume_shape(settings, [plan], blocking, "run", session_id=sid, run_n=run.get("n"),
+                         run_status=run.get("status"))
+
+
+def bulk_resume_plan(job_id, provider=None, model=None):
+    """What POST /api/bulk/{job_id}/resume would do with provider / model (default the job's): per session not done
+    yet, full mode as _plan_full(allow_switch) on the session that runs (its child when one was made), score-only the
+    unanswered videos (missing same-model features for the provider: blocking missing_features). KeyError for an
+    unknown job; ValueError (422) for an unusable prompt / provider or a changed prompt text. Blocking: complete,
+    running, model_changed, missing_features, busy."""
+    job = read_job(job_id)
+    s = job["settings"]
+    provider, model = provider or s["provider"], model or s["model"]
+    st = check_bulk(s["session_ids"], s["prompt_id"], provider, model, s["mode"])
+    if st["prompt_sha256"] != s["prompt_sha256"]:
+        raise ValueError(f"prompt {s['prompt_id']} changed since the job started")
+    settings = _settings(st)
+    blocking = []
+    if job.get("status") == "done":
+        blocking.append({"code": "complete", "message": f"{job_id} is complete; start a new job"})
+    live = snapshot()
+    if live["running"] and (live.get("bulk") or {}).get("job_id") == job_id:
+        blocking.append({"code": "running", "message": f"{job_id} is running"})
+    if st["model"] != s["model"]:
+        blocking.append({"code": "model_changed", "message": f"{job_id} runs {s['model']}; a resume can switch the "
+                                                             f"provider, not the model id (start a new job)"})
+    todo = [sid for sid in s["session_ids"] if (job["sessions"].get(sid) or {}).get("status") != "done"]
+    switch = provider != s["provider"] or bool(job.get("allow_switch"))
+    sessions = []
+    if s["mode"] == "full":
+        for sid in todo:
+            target = (job["sessions"].get(sid) or {}).get("target_session") or sid
+            sessions.append(_plan_full(target, settings, allow_switch=switch) | {"session_id": sid,
+                                                                                  "target_session": target})
+    else:
+        missing = _missing_features(settings, todo)
+        for sid in todo:
+            n = st["videos"][sid]
+            done = so.done_videos(job_id, sid)
+            sessions.append({"session_id": sid, "videos": n, "action": "mixed" if provider != s["provider"] else "resume",
+                             "vision_calls": 0, "scoring_calls": n - len(done) - len(set(missing.get(sid, [])) - done),
+                             "vision_reused": True, "disk_bytes": 0, "missing_features": missing.get(sid, [])})
+            if sid in missing:
+                blocking.append({"code": "missing_features", "session_id": sid, "videos": missing[sid],
+                                 "message": f"{sid}: no cached vision features for {provider} / {settings['model']} "
+                                            f"for {', '.join(missing[sid])} (score-only never calls vision or copies "
+                                            f"features; resume a full run on it first)"})
+    return _resume_shape(settings, sessions, blocking, "bulk", job_id=job_id)
+
+
+def _reason(rec, last_start=None):
+    """Why a job / run stopped: stop_error, cancelled, interrupted (server restart) or errors (a video failed)."""
+    if rec.get("stop_error"):
+        return "stop_error"
+    if rec.get("cancelled"):
+        return "cancelled"
+    if rec.get("interrupted_at") and (last_start is None or rec["interrupted_at"] >= last_start):
+        return "interrupted"
+    return "errors"
+
+
+def _session_json(sid):
+    try:
+        return json.loads((config.UPLOADS / sid / "session.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _collection_mark(s):
+    from . import collection                                 # local: collection imports dataset, which is heavy
+    mark = collection.live_mark(s or {})
+    return {k: mark.get(k) for k in ("id", "name", "index")} if mark else None
+
+
+def stopped():
+    """Every stopped run, newest first, read only (nothing is written, nothing resumes):
+    partial bulk jobs (uploads/_bulk/*/job.json) and partial recorded session runs (uploads/<id>/session.json,
+    collection runs included; the _bulk / _collections / _prompts / ... internals are not sessions). A session run
+    whose record names a listed partial bulk job (run.job_id) is resumed through that job and not listed twice; the
+    job or session running now is left out.
+    [{kind: "bulk"|"run", id, session_id, job_id, name, collection, prompt_id, provider, model, mixed, scored, videos,
+      reason: cancelled|interrupted|stop_error|errors, stop_error, resets_at, updated_at, mode, origin}]"""
+    live = snapshot()
+    live_job = (live.get("bulk") or {}).get("job_id") if live["running"] else None
+    live_sid = live.get("session_id") if live["running"] else None
+    out, listed = [], set()
+    for j in list_jobs():
+        if j.get("status") != "partial" or j.get("job_id") == live_job:
+            continue
+        st, ss = j.get("settings") or {}, j.get("sessions") or {}
+        ids = st.get("session_ids") or list(ss)
+        one = ids[0] if len(ids) == 1 else None
+        sj = _session_json(one) if one else None
+        passes = j.get("passes") or []
+        listed.add(j["job_id"])
+        out.append({"kind": "bulk", "id": j["job_id"], "session_id": one, "job_id": j["job_id"],
+                    "name": (sj or {}).get("name") or one if one else f"Bulk {st.get('mode')} · {len(ids)} sessions",
+                    "collection": _collection_mark(sj) if sj else None, "prompt_id": st.get("prompt_id"),
+                    "provider": st.get("provider"), "model": st.get("model"), "mixed": bool(j.get("mixed")),
+                    "scored": sum(e.get("done") or 0 for e in ss.values()),
+                    "videos": sum(e.get("videos") or 0 for e in ss.values()),
+                    "reason": _reason(j, (passes[-1] if passes else {}).get("started_at")),
+                    "stop_error": j.get("stop_error"), "resets_at": j.get("resets_at"),
+                    "updated_at": j.get("finished_at") or j.get("interrupted_at") or j.get("started_at"),
+                    "mode": st.get("mode"), "origin": j.get("origin"), "session_ids": ids})
+    for f in sorted(config.UPLOADS.iterdir()) if config.UPLOADS.is_dir() else []:
+        if not (f.is_dir() and config.DATASET_ID_RE.match(f.name)) or f.name == live_sid:
+            continue
+        sj = _session_json(f.name)
+        run = (sj or {}).get("run")
+        if not isinstance(run, dict) or run.get("inferred") or run.get("status") != "partial" \
+                or run.get("job_id") in listed:
+            continue
+        out.append({"kind": "run", "id": f.name, "session_id": f.name, "job_id": run.get("job_id"),
+                    "name": sj.get("name") or f.name, "collection": _collection_mark(sj), "run_n": run.get("n"),
+                    "prompt_id": run.get("prompt_id"), "provider": run.get("provider"), "model": run.get("model"),
+                    "mixed": bool(run.get("mixed")), "scored": run.get("scored"), "videos": run.get("videos"),
+                    "reason": _reason(run), "stop_error": run.get("stop_error"), "resets_at": run.get("resets_at"),
+                    "updated_at": run.get("interrupted_at") or run.get("finished_at") or run.get("started_at"),
+                    "mode": run.get("mode") or "full", "origin": None})
+    return sorted(out, key=lambda x: x["updated_at"] or "", reverse=True)
+
+
 # ---- runner
 
 def _block(job):
@@ -307,7 +518,7 @@ def _block(job):
             "provider": job["settings"]["provider"], "model": job["settings"]["model"], "status": job["status"],
             "runs_total": len(ss), "runs_done": sum(1 for e in ss.values() if e["status"] in ("done", "partial", "error")),
             "current_session": cur, "current_target": (ss.get(cur) or {}).get("target_session") if cur else None,
-            "cancel_requested": _ctl["cancel"], "stop_error": job.get("stop_error"),
+            "cancel_requested": _ctl["cancel"], "stop_error": job.get("stop_error"), "resets_at": job.get("resets_at"),
             "sessions": {sid: {k: e.get(k) for k in ("status", "videos", "done", "errors", "error", "target_session",
                                                        "created_child", "run_n", "answers_path")}
                          for sid, e in ss.items()}}
@@ -329,8 +540,9 @@ def _should_stop():
     return bool(_ctl["cancel"] or _ctl["stop_error"])
 
 
-def _on_video(ent, vid, state, error=None, verdict=None):
-    """One video event of the running session: snapshot row, per-session counts, and stop on a STOP_ERRORS error."""
+def _on_video(ent, vid, state, error=None, verdict=None, stop_error=None, resets_at=None):
+    """One video event of the running session: snapshot row, per-session counts, and stop on a STOP_ERRORS error
+    (stop_error given by the caller, else the exception name at the start of `error`)."""
     row = {"state": state} | ({"verdict": verdict} if state == "done" else {}) | ({"error": error} if error else {})
     with _lock:
         _state["videos"].setdefault(vid, {}).update(row)
@@ -340,9 +552,9 @@ def _on_video(ent, vid, state, error=None, verdict=None):
         ent["done"] = len(ent["done_videos"])
     elif state == "error":
         ent["errors"] = (ent.get("errors") or 0) + 1
-        name = (error or "").split(":", 1)[0]
-        if name in STOP_ERRORS:
-            _ctl["stop_error"] = name
+        name = stop_error or (error or "").split(":", 1)[0]
+        if name in STOP_ERRORS or stop_error:
+            _ctl.update(stop_error=name, resets_at=resets_at)
     if state in ("done", "error"):
         _sync()
 
@@ -361,9 +573,11 @@ def _bulk_full(job, sid, ent, started_by):
         if not ent.get("target_session"):                    # called pinned: DATASET_ID is the session that runs
             ent.update(target_session=config.DATASET_ID, created_child=config.DATASET_ID != sid)
             _sync()
-        _on_video(ent, vid, fields.get("state"), fields.get("error"), fields.get("verdict"))
+        _on_video(ent, vid, fields.get("state"), fields.get("error"), fields.get("verdict"), fields.get("stop_error"),
+                  fields.get("resets_at"))
     res = runs.run_for_session(target, s["prompt_id"], s["provider"], s["model"], started_by=started_by,
-                               cancel=_should_stop, progress=progress, job_id=job["job_id"])
+                               cancel=_should_stop, progress=progress, job_id=job["job_id"],
+                               allow_switch=bool(job.get("allow_switch")))
     if res is None:                                          # cancelled before anything was written
         ent["status"] = "pending"
         return
@@ -379,9 +593,9 @@ def _bulk_score(job, sid, ent):
     def on_video(vid, rec):
         _on_video(ent, vid, rec.get("status"), rec.get("error"), rec.get("final_verdict"))
     res = so.score_session(job["job_id"], sid, s["prompt_id"], s["provider"], s["model"], should_stop=_should_stop,
-                           on_video=on_video)
+                           on_video=on_video, allow_switch=bool(job.get("allow_switch")))
     if res["stop_error"]:
-        _ctl["stop_error"] = res["stop_error"]
+        _ctl.update(stop_error=res["stop_error"], resets_at=res.get("resets_at"))
     done = so.done_videos(job["job_id"], sid)
     n = res["planned"] + res["skipped"]
     ent.update(target_session=sid, created_child=False, videos=n, done=len(done), done_videos=sorted(done),
@@ -418,7 +632,8 @@ def _bulk_run(started_by):
             if e["status"] == "running":                     # only on an unexpected crash of the runner itself
                 e["status"] = "partial"
         job.update(status="done" if done else "partial", finished_at=_now(), current_session=None,
-                   cancelled=bool(_ctl["cancel"]), stop_error=_ctl["stop_error"])
+                   cancelled=bool(_ctl["cancel"]), stop_error=_ctl["stop_error"],
+                   resets_at=_ctl["resets_at"] if _ctl["stop_error"] else None)
         try:
             _sync()
         finally:
@@ -433,9 +648,9 @@ def _launch(job, settings_videos, started_by, background):
             return False
         _state.update(running=True, kind="bulk", session_id=None, prompt_id=job["settings"]["prompt_id"], iteration=None,
                       total=sum(settings_videos.values()), done=0, videos={}, started_at=_now(), finished_at=None,
-                      elapsed_s=None)
+                      elapsed_s=None, stop_error=None, resets_at=None)
         _state.pop("finish_error", None)
-    _ctl.update(job=job, cancel=False, stop_error=None)
+    _ctl.update(job=job, cancel=False, stop_error=None, resets_at=None)
     try:
         _sync()
     except BaseException:
@@ -458,10 +673,13 @@ def _require_features(settings, sids):
             raise BulkMissingFeatures(missing)
 
 
-def start_bulk(session_ids, prompt_id, provider, model=None, mode="full", started_by=None, background=True):
+def start_bulk(session_ids, prompt_id, provider, model=None, mode="full", started_by=None, background=True,
+               allow_switch=False, origin=None):
     """Start a bulk job. Returns its job.json dict; False when a job (any kind) is running.
     ValueError for invalid settings (check_bulk); BulkMissingFeatures (score_only) before anything is written.
-    started_by: {"user_id", "role"} of the admin; recorded on the job and on each full run."""
+    started_by: {"user_id", "role"} of the admin; recorded on the job and on each full run.
+    allow_switch: full runs resume an unfinished run on another provider with the same model id in place (mixed run,
+    runs.run_for_session); origin: recorded on the job ("run_resume" for an admin session-run resume)."""
     st = check_bulk(session_ids, prompt_id, provider, model, mode)
     settings = {k: st[k] for k in ("session_ids", "prompt_id", "prompt_sha256", "provider", "model", "mode")}
     _require_features(settings, settings["session_ids"])
@@ -470,16 +688,24 @@ def start_bulk(session_ids, prompt_id, provider, model=None, mode="full", starte
     now = _now()
     job = {"job_id": _new_job_id(), "kind": "bulk", "settings": settings, "started_by": started_by, "created_at": now,
            "started_at": now, "finished_at": None, "status": "running", "cancelled": False, "stop_error": None,
-           "current_session": None, "passes": [{"started_at": now, "started_by": started_by}],
+           "resets_at": None, "current_session": None, "allow_switch": bool(allow_switch), "origin": origin,
+           "mixed": False,
+           "passes": [{"started_at": now, "started_by": started_by, "provider": settings["provider"],
+                       "model": settings["model"]}],
            "sessions": {sid: {"status": "pending", "videos": st["videos"][sid], "done": 0, "errors": 0, "done_videos": [],
                               "error": None, "target_session": None, "created_child": False, "run_n": None,
                               "answers_path": None} for sid in settings["session_ids"]}}
     return _launch(job, st["videos"], started_by, background)
 
 
-def resume_bulk(job_id, started_by=None, background=True):
+def resume_bulk(job_id, started_by=None, background=True, provider=None, model=None):
     """Run a stopped job again (partial: cancelled, provider error or server restart). Sessions already done are
     skipped; score-only skips answered videos; a full run resumes its own run (cached videos make no call).
+    provider / model (default: the job's): another provider with the same model id switches the job (allow_switch,
+    mixed once its passes span providers; settings.provider becomes the new one): full runs resume each session's
+    unfinished run in place as a mixed run, score-only answers.jsonl lines carry the provider of each call (videos
+    without same-model features for the new provider: BulkMissingFeatures, nothing is copied). Another model id:
+    BulkConflict (a job is one model; start a new job).
     KeyError for an unknown job; BulkConflict when it is complete or running; ValueError when its prompt or provider
     is gone; BulkMissingFeatures as start. Returns the job dict, False when another job is running."""
     job = read_job(job_id)
@@ -489,16 +715,29 @@ def resume_bulk(job_id, started_by=None, background=True):
     if job["status"] == "done":
         raise BulkConflict(f"{job_id} is complete; start a new job")
     s = job["settings"]
-    st = check_bulk(s["session_ids"], s["prompt_id"], s["provider"], s["model"], s["mode"])
+    provider, model = provider or s["provider"], model or s["model"]
+    if model != s["model"]:
+        raise BulkConflict(f"{job_id} runs {s['model']}; a resume can switch the provider, not the model id "
+                           f"(start a new job for {model})")
+    st = check_bulk(s["session_ids"], s["prompt_id"], provider, model, s["mode"])
     if st["prompt_sha256"] != s["prompt_sha256"]:
         raise ValueError(f"prompt {s['prompt_id']} changed since the job started")
+    new = dict(s, provider=provider, model=st["model"])
     todo = [sid for sid in s["session_ids"] if job["sessions"][sid]["status"] != "done"]
-    _require_features(s, todo)
+    _require_features(new, todo)
     if running():
         return False
     now = _now()
-    job.update(status="running", finished_at=None, cancelled=False, stop_error=None)
-    job.setdefault("passes", []).append({"started_at": now, "started_by": started_by})
+    passes = job.setdefault("passes", [])
+    for x in passes:                                         # a pass from before providers were recorded
+        x.setdefault("provider", s["provider"])
+        x.setdefault("model", s["model"])
+    if provider != s["provider"]:
+        job["allow_switch"] = True
+    job["settings"] = new
+    job.update(status="running", finished_at=None, cancelled=False, stop_error=None, resets_at=None)
+    passes.append({"started_at": now, "started_by": started_by, "provider": provider, "model": new["model"]})
+    job["mixed"] = len({x["provider"] for x in passes}) > 1
     for sid in todo:
         job["sessions"][sid]["status"] = "pending"
     return _launch(job, st["videos"], started_by, background)

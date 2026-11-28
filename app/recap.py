@@ -92,13 +92,14 @@ def select(campaign_id, prompt_id=None):
     run_pid = r.get("prompt_id") if (r and isinstance(r, dict)) else None
     pid = prompt_id or runs.view_prompt() or run_pid or pv.active()
     stage = pv.stage(pid)
-    scores = {vid: pipeline.load(vid, stage) for vid in videos}
+    rec = pipeline.recorded_run()            # a mixed run: each video from the provider that scored it
+    scores = {vid: pipeline.load_run(vid, stage, rec) for vid in videos}
     unscored = [vid for vid, s in scores.items() if not s]
     # If unscored and prompt_id was not explicitly forced, fallback to active_stage if available
     if unscored and not prompt_id:
         alt_stage = pipeline.active_stage()
         if alt_stage != stage:
-            alt_scores = {vid: pipeline.load(vid, alt_stage) for vid in videos}
+            alt_scores = {vid: pipeline.load_run(vid, alt_stage, rec) for vid in videos}
             if not [vid for vid, s in alt_scores.items() if not s]:
                 scores = alt_scores
                 unscored = []
@@ -122,7 +123,7 @@ def _cuts(video_id, score, section_s):
     """[(start_s, length_s, cited_s)]: up to MAX_CUTS non-overlapping windows that fill the
     section, each starting at a timestamp the AI cited."""
     pre = pipeline.load(video_id, "preprocess") or {}
-    feats = pipeline.load(video_id, "features") or {}
+    feats = pipeline.load_run(video_id, "features") or {}
     duration = num(pre.get("duration_s"))
     cited = cited_times(score)
     if duration:

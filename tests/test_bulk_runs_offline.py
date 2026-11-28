@@ -73,6 +73,26 @@ class FakeMessages:
         return [(c["session"], c["video"]) for c in self.calls]
 
 
+class FakeModels:
+    """The free Models API llm.check_key uses (FEAT-019). calls: (kind, model); dead: an exception to raise."""
+
+    def __init__(self):
+        self.calls, self.dead = [], None
+
+    def _hit(self, kind, model=None):
+        self.calls.append((kind, model))
+        if self.dead is not None:
+            raise self.dead
+
+    def list(self, **kwargs):
+        self._hit("list")
+        return iter([SimpleNamespace(id="claude-opus-5-5")])
+
+    def retrieve(self, model):
+        self._hit("retrieve", model)
+        return SimpleNamespace(id=model)
+
+
 def _session(up, sid, name, features=True, run=None):
     s = up / sid
     (s / "runs").mkdir(parents=True)
@@ -129,10 +149,10 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "fetch_clip", lambda vid: False)
     monkeypatch.setattr(pipeline, "card", lambda vid, prompt_id=None: {"video_id": vid})
     monkeypatch.setattr(llm, "unavailable_reason", lambda p: None if p in ("anthropic", "claude_code", "ollama") else "X_KEY is not set")
-    msgs = FakeMessages()
-    monkeypatch.setattr(llm, "client", lambda: SimpleNamespace(messages=msgs))
+    msgs, models = FakeMessages(), FakeModels()
+    monkeypatch.setattr(llm, "client", lambda: SimpleNamespace(messages=msgs, models=models))
     monkeypatch.setattr(llm, "WORKSPACE_ID", None)
-    yield SimpleNamespace(up=up, msgs=msgs, calls=calls)
+    yield SimpleNamespace(up=up, msgs=msgs, calls=calls, models=models)
     if msgs.gate is not None:
         msgs.gate.set()
     jobs.wait_bulk(10)

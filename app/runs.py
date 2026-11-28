@@ -11,15 +11,28 @@ the new run's provider + model are the same as the run it branches from (vision 
 Views (video list, card, Evaluation) default to the session's own run prompt; the Dataset tab's prompt selector
 only chooses the prompt of the NEXT run. A session saved before runs were recorded is inferred on read from its
 score caches and never rewritten by that.
+
+Passes and mixed runs (FEAT-019). Every run record keeps "passes": one entry per execution of that run
+({provider, model, started_at, finished_at, videos, started_by}; videos = the ones whose answer this pass produced),
+plus "video_provider" ({video_id: provider} of every video with an answer) and "mixed" (true when the passes used more
+than one provider). A plain run has one pass per start/resume, all on one provider, mixed false. A mixed run comes only
+from run_for_session(allow_switch=True): an unfinished run resumed with the same prompt (id + text SHA-256) and the
+same model id on another provider (e.g. claude-opus-5-5 on claude_code and on anthropic) keeps its run number and gets a
+pass on the new provider; only videos with no answer from any pass of the run call the new provider, and the finished
+vision features are copied across provider slugs (vision does not depend on the prompt; score answers are never copied).
+"provider" / "model" of such a record are the LATEST pass's, and the session's "llm" follows that pass; readers of a run's
+caches must resolve each video through pipeline.video_choice / stage_path / load_run, never through "provider".
 """
 
 import json
+import shutil
 import threading
 import uuid
 from datetime import datetime, timezone
 
 from . import collection, config, dataset, ingest, jobs, pipeline
 from . import prompt_versions as pv
+from . import score_only as so
 
 
 class Conflict(Exception):
@@ -173,27 +186,129 @@ def _record(pid, llm, n_videos, extra, mode="full"):
             **({"job_id": extra["job_id"]} if extra.get("job_id") else {})}
 
 
+def _cached_score(vid, pid, choice):
+    """choice's cached answer for (vid, pid) made from pid's current text and carrying a verdict, else None.
+    Reads the current (pinned) session's runs/; no model call."""
+    p = pipeline.stage_file(config.RUNS, vid, pv.stage(pid), choice)
+    if p is None:
+        return None
+    try:
+        d = json.loads(p.read_text(encoding="utf-8")) or {}
+    except (OSError, ValueError):
+        return None
+    if d.get("prompt_sha256") not in (None, pv.get(pid)["sha256"]) or not d.get("verdict"):
+        return None
+    return d
+
+
+def _resumable(prev, pid, n):
+    """prev (the session's recorded run) is the unfinished run being resumed in place as run n with pid."""
+    return (isinstance(prev, dict) and not prev.get("inferred") and not _completed(prev)
+            and prev.get("prompt_id") == pid and prev.get("n", 1) == n)
+
+
+def _add_pass(rec, prev, videos, pid):
+    """Give the new record `rec` its passes / video_provider / mixed. prev: the run resumed in place (its passes and
+    provenance carry over), or None. A record from before passes were kept becomes one pass read off its caches."""
+    passes, owner = [], {}
+    if prev and prev.get("passes"):
+        passes = [dict(x, videos=list(x.get("videos") or [])) for x in prev["passes"]]
+        owner = dict(prev.get("video_provider") or {})
+    elif prev and prev.get("provider"):
+        ch = {"provider": prev["provider"], "model": prev.get("model")}
+        vs = [v for v in videos if _cached_score(v, pid, ch)]
+        passes = [{"provider": prev["provider"], "model": prev.get("model"), "started_at": prev.get("started_at"),
+                   "finished_at": prev.get("finished_at"), "videos": vs, "started_by": prev.get("started_by")}]
+        owner = {v: prev["provider"] for v in vs}
+    passes.append({"provider": rec["provider"], "model": rec["model"], "started_at": rec["started_at"],
+                   "finished_at": None, "videos": [], "started_by": rec.get("started_by")})
+    rec.update(passes=passes, video_provider=owner, mixed=len({x["provider"] for x in passes}) > 1)
+    return rec
+
+
+def _prior(rec, pid, videos):
+    """{video_id: choice} of videos this run already has an answer for from ANOTHER provider than its latest pass
+    (the recorded owner first, then every earlier pass's provider): read from there, never sent to the new provider.
+    Repairs rec["video_provider"] for answers a crashed pass left unrecorded."""
+    new = rec["provider"]
+    owner = rec["video_provider"]
+    earlier = [x["provider"] for x in rec["passes"][:-1]]
+    out = {}
+    for vid in videos:
+        if owner.get(vid, new) == new and _cached_score(vid, pid, {"provider": new, "model": rec["model"]}):
+            continue                                       # its own cache: pipeline.process reads it, no call
+        for prov in dict.fromkeys(([owner[vid]] if vid in owner else []) + earlier):
+            ch = {"provider": prov, "model": rec["model"]}
+            if prov != new and _cached_score(vid, pid, ch):
+                out[vid] = ch
+                owner[vid] = prov
+                break
+    return out
+
+
+def _credit(rec, vid, force=False):
+    """The latest pass produced vid's answer (unless an earlier pass of the same provider already had it)."""
+    prov, owner = rec["provider"], rec["video_provider"]
+    if force or owner.get(vid) != prov:
+        owner[vid] = prov
+        cur = rec["passes"][-1]["videos"]
+        if vid not in cur:
+            cur.append(vid)
+
+
+def _close_pass(rec):
+    rec["passes"][-1]["finished_at"] = _now()
+
+
+def _copy_features(run, llm, videos):
+    """Copy each video's finished vision features (features.json) from an earlier pass's provider slug of the same model
+    id to llm's slug, where llm has none yet. Score answers are never copied. Returns the video ids copied."""
+    sources = [x["provider"] for x in run.get("passes") or []] or [run.get("provider")]
+    out = []
+    for vid in videos:
+        if pipeline.stage_file(config.RUNS, vid, "features", llm):
+            continue
+        for prov in dict.fromkeys(p for p in sources if p and p != llm["provider"]):
+            f = pipeline.stage_file(config.RUNS, vid, "features", {"provider": prov, "model": llm["model"]})
+            if f:
+                dst = config.RUNS / vid / "llm" / pipeline.llm_slug(llm) / "features.json"
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, dst)
+                out.append(vid)
+                break
+    return out
+
+
 def _start_job(pid, force, extra):
     """Record the run (status running) and start the job in the open session. False when a job is running.
     extra["started_by"] ({"user_id", "role"} or None) is who pressed Start; recorded as started_by / started_by_role."""
     sid, llm = config.DATASET_ID, config.llm_choice()
     videos = list(ingest.load_inputs()[0])
     rec = _record(pid, llm, len(videos), extra)
+    prev = _read(sid).get("run")
+    _add_pass(rec, prev if _resumable(prev, pid, extra["n"]) else None, videos, pid)
+    prior = {} if force else _prior(rec, pid, videos)          # a mixed run's answers from another provider: no call
+    todo = [v for v in videos if v not in prior]
 
     def finish(job):
         vs = job.get("videos") or {}
-        scored = sum(1 for v in vs.values() if v.get("state") == "done" and v.get("verdict"))
+        ok = [vid for vid, v in vs.items() if v.get("state") == "done" and v.get("verdict")]
+        for vid in ok:
+            _credit(rec, vid, force)
+        _close_pass(rec)
+        scored = len(ok) + len(prior)
         errors = sum(1 for v in vs.values() if v.get("state") == "error")
-        done = scored == len(videos) and errors == 0 and not job.get("finish_error")
-        _patch(sid, lambda s: s.__setitem__("run", dict(rec, finished_at=_now(), scored=scored, errors=errors,
-                                                        status="done" if done else "partial")))
-    prev = _read(sid).get("run")
+        done = scored == len(videos) and errors == 0 and not job.get("finish_error") and not job.get("stop_error")
+        final = dict(rec, finished_at=_now(), scored=scored, errors=errors, status="done" if done else "partial")
+        if job.get("stop_error"):                              # the job stopped: no further video was started
+            final.update(stop_error=job["stop_error"], resets_at=job.get("resets_at"))
+        _patch(sid, lambda s: s.__setitem__("run", final))
 
     def restore(s):
         s.pop("run", None) if prev is None else s.__setitem__("run", prev)
     _patch(sid, lambda s: s.__setitem__("run", rec))
     try:
-        started = jobs.start(videos, force=force, prompt_id=pid, on_finish=finish)
+        started = jobs.start(todo, force=force, prompt_id=pid, on_finish=finish)
     except BaseException:
         _patch(sid, restore)
         raise
@@ -287,8 +402,16 @@ def _set_session_llm(sid, llm):
     _patch(sid, lambda s: s.__setitem__("llm", {"provider": llm["provider"], "model": llm["model"]}))
 
 
+def _can_switch(run, pid, llm):
+    """An unfinished recorded run with the same prompt (id + text SHA-256) and the same model id on another provider:
+    run_for_session(allow_switch=True) resumes it in place as a mixed run."""
+    return (bool(run) and not run.get("inferred") and not _completed(run) and run.get("prompt_id") == pid
+            and run.get("prompt_sha256") == pv.get(pid)["sha256"] and run.get("model") == llm["model"]
+            and run.get("provider") != llm["provider"])
+
+
 def run_for_session(sid, prompt_id, provider, model, started_by=None, force=False, mode="full", cancel=None,
-                    progress=None, job_id=None):
+                    progress=None, job_id=None, allow_switch=False):
     """One full pipeline run of session `sid` with (prompt_id, provider, model), pinned to that session.
     Returns {"session_id", "created_child", "run"}: the session that was run (sid, or the new child) and its final
     run record (status "done", or "partial" when a video failed or the run was cancelled).
@@ -296,18 +419,28 @@ def run_for_session(sid, prompt_id, provider, model, started_by=None, force=Fals
     Same choice as Start pipeline, without asking:
       - no run yet                          -> runs in place, run 001;
       - unfinished run, same prompt + model -> resumes it in place (scored videos come from the cache);
-      - unfinished run, other prompt/model  -> a new child run (the unfinished run is left as it is);
+      - unfinished run, same prompt + model id, other provider, allow_switch=True
+                                            -> resumes it in place as a MIXED run (same n, a new pass on `provider`,
+                                               features copied across provider slugs, scores never copied; only
+                                               videos with no answer from any pass of the run call `provider`);
+      - unfinished run, other prompt/model  -> a new child run (the unfinished run is left as it is); also the
+                                               same-model provider switch when allow_switch is False (the default);
       - completed run                       -> a new child run (collection.ensure_for / add_run); vision features are
                                                copied only when provider + model equal those of the run it branches from.
     The run record carries mode and started_by / started_by_role ({"user_id", "role"} of who started the bulk job).
-    The session that runs is switched to (provider, model) in its session.json "llm"; the source of a child is not.
+    The session that runs is switched to (provider, model) in its session.json "llm" (for a mixed run: the latest
+    pass's); the source of a child is not. The open session (config.DATASET_ID, its session.json) is never changed.
+    Every record gets passes / video_provider / mixed (module docstring); a resume in place carries them over.
 
     cancel: optional zero-argument callable, checked before the run starts and before each video. Once it returns
     true no further video is started (the one in progress always finishes, its caches are kept); the record is
     written with status "partial" and cancelled=True, so the next run_for_session with the same setup resumes it.
     Cancelled before anything was written: returns None and creates nothing.
+    A STOP_ERRORS error (score_only.stop_error: dead key, no permission / credit, rate or usage limit, provider
+    unavailable) stops the run the same way: no further video starts, the record is "partial" with stop_error (the
+    exception name) and resets_at (RateLimited epoch seconds, else None). A 529 overloaded stays a per-video error.
     progress: optional callable(video_id, fields) with fields like {"state": "scoring"} / {"state": "done",
-    "verdict": ...} / {"state": "error", "error": ...}, for the caller's own status (e.g. a bulk job's snapshot).
+    "verdict": ...} / {"state": "error", "error": ...[, "stop_error", "resets_at"]}, for the caller's own status (e.g. a bulk job's snapshot).
     It is called pinned to the session that runs, so config.DATASET_ID there names it (sid or the new child).
     job_id: the bulk job running it, recorded on the run record as "job_id".
     """
@@ -323,9 +456,16 @@ def run_for_session(sid, prompt_id, provider, model, started_by=None, force=Fals
         return None
     with config.pinned(config.session_paths(sid)):            # ValueError for an unknown session
         _, run = _session_run(sid)
-    if run is None or (not _completed(run) and _same_setup(run, prompt_id, llm)):
-        target, created, extra = sid, False, {"n": (run or {}).get("n", 1), "started_by": started_by}
+    switch = allow_switch and _can_switch(run, prompt_id, llm)
+    if run is None or switch or (not _completed(run) and _same_setup(run, prompt_id, llm)):
+        n = (run or {}).get("n", 1)
+        target, created, extra = sid, False, {"n": n, "started_by": started_by}
         with config.pinned(config.session_paths(sid)):
+            if switch:
+                videos = list(ingest.load_inputs()[0])
+                extra["vision_reused"] = bool(_copy_features(run, llm, videos))
+            if _resumable(run, prompt_id, n):
+                extra["prev"] = run
             _set_session_llm(sid, llm)
     else:
         target, extra = _pinned_child(sid, run, prompt_id, llm, started_by)
@@ -359,28 +499,46 @@ def _run_pinned(sid, pid, llm, force, mode, extra, cancel, progress):
     """Record the run, process every video in this thread, then write the final record (always: never left running)."""
     note = progress or (lambda vid, fields: None)
     videos = list(ingest.load_inputs()[0])
-    rec = _record(pid, llm, len(videos), extra, mode)
+    rec = _add_pass(_record(pid, llm, len(videos), extra, mode), extra.get("prev"), videos, pid)
+    prior = {} if force else _prior(rec, pid, videos)          # answered on another provider of this run: no call
     _patch(sid, lambda s: s.__setitem__("run", rec))
     scored = errors = 0
     cancelled = False
+    stop = None                                                # (name, resets_at) of a STOP_ERRORS error
     try:
         for vid in videos:
             if cancel and cancel():
                 cancelled = True
                 break
             try:
-                pipeline.process(vid, force=force, progress=lambda step, vid=vid: note(vid, {"state": step}), prompt_id=pid)
-                verdict = (pipeline.load(vid, pv.stage(pid)) or {}).get("verdict")
+                if vid in prior:                               # read from the provider that scored it
+                    verdict = (pipeline.load(vid, pv.stage(pid), prior[vid]) or {}).get("verdict")
+                else:
+                    pipeline.process(vid, force=force, progress=lambda step, vid=vid: note(vid, {"state": step}),
+                                     prompt_id=pid)
+                    verdict = (pipeline.load(vid, pv.stage(pid)) or {}).get("verdict")
+                    if verdict:
+                        _credit(rec, vid, force)
                 scored += bool(verdict)
                 note(vid, {"state": "done", "verdict": verdict})
-            except Exception as e:                             # one bad video must not stop the rest
+            except Exception as e:                             # one bad video must not stop the rest...
                 errors += 1
-                note(vid, {"state": "error", "error": f"{type(e).__name__}: {e}"})
+                name = so.stop_error(e)
+                fields = {"state": "error", "error": f"{type(e).__name__}: {e}"}
+                if name:                                       # ...unless every further call would fail too
+                    stop = (name, getattr(e, "resets_at", None))
+                    fields.update(stop_error=name, resets_at=stop[1])
+                note(vid, fields)
+                if stop:
+                    break
     finally:
-        done = scored == len(videos) and errors == 0 and not cancelled
+        _close_pass(rec)
+        done = scored == len(videos) and errors == 0 and not cancelled and not stop
         final = dict(rec, finished_at=_now(), scored=scored, errors=errors, status="done" if done else "partial")
         if cancelled:
             final["cancelled"] = True
+        if stop:
+            final.update(stop_error=stop[0], resets_at=stop[1])
         _patch(sid, lambda s: s.__setitem__("run", final))
     return final
 

@@ -199,19 +199,23 @@ def run(run_missing=True, reviewers=None, prompt_id=None):
 
     pid = prompt_id or pv.active()
     version = pv.get(pid)                    # KeyError for an unknown id
+    rec = pipeline.recorded_run()            # a mixed run (FEAT-019) reads each video from the provider that scored it
+    stage = pv.stage(pid)
     rows, feat_totals = [], {}
     scored = stale = 0
     for vid in videos:
+        choice = pipeline.video_choice(vid, rec, stage)
         if run_missing:
-            pipeline.process(vid, prompt_id=prompt_id)
+            if choice == config.llm_choice() or pipeline.stage_path(vid, stage, rec) is None:
+                pipeline.process(vid, prompt_id=prompt_id)       # never re-scores another pass's answer
             p5 = pipeline.run_p5(vid)
         else:
-            p5 = pipeline.load(vid, "score_p5")
-        p6 = pipeline.load(vid, pv.stage(pid))
+            p5 = pipeline.load(vid, "score_p5")  # P5 is the baseline on the session's model, never part of a run's passes
+        p6 = pipeline.load(vid, stage, choice)
         if p6:
             scored += 1
             stale += p6.get("prompt_sha256") not in (None, version["sha256"])    # made from another text under this id
-        feats = pipeline.load(vid, "features")
+        feats = pipeline.load_run(vid, "features", rec)
 
         expected = scoring.normalise_verdict((gt.get(vid) or {}).get("expected_verdict"))
         expected_mm = scoring.normalise_verdict(
@@ -240,6 +244,8 @@ def run(run_missing=True, reviewers=None, prompt_id=None):
             "cac_call": _cac_call(gt.get(vid)),
             "cac": num((gt.get(vid) or {}).get("cac")),
             "manual": {m["reviewer"]: m.get("decision") for m in manual if m["video_id"] == vid},
+            "provider": choice["provider"] if p6 else None,     # who produced the P6 answer (None: not scored)
+            "model": choice["model"] if p6 else None,
         })
 
     def _recall(scored, col, truth):
@@ -278,9 +284,12 @@ def run(run_missing=True, reviewers=None, prompt_id=None):
         "pipeline_timing": pipeline_timing(list(videos), manual),
         "classification": classification(rows, manual),
         "reviewers": {"all": names, "selected": picked},
-        "llm": config.llm_choice(),          # the provider + model whose P5/P6 answers were evaluated
+        "llm": config.llm_choice(),          # the provider + model whose P5 answers (and unmixed P6 answers) were evaluated
+        # a mixed run (same model id, passes on more than one provider): each P6 row's "provider" says who scored it
+        "mixed": bool(rec.get("mixed")) and rec.get("prompt_id") == pid,
+        "providers": sorted({r["provider"] for r in rows if r["provider"]}),
         "prompt": pid,                       # the P6-family version in the "P6" rows
-        # an answer cache holds one version on one model, so a mix cannot happen; what can differ is coverage
+        # an answer cache holds one version on one model; what can differ is coverage
         "prompt_info": {"id": pid, "scored": scored, "videos": len(videos), "other_text": stale,
                         "active": pv.active()},
     }

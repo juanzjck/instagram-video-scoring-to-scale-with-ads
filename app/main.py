@@ -115,6 +115,14 @@ class BulkStart(BaseModel):
 
 class BulkResume(BaseModel):
     confirm: bool = False
+    provider: Optional[str] = None     # default: the job's; same model id on another provider -> mixed (FEAT-019)
+    model: Optional[str] = None        # default: the job's (a resume cannot change the model id)
+
+
+class RunResume(BaseModel):
+    provider: Optional[str] = None     # default: the run's (latest pass); claude_code = this machine, anthropic = paid API
+    model: Optional[str] = None        # default: the run's model id (same id on another provider -> mixed run)
+    confirm: bool = False              # required for paid providers (anthropic, openai, gemini)
 
 
 class NewCollection(BaseModel):
@@ -642,7 +650,7 @@ def tester_decision(session_id: str, video_id: str, body: BlindDecision,
     _scan_notes(body.note)
     with config.pinned(_tester_paths(session_id, user)):
         _check(video_id)
-        s = pipeline.load(video_id, pipeline.active_stage()) or {}
+        s = pipeline.load_run(video_id, pipeline.active_stage()) or {}   # a mixed run: from the provider that scored it
         record = {
             "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "video_id": video_id,
@@ -1050,7 +1058,7 @@ def submit_blind_decision(token: str, video_id: str, body: BlindDecision):
         if guard.scan(body.note):
             raise HTTPException(422, "Review note contains blocked injection patterns")
 
-    s = pipeline.load(video_id, pipeline.active_stage()) or {}
+    s = pipeline.load_run(video_id, pipeline.active_stage()) or {}   # a mixed run: from the provider that scored it
     record = {
         "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "video_id": video_id,
@@ -1320,10 +1328,12 @@ def bulk_plan(session_ids: list[str] = Query(default=[]), prompt_id: str = "", p
 
 @app.get("/api/bulk")
 def bulk_jobs(_admin: auth.User = Depends(auth.require_admin)):
-    """Every bulk job, newest first: {job_id, status, settings, created_at, finished_at, runs_total, runs_done}."""
+    """Every bulk job, newest first: {job_id, status, settings, created_at, finished_at, cancelled, stop_error,
+    resets_at (epoch s of a RateLimited reset, else None), interrupted_at, mixed, origin, runs_total, runs_done}."""
     return [{"job_id": j["job_id"], "status": j.get("status"), "settings": j.get("settings"),
              "created_at": j.get("created_at"), "finished_at": j.get("finished_at"),
-             "cancelled": j.get("cancelled"), "stop_error": j.get("stop_error"),
+             "cancelled": j.get("cancelled"), "stop_error": j.get("stop_error"), "resets_at": j.get("resets_at"),
+             "interrupted_at": j.get("interrupted_at"), "mixed": bool(j.get("mixed")), "origin": j.get("origin"),
              "runs_total": len(j.get("sessions") or {}),
              "runs_done": sum(1 for e in (j.get("sessions") or {}).values() if e.get("status") == "done")}
             for j in jobs.list_jobs()]
@@ -1381,23 +1391,60 @@ def bulk_job(job_id: str, _admin: auth.User = Depends(auth.require_admin)):
     return job
 
 
+def _resume_plan(call):
+    """A resume preview, HTTP-mapped: 404 unknown job / session, 409 no recorded run, 422 unusable settings."""
+    try:
+        return call()
+    except KeyError as e:
+        raise HTTPException(404, f"unknown job or session {e.args[0]!r}") from None
+    except jobs.BulkConflict as e:
+        raise HTTPException(409, {"message": str(e), "code": "no_run"}) from e
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+def _resume_gate(plan, confirm):
+    """409 unless the resume may start now (complete, running, busy, model_changed, missing features, paid without
+    confirm: _bulk_gate), then the free key check (llm.check_key) BEFORE the job takes the one-job slot: 422
+    key_rejected with the reason. No model call is made by any refusal."""
+    codes = {b["code"]: b for b in plan["blocking"]}
+    for code in ("complete", "running", "busy", "model_changed"):
+        if code in codes:
+            raise HTTPException(409, {"message": codes[code]["message"], "code": code, "preview": plan})
+    _bulk_gate(plan, confirm, "resume")
+    why = llm.check_key(plan["settings"]["provider"], plan["settings"]["model"])
+    if why:
+        raise HTTPException(422, {"message": why, "code": "key_rejected", "preview": plan})
+
+
+@app.get("/api/bulk/{job_id}/resume/plan")
+def bulk_resume_plan(job_id: str, provider: Optional[str] = None, model: Optional[str] = None,
+                     _admin: auth.User = Depends(auth.require_admin)):
+    """What POST /api/bulk/{job_id}/resume would do with provider / model (default the job's): {kind: "bulk", job_id,
+    action: resume|mixed|child, calls: {vision, scoring, total}, paid, confirm_required, execution_mode, confirm_text,
+    blocking: [{code, message, ...}], can_start, settings, sessions}. No model call, nothing written. 404 / 422."""
+    return _resume_plan(lambda: jobs.bulk_resume_plan(job_id, provider, model))
+
+
 @app.post("/api/bulk/{job_id}/resume")
 def bulk_resume(job_id: str, body: Optional[BulkResume] = None, admin: auth.User = Depends(auth.require_admin)):
     """Run a partial job again: done sessions are skipped, score_only skips answered videos, a full run resumes its own
-    run (cached videos make no call). 404 unknown job; 422 its prompt / provider is no longer usable; 409 complete,
-    running, a job is running, missing features, or a paid provider without confirm (with preview)."""
+    run (cached videos make no call). body.provider / model (default the job's) switch the provider for the same model
+    id: full runs become mixed runs, score-only lines record their provider. 404 unknown job; 422 its prompt / provider
+    is no longer usable or the key is rejected (code key_rejected, checked before the slot is taken); 409 complete,
+    running, a job is running, model_changed, missing features, or a paid provider without confirm (with preview).
+    Nothing ever resumes on its own."""
+    body = body or BulkResume()
     try:
         job = jobs.read_job(job_id)
     except KeyError:
         raise HTTPException(404, f"unknown bulk job {job_id!r}") from None
-    s = job["settings"]
     if job.get("status") == "done":
         raise HTTPException(409, {"message": f"{job_id} is complete; start a new job", "code": "complete"})
-    todo = [sid for sid in s["session_ids"] if (job["sessions"].get(sid) or {}).get("status") != "done"]
-    plan = _bulk_plan(todo or s["session_ids"], s["prompt_id"], s["provider"], s["model"], s["mode"])
-    _bulk_gate(plan, (body or BulkResume()).confirm, "resume")
+    plan = _resume_plan(lambda: jobs.bulk_resume_plan(job_id, body.provider, body.model))
+    _resume_gate(plan, body.confirm)
     try:
-        out = jobs.resume_bulk(job_id, started_by=_by(admin))
+        out = jobs.resume_bulk(job_id, started_by=_by(admin), provider=body.provider, model=body.model)
     except jobs.BulkMissingFeatures as e:
         raise HTTPException(409, {"message": str(e), "code": "missing_features", "missing": e.missing}) from e
     except jobs.BulkConflict as e:
@@ -1407,6 +1454,49 @@ def bulk_resume(job_id: str, body: Optional[BulkResume] = None, admin: auth.User
     if out is False:
         raise HTTPException(409, {"message": "a job is running; wait for it to finish", "code": "busy"})
     return {"job_id": job_id, "job": out, "status": jobs.snapshot()}
+
+
+# ---------------------------------------------------------------- stopped runs (FEAT-019, admin only)
+
+@app.get("/api/admin/stopped")
+def admin_stopped(_admin: auth.User = Depends(auth.require_admin)):
+    """Every stopped run, newest first (read only; writes nothing, resumes nothing): partial bulk jobs and partial
+    recorded session runs incl. collection runs. [{kind: "bulk"|"run", id, session_id, job_id, name, collection
+    ({id, name, index} | null), prompt_id, provider, model, mixed, scored, videos, reason: cancelled|interrupted|
+    stop_error|errors, stop_error, resets_at (epoch s | null), updated_at, mode, origin, run_n (run) | session_ids
+    (bulk)}]"""
+    return jobs.stopped()
+
+
+@app.get("/api/admin/runs/{session_id}/resume/plan")
+def admin_run_resume_plan(session_id: str, provider: Optional[str] = None, model: Optional[str] = None,
+                          _admin: auth.User = Depends(auth.require_admin)):
+    """What POST /api/admin/runs/{session_id}/resume would do: {kind: "run", session_id, run_n, run_status, action:
+    resume|mixed|child, calls: {vision, scoring, total}, paid, confirm_required, execution_mode, confirm_text, blocking,
+    can_start, settings, sessions}. No model call, nothing written. 404 unknown session, 409 no recorded run, 422."""
+    return _resume_plan(lambda: jobs.run_resume_plan(session_id, provider, model))
+
+
+@app.post("/api/admin/runs/{session_id}/resume")
+def admin_run_resume(session_id: str, body: Optional[RunResume] = None, admin: auth.User = Depends(auth.require_admin)):
+    """Resume a session's stopped run (manual only) inside a one-session bulk-style job (origin "run_resume") in the
+    one-job slot, in the background; poll GET /api/pipeline/status. The run is resumed pinned to its session
+    (runs.run_for_session(allow_switch=True)): same provider -> resume, same model id on another provider -> the same
+    run marked mixed, another model id -> a new child run. The open session is never changed.
+    404 unknown session; 409 no_run / complete / running / busy / paid without confirm (confirm_required, preview);
+    422 bad settings or key_rejected (free key check before the slot is taken). Returns {job_id, job, plan, status}."""
+    body = body or RunResume()
+    plan = _resume_plan(lambda: jobs.run_resume_plan(session_id, body.provider, body.model))
+    _resume_gate(plan, body.confirm)
+    st = plan["settings"]
+    try:
+        job = jobs.start_bulk([session_id], st["prompt_id"], st["provider"], st["model"], "full",
+                              started_by=_by(admin), allow_switch=True, origin="run_resume")
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    if job is False:
+        raise HTTPException(409, {"message": "a job is running; wait for it to finish", "code": "busy"})
+    return {"job_id": job["job_id"], "job": job, "plan": plan, "status": jobs.snapshot()}
 
 
 @app.get("/api/health")
@@ -1427,12 +1517,15 @@ def list_videos(prompt: Optional[str] = None,
         prompt = _run_prompt(prompt) or runs.view_prompt()
     decided = {d["video_id"] for d in evaluate.read_decisions()}
     stage = pipeline.pv.stage(prompt) if prompt else pipeline.active_stage()
+    rec = pipeline.recorded_run()            # a mixed run (FEAT-019): each video from the provider that scored it
     out = []
     for vid, row in ingest.load_inputs()[0].items():
-        s = pipeline.load(vid, stage) or {}
+        choice = pipeline.video_choice(vid, rec, stage)
+        s = pipeline.load(vid, stage, choice) or {}
         out.append({"video_id": vid, "brand": row.get("brand"), "creator": row.get("handle"),
                     "caption": row.get("caption"), "verdict": s.get("verdict"),
                     "score": s.get("score"), "decided": vid in decided,
+                    "provider": choice["provider"] if s else None, "mixed": bool(rec.get("mixed")),
                     "prompt_id": prompt or pipeline.pv.active(), "active_prompt": pipeline.pv.active(),
                     **pipeline.status(vid, prompt)})
     return out
@@ -1600,7 +1693,7 @@ def _decide(video_id: str, body: Decision, current_user: Optional[auth.User]):
     if body.action == "override" and not body.note.strip():
         raise HTTPException(422, "override needs a note explaining why")
 
-    s = pipeline.load(video_id, pipeline.active_stage()) or {}
+    s = pipeline.load_run(video_id, pipeline.active_stage()) or {}   # a mixed run: from the provider that scored it
     human = {"scale": "SCALE", "do_not_scale": "DO_NOT_SCALE"}.get(body.action, body.override_verdict)
     record = {
         "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),

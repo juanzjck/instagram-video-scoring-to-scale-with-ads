@@ -25,11 +25,22 @@ from . import prompt_versions as pv
 
 BULK = "_bulk"
 ANSWERS = "answers.jsonl"
-# Every further call would fail too: the runner stops starting new ones.
-STOP_ERRORS = ("RateLimited", "RateLimitError", "ProviderUnavailable", "VisionUnsupported")
+# Every further call would fail too: the runner stops starting new ones. llm maps Anthropic 401 / 403 / no credit
+# to ProviderAuthError and 429 to RateLimited; the raw SDK names cover other providers (openai uses the same ones).
+# A 529 overloaded (OverloadedError) or other 5xx is not here: it is a per-video error and the run goes on.
+STOP_ERRORS = ("RateLimited", "RateLimitError", "ProviderUnavailable", "ProviderAuthError", "VisionUnsupported",
+               "AuthenticationError", "PermissionDeniedError")
 SETTINGS = ("prompt_id", "prompt_sha256", "provider", "model")
 _FIELDS = ("score", "score_low", "score_high", "confidence", "rule_override", "rule_hits", "reasons", "usage",
            "raw_output")
+
+
+def stop_error(e):
+    """The STOP_ERRORS name of exception `e` (every further call would fail too), or None for a per-video error."""
+    name = type(e).__name__
+    if name in STOP_ERRORS or isinstance(e, (llm.ProviderUnavailable, llm.VisionUnsupported, llm.RateLimited)):
+        return name
+    return None
 
 
 class ScoreOnlyError(ValueError):
@@ -178,7 +189,8 @@ def done_videos(job_id, session_id):
     return {v for v, a in latest(read_answers(answers_path(job_id, session_id))).items() if a.get("status") == "done"}
 
 
-def score_session(job_id, session_id, prompt_id, provider, model=None, video_ids=None, should_stop=None, on_video=None):
+def score_session(job_id, session_id, prompt_id, provider, model=None, video_ids=None, should_stop=None, on_video=None,
+                  allow_switch=False):
     """Score one session's videos with one P6-family prompt on (provider, model), appending to its answers.jsonl.
 
     Never switches the open session (config.pinned) and never writes under the session folder. Videos already
@@ -186,16 +198,21 @@ def score_session(job_id, session_id, prompt_id, provider, model=None, video_ids
     session, no videos, answers file made with other settings) or MissingFeatures. A failed call is recorded and
     the next video goes on; an error named in STOP_ERRORS (rate / usage limit, provider unavailable) stops new
     calls. should_stop() is checked between videos (cancel); on_video(video_id, record) after each call.
+    allow_switch (a bulk job resumed on another provider, FEAT-019): the answers file may hold lines of another
+    provider with the same prompt (id + text) and model id; every line records its own provider. Videos lacking
+    same-model features for THIS provider still raise MissingFeatures (nothing is copied: score-only never writes
+    under a session folder).
 
     Returns {"session_id", "path", "planned", "made", "done", "errors", "skipped", "stopped", "stop_error",
-    "cancelled"}; "stopped" is True when a STOP_ERRORS error or a cancel ended it early.
+    "resets_at", "cancelled"}; "stopped" is True when a STOP_ERRORS error or a cancel ended it early; resets_at is
+    the RateLimited reset time (epoch seconds) when known, else None.
     """
     v = prompt_version(prompt_id)
     choice = llm_choice(provider, model)
     path = answers_path(job_id, session_id)
     settings = {"prompt_id": prompt_id, "prompt_sha256": v["sha256"], **choice}
     old = read_answers(path)
-    other = sorted({k for a in old for k in SETTINGS if a.get(k) != settings[k]})
+    other = sorted({k for a in old for k in SETTINGS if a.get(k) != settings[k] and not (allow_switch and k == "provider")})
     if other:
         raise ScoreOnlyError(f"{path} was scored with another {', '.join(other)}; use another job")
     with config.pinned(session_paths(session_id)):
@@ -212,7 +229,8 @@ def score_session(job_id, session_id, prompt_id, provider, model=None, video_ids
         todo = [x for x in videos if x not in done]
         inputs = build_inputs(todo, choice, session_id=session_id)     # MissingFeatures before any call
         res = {"session_id": session_id, "path": str(path), "planned": len(todo), "made": 0, "done": 0, "errors": 0,
-               "skipped": len(videos) - len(todo), "stopped": False, "stop_error": None, "cancelled": False}
+               "skipped": len(videos) - len(todo), "stopped": False, "stop_error": None, "resets_at": None,
+               "cancelled": False}
         for vid in todo:
             if should_stop and should_stop():
                 res.update(stopped=True, cancelled=True)
@@ -229,8 +247,8 @@ def score_session(job_id, session_id, prompt_id, provider, model=None, video_ids
                 name = type(e).__name__
                 rec.update(status="error", error=f"{name}: {e}", model_verdict=None, final_verdict=None)
                 res["errors"] += 1
-                if name in STOP_ERRORS or isinstance(e, (llm.ProviderUnavailable, llm.VisionUnsupported)):
-                    res.update(stopped=True, stop_error=name)
+                if stop_error(e):
+                    res.update(stopped=True, stop_error=name, resets_at=getattr(e, "resets_at", None))
             _append(path, rec)
             res["made"] += 1
             if on_video:
@@ -257,8 +275,10 @@ def evaluate_answers(job_id, session_id):
     no answered video has a key; missing values stay None."""
     answers = {x: a for x, a in latest(read_answers(answers_path(job_id, session_id))).items() if a.get("status") == "done"}
     verdicts = {x: a.get("final_verdict") for x, a in answers.items()}
+    providers = sorted({a.get("provider") for a in answers.values() if a.get("provider")})
     out = {"session_id": session_id, "answered": len(answers), "ground_truth_locked": _gt_locked(session_id),
-           "metrics": None, "why": None,
+           "metrics": None, "why": None, "mixed": len(providers) > 1, "providers": providers,
+           "video_provider": {x: a.get("provider") for x, a in answers.items()},     # who answered each video
            "videos": {x: {"model_verdict": a.get("model_verdict"), "final_verdict": a.get("final_verdict"),
                           "score": a.get("score"), "rule_override": a.get("rule_override")} for x, a in answers.items()}}
     if not out["ground_truth_locked"]:
