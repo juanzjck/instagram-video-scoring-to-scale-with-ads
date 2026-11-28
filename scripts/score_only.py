@@ -84,10 +84,10 @@ def _prompt(prompt_id):
         raise SystemExit(f"--prompt: {e}")
 
 
-def build_inputs(videos, choice, with_p5):
+def build_inputs(videos, choice, with_p5, reuse_vision=False):
     """Per video: the row (for the rule guard), the exact P6 (and P5) prompt input, and the guard's flags."""
     try:
-        return core.build_inputs(videos, choice, with_p5)
+        return core.build_inputs(videos, choice, with_p5, reuse_vision=reuse_vision)
     except core.MissingFeatures as e:
         raise SystemExit(f"no cached preprocess / vision features for {choice['provider']} / {choice['model']} in the "
                          f"source for {', '.join(e.videos)}: run the pipeline (or run_collection_test.py) on it first")
@@ -113,7 +113,7 @@ def _call(kind, prompt_id, v, inp, choice):
     return core.score_input(prompt_id, v, inp, choice, kind)
 
 
-def score_all(folder, tasks, inputs, prompt_id, v, choice, concurrency):
+def score_all(folder, tasks, inputs, prompt_id, v, choice, concurrency, reuse_vision=False):
     """Run (run, kind, video) tasks, `concurrency` at a time, appending one line per call. Returns
     (calls made, stopped on a limit)."""
     lock, stop, made = threading.Lock(), threading.Event(), [0]
@@ -129,6 +129,8 @@ def score_all(folder, tasks, inputs, prompt_id, v, choice, concurrency):
         rec = {"run": run, "kind": kind, "video": vid, "at": _now(),
                "prompt_id": prompt_id if kind == "p6" else pv.BASELINE,
                "input_sha256": _sha(inputs[vid][kind]), "injection_flags": inputs[vid]["injection_flags"]}
+        if reuse_vision and kind == "p6":
+            rec["features_provider"] = inputs[vid]["features_provider"]
         try:
             out = _call(kind, prompt_id, v, inputs[vid], choice)
             rec.update(status="done", error=None, rate_limited=False,
@@ -287,7 +289,8 @@ def _setup(args):
 
 def run(args):
     choice, v, videos, p5, name = _setup(args)
-    inputs = build_inputs(videos, choice, args.with_p5)
+    reuse_vision = bool(getattr(args, "reuse_vision", False))
+    inputs = build_inputs(videos, choice, args.with_p5, reuse_vision=reuse_vision)
     rec = collection.find(name, args.source)
     if rec is not None and not (collection.folder(rec["id"]) / META).is_file() and (
             (collection.folder(rec["id"]) / "test_summary.json").is_file() or collection.run_ids(rec)):
@@ -315,7 +318,7 @@ def run(args):
     print(f"{rec['id']}: {meta['runs']} runs x {len(videos)} videos, {len(todo)} calls to make, "
           f"concurrency {args.concurrency}", flush=True)
     t0 = time.perf_counter()
-    made, stopped = score_all(folder, todo, inputs, args.prompt, v, choice, args.concurrency)
+    made, stopped = score_all(folder, todo, inputs, args.prompt, v, choice, args.concurrency, reuse_vision=reuse_vision)
     meta.setdefault("batches", []).append({"at": _now(), "calls": made, "planned": len(todo),
                                            "concurrency": args.concurrency,
                                            "elapsed_s": round(time.perf_counter() - t0, 1), "stopped_on_limit": stopped})
@@ -336,6 +339,8 @@ def main(argv=None):
     g.add_argument("--with-p5", action="store_true", help="score P5 fresh, same runs")
     ap.add_argument("--name", default=None, help="collection name; an existing one is resumed")
     ap.add_argument("--report-only", action="store_true", help="rebuild the report from answers.jsonl, call nothing")
+    ap.add_argument("--reuse-vision", action="store_true",
+                    help="reuse same-model vision features cached under another provider (read-only)")
     args = ap.parse_args(argv)
     args.model = args.model or config.DEFAULT_MODELS.get(args.provider)
     if args.runs < 1:

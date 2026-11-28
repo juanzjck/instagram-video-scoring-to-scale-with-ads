@@ -149,11 +149,11 @@ class BulkConflict(Exception):
 
 
 class BulkMissingFeatures(BulkConflict):
-    """Score-only over sessions lacking cached features for the chosen provider + model. .missing: {sid: [video ids]}."""
+    """Score-only over sessions lacking cached same-model features (or preprocess) under any provider. .missing: {sid: [video ids]}."""
 
     def __init__(self, missing):
         self.missing = missing
-        super().__init__("no cached vision features for the chosen provider + model in "
+        super().__init__("no cached vision features for the chosen model in "
                          + "; ".join(f"{sid}: {', '.join(v)}" for sid, v in missing.items())
                          + ". Run the full pipeline on them first (score-only never calls vision).")
 
@@ -238,11 +238,19 @@ def check_bulk(session_ids, prompt_id, provider, model=None, mode="full"):
             "model": model, "mode": mode, "videos": videos}
 
 
-def _missing_features(settings, sids=None):
-    """{sid: [video ids]} of the sessions (default all) lacking cached features for the settings' provider + model."""
+def _job_prefer(job):
+    """Earlier pass providers of `job` (plus settings.provider), in pass order, to break ties when reusing features."""
+    passes = [x.get("provider") for x in job.get("passes") or [] if x.get("provider")]
+    s_prov = (job.get("settings") or {}).get("provider")
+    return tuple(dict.fromkeys(passes + ([s_prov] if s_prov else [])))
+
+
+def _missing_features(settings, sids=None, prefer=()):
+    """{sid: [video ids]} of the sessions (default all) lacking cached features for the settings' model under ANY
+    provider (or lacking preprocess.json)."""
     out = {}
     for sid in sids if sids is not None else settings["session_ids"]:
-        miss = so.missing_features(sid, settings["provider"], settings["model"])
+        miss = so.missing_features(sid, settings["provider"], settings["model"], prefer=prefer)
         if miss:
             out[sid] = miss
     return out
@@ -289,13 +297,15 @@ def _plan_full(sid, settings, allow_switch=False):
     return out
 
 
-def _confirm_text(settings, calls, disk, paid):
+def _confirm_text(settings, calls, disk, paid, reused_from=()):
     n = len(settings["session_ids"])
     what = f"{settings['prompt_id']} on {settings['provider']} / {settings['model']}"
     mode = "Full runs (vision + scoring, one new run per session)" if settings["mode"] == "full" \
         else "Score-only (scoring on cached features, no session copies)"
     text = (f"{mode} over {n} session{'s' if n != 1 else ''} with {what}: about {calls['total']} model calls "
             f"({calls['vision']} vision, {calls['scoring']} scoring).")
+    if reused_from:
+        text += f" Vision reused from {', '.join(reused_from)} (same model id, read-only)."
     if disk:
         text += f" New child runs copy about {disk / 1e6:.1f} MB."
     if paid:
@@ -314,22 +324,27 @@ def bulk_plan(session_ids, prompt_id, provider, model=None, mode="full"):
         missing = _missing_features(settings)
         for sid in settings["session_ids"]:
             n = st["videos"][sid]
+            miss = missing.get(sid, [])
+            reused_from = so.inspect_features(sid, provider, settings["model"])["reused_from"]
             sessions.append({"session_id": sid, "videos": n, "action": "score_only", "vision_calls": 0,
-                             "scoring_calls": n - len(missing.get(sid, [])), "vision_reused": True,
-                             "disk_bytes": 0, "missing_features": missing.get(sid, [])})
+                             "scoring_calls": n - len(miss), "vision_reused": True,
+                             "vision_reused_from": reused_from,
+                             "disk_bytes": 0, "missing_features": miss})
             if sid in missing:
-                blocking.append({"code": "missing_features", "session_id": sid, "videos": missing[sid],
-                                 "message": f"{sid}: no cached vision features for {provider} / {settings['model']} "
-                                            f"for {', '.join(missing[sid])}"})
+                blocking.append({"code": "missing_features", "session_id": sid, "videos": miss,
+                                 "message": f"{sid}: no cached vision features for model {settings['model']} "
+                                            f"(any provider) for {', '.join(miss)}"})
     if running():
         blocking.append({"code": "busy", "message": "a job is running; wait for it to finish"})
     calls = {"vision": sum(x["vision_calls"] for x in sessions), "scoring": sum(x["scoring_calls"] for x in sessions)}
     calls["total"] = calls["vision"] + calls["scoring"]
     disk = sum(x["disk_bytes"] for x in sessions)
     paid = provider in PAID_PROVIDERS
+    reused = sorted({p for x in sessions for p in (x.get("vision_reused_from") or [])}) if mode == "score_only" else ()
     return {"settings": settings, "sessions": sessions, "calls": calls, "disk_bytes": disk, "paid": paid,
             "confirm_required": paid, "execution_mode": config.execution_mode(provider),
-            "confirm_text": _confirm_text(settings, calls, disk, paid), "blocking": blocking, "can_start": not blocking}
+            "confirm_text": _confirm_text(settings, calls, disk, paid, reused), "blocking": blocking,
+            "can_start": not blocking}
 
 
 # ---- resume previews and the stopped list (FEAT-019)
@@ -355,6 +370,9 @@ def _resume_shape(settings, sessions, blocking, kind, **extra):
         text += " Same model id on another provider: the run is kept and marked mixed, each video keeps its provider."
     if action == "child":
         text += " Another model (or a completed run): a new child run scores every video again."
+    reused = sorted({p for x in sessions for p in (x.get("vision_reused_from") or [])})
+    if settings.get("mode") == "score_only" and reused:
+        text += f" Vision reused from {', '.join(reused)} (same model id, read-only)."
     if paid:
         text += f" {settings['provider']} is a paid API: these calls are billed. Confirm to resume."
     return {"kind": kind, **extra, "action": action, "settings": settings, "sessions": sessions, "calls": calls,
@@ -499,18 +517,24 @@ def bulk_resume_plan(job_id, provider=None, model=None):
             sessions.append(_plan_full(target, settings, allow_switch=switch) | {"session_id": sid,
                                                                                   "target_session": target})
     else:
-        missing = _missing_features(settings, todo)
+        prefer = _job_prefer(job)
+        missing = _missing_features(settings, todo, prefer=prefer)
         for sid in todo:
             n = st["videos"][sid]
             done = so.done_videos(job_id, sid)
+            unanswered = [v for v in _session_videos(sid) if v not in done]
+            reused_from = so.inspect_features(sid, provider, settings["model"], video_ids=unanswered,
+                                              prefer=prefer)["reused_from"]
+            miss = missing.get(sid, [])
             sessions.append({"session_id": sid, "videos": n, "action": "mixed" if provider != s["provider"] else "resume",
-                             "vision_calls": 0, "scoring_calls": n - len(done) - len(set(missing.get(sid, [])) - done),
-                             "vision_reused": True, "disk_bytes": 0, "missing_features": missing.get(sid, [])})
+                             "vision_calls": 0, "scoring_calls": n - len(done) - len(set(miss) - done),
+                             "vision_reused": True, "vision_reused_from": reused_from,
+                             "disk_bytes": 0, "missing_features": miss})
             if sid in missing:
-                blocking.append({"code": "missing_features", "session_id": sid, "videos": missing[sid],
-                                 "message": f"{sid}: no cached vision features for {provider} / {settings['model']} "
-                                            f"for {', '.join(missing[sid])} (score-only never calls vision or copies "
-                                            f"features; resume a full run on it first)"})
+                blocking.append({"code": "missing_features", "session_id": sid, "videos": miss,
+                                 "message": f"{sid}: no cached vision features for model {settings['model']} "
+                                            f"(any provider) for {', '.join(miss)} (score-only never calls vision or "
+                                            f"copies features; resume a full run on it first)"})
     return _resume_shape(settings, sessions, blocking, "bulk", job_id=job_id)
 
 
@@ -673,7 +697,7 @@ def _bulk_score(job, sid, ent):
     def on_video(vid, rec):
         _on_video(ent, vid, rec.get("status"), rec.get("error"), rec.get("final_verdict"))
     res = so.score_session(job["job_id"], sid, s["prompt_id"], s["provider"], s["model"], should_stop=_should_stop,
-                           on_video=on_video, allow_switch=bool(job.get("allow_switch")))
+                           on_video=on_video, allow_switch=bool(job.get("allow_switch")), prefer=_job_prefer(job))
     if res["stop_error"]:
         _ctl.update(stop_error=res["stop_error"], resets_at=res.get("resets_at"))
     done = so.done_videos(job["job_id"], sid)
@@ -681,6 +705,9 @@ def _bulk_score(job, sid, ent):
     ent.update(target_session=sid, created_child=False, videos=n, done=len(done), done_videos=sorted(done),
                answers_path=str(so.answers_path(job["job_id"], sid).relative_to(config.UPLOADS)),
                status="done" if len(done) == n else "partial")
+    reused_from = sorted(set((ent.get("vision_reused_from") or []) + (res.get("vision_reused_from") or [])))
+    if reused_from:
+        ent["vision_reused_from"] = reused_from
 
 
 def _bulk_run(started_by):
@@ -746,9 +773,9 @@ def _launch(job, settings_videos, started_by, background):
     return copy.deepcopy(job)
 
 
-def _require_features(settings, sids):
+def _require_features(settings, sids, prefer=()):
     if settings["mode"] == "score_only":
-        missing = _missing_features(settings, sids)
+        missing = _missing_features(settings, sids, prefer=prefer)
         if missing:
             raise BulkMissingFeatures(missing)
 
@@ -809,7 +836,7 @@ def resume_bulk(job_id, started_by=None, background=True, provider=None, model=N
         raise ValueError(f"prompt {s['prompt_id']} changed since the job started")
     new = dict(s, provider=provider, model=st["model"])
     todo = [sid for sid in s["session_ids"] if job["sessions"][sid]["status"] != "done"]
-    _require_features(new, todo)
+    _require_features(new, todo, prefer=_job_prefer(job))
     if running():
         return False
     now = _now()

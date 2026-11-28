@@ -1309,7 +1309,7 @@ def _bulk_gate(plan, confirm, what="start"):
         raise HTTPException(409, {"message": "a job is running; wait for it to finish", "code": "busy"})
     missing = {b["session_id"]: b["videos"] for b in plan["blocking"] if b["code"] == "missing_features"}
     if missing:
-        raise HTTPException(409, {"message": "score-only needs cached vision features for the chosen provider + model; "
+        raise HTTPException(409, {"message": "score-only needs cached vision features for the chosen model; "
                                              "run the full pipeline on these first", "code": "missing_features",
                                   "missing": missing})
     if plan["confirm_required"] and not confirm:

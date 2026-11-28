@@ -316,8 +316,13 @@ plus the model (default: the run's). The preview (`GET /api/admin/runs/{sid}/res
   scored it and label the run *mixed*; the per-provider comparison (`aggregate_by_llm`) leaves mixed runs out.
 - **new child run**: a different model id (a bulk job, being one model, refuses it with `model_changed`).
 
-Score-only bulk jobs can switch provider only when the new provider has same-model vision features (else 409
-`missing_features`; resume a full run with the switch first). A paid resume needs a confirm (409
+Score-only bulk jobs (new starts and provider-switched resumes) read same-model vision features from the chosen
+provider's folder first and otherwise reuse same-model `features.json` cached under another provider (read-only:
+nothing is copied or written under the session folder; each `answers.jsonl` line records `features_provider`, and
+the plan / `job.json` session entries record `vision_reused_from`). Different model ids are never reused; if no
+provider has same-model features (or `preprocess.json` is missing), start/resume is refused with 409
+`missing_features` (run a full run first). `scripts/score_only.py` keeps strict per-provider lookup unless
+`--reuse-vision` is passed. A paid resume needs a confirm (409
 `confirm_required` with the preview, zero calls) and passes a free key check (`llm.check_key`, `models.list`)
 before it takes the one-job slot (422 `key_rejected`). A dead key (401), missing permission (403), "credit balance"
 error or rate limit / usage limit (`llm.ProviderAuthError`, `llm.RateLimited`) stops a bulk job, a single-session

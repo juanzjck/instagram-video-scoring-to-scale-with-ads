@@ -368,11 +368,12 @@ def test_score_only_resume_records_provider_per_line(env, cc):              # no
 
 
 def test_score_only_switch_missing_features_behaviour(env, cc):             # noqa: F811
-    """Chosen behaviour: 409 missing_features listing the videos, nothing copied, zero calls. Score-only never
-    writes under a session folder and never computes vision; a full mixed resume (which copies features across
-    provider slugs of the same model) is the way to get them."""
+    """409 missing_features when NO provider has same-model features (nothing copied, zero calls). Score-only never
+    writes under a session folder and never computes vision."""
     jid = _cancelled_job(env, (S1,))
     env.msgs.calls.clear()
+    for v in VIDEOS:
+        (_slug_dir(S1, v, API) / "features.json").unlink()
     before, job_before = _tree(env.up / S1), (env.up / "_bulk" / jid / "job.json").read_bytes()
     p = jobs.bulk_resume_plan(jid, "claude_code")
     assert not p["can_start"] and p["blocking"][0]["code"] == "missing_features"

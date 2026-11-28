@@ -2138,7 +2138,7 @@ function brPlanHtml(b) {
   const rows = p.sessions.map((x) => `<tr><td>${name(x.session_id, x)}<div class="cap"><code>${esc(x.session_id)}</code></div></td>
     <td class="num">${x.videos ?? `<span class="na">${NA}</span>`}</td><td>${esc(BR_ACTION[x.action] || x.action)}${x.run?.n ? ` <span class="hint">(run ${String(x.run.n).padStart(3, "0")})</span>` : ""}</td>
     <td class="num">${x.vision_calls ?? `<span class="na">${NA}</span>`}</td><td class="num">${x.scoring_calls ?? `<span class="na">${NA}</span>`}</td>
-    <td>${x.vision_reused == null ? `<span class="na">${NA}</span>` : x.vision_reused ? "yes" : "no"}</td>
+    <td>${x.vision_reused == null ? `<span class="na">${NA}</span>` : x.vision_reused ? (x.vision_reused_from?.length ? `yes (from ${x.vision_reused_from.map(esc).join(", ")})` : "yes") : "no"}</td>
     <td class="num">${x.disk_bytes == null ? `<span class="na">${NA}</span>` : x.disk_bytes ? fmtBytes(x.disk_bytes) : "none"}</td>
     <td>${x.missing_features?.length ? `<span class="bad">${x.missing_features.map(esc).join(", ")}</span>` : x.action === "score_only" ? "none" : "—"}</td></tr>`).join("");
   const blocking = p.blocking?.length ? `<div class="banner danger"><b>Blocking:</b><ul>${p.blocking.map((x) =>
