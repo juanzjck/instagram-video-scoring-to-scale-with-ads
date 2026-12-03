@@ -500,3 +500,274 @@ const sampleEval = {
 """)
     p = subprocess.run(["node", str(t), str(STATIC / "app.js")], capture_output=True, text=True)
     assert p.returncode == 0, p.stderr + p.stdout
+
+
+def test_reports_redesign_timing_meters_chips_and_sorting(tmp_path):
+    """FEAT-022 & FEAT-023: Redesigned #/reports KPI cards (including dual Review Time & Run Duration),
+    .rep-meter AI-vs-Human bars, .rep-active-chips single-chip clearing, repSortCampaigns / [data-rep-sort]
+    keeping null last (never coerced to 0), .rep-camp-row/.rep-run-row Review Time / Duration cells,
+    and CSV/Markdown export timing fields."""
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    t = tmp_path / "rep_redesign.js"
+    t.write_text(r"""const fs = require("fs");
+const src = fs.readFileSync(process.argv[2], "utf8");
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+eval(src.slice(src.indexOf("const dur ="), src.indexOf("\n", src.indexOf("const dur =")) + 1) + "; globalThis.dur = dur;");
+const parseDelimited = (x) => x.split("\n").map((l) => l.split(","));
+const currentUser = { role: "admin" };
+const isAdminUser = () => true;
+const state = { view: "reports" };
+const els = { "#rep-eval-section": { outerHTML: "" } };
+const $ = (s) => els[s] || null;
+const setView = () => {}; const renderHome = () => {}; const location = { hash: "#/reports" };
+const apiCalls = [];
+let nextEval = null;
+const api = async (p) => { apiCalls.push(p); return nextEval; };
+const main = { innerHTML: "", addEventListener() {} };
+const repSec = src.slice(src.indexOf("// --- Admin Reports & All-Runs Evaluation Dashboard"));
+eval(repSec + `;
+  globalThis.F = {
+    state, repDefaultState, repEvalSectionHtml, repMeterHtml, repSortCampaigns,
+    repHandleClick, repAllRunsCsv, repAllRunsMarkdown
+  };`);
+
+const out = [];
+const ok = (name, cond) => out.push([name, !!cond]);
+
+const timedEval = {
+  campaigns: [
+    {
+      campaign_key: "c_zero",
+      campaign_id: "c0",
+      brand: "Beta",
+      campaign_name: "Beta · Zero Acc",
+      collection_ids: ["col_1"],
+      runs_total: 1, runs_evaluated: 1, videos_scored: 2, mixed_runs: 0,
+      providers: ["anthropic"], models: ["claude-opus-4-5"], prompts: ["P6.4"], modes: ["full"],
+      summary: {
+        metric_source: "cac_outcome", n: 2,
+        accuracy: 0.0, mean_accuracy: 0.0, min_accuracy: 0.0, max_accuracy: 0.0,
+        precision: 0.0, mean_precision: 0.0, min_precision: 0.0, max_precision: 0.0,
+        recall: 0.0, mean_recall: 0.0, min_recall: 0.0, max_recall: 0.0,
+        f1: 0.0, mean_f1: 0.0, min_f1: 0.0, max_f1: 0.0,
+        false_scale: 1, false_scale_rate: 1.0, winners_caught: 0, winners: 1, winners_caught_rate: 0.0,
+        mean_duration_s: 5.0, min_duration_s: 5.0, max_duration_s: 5.0, mean_per_video_s: 2.5, timed_runs: 1,
+        human: { metric_source: "cac_outcome", n: 2, reviewers: ["Ana"], mean_minutes: 1.5, mean_s: 90, accuracy: 0.5, recall: 0.5, false_scale: 1 },
+      },
+      runs: [
+        {
+          run_id: "full:sz:1", session_id: "sz", session_name: "Beta Run 1", collection_id: "col_1", run_n: 1,
+          mode: "full", prompt_id: "P6.4", provider: "anthropic", model: "claude-opus-4-5", mixed: false,
+          providers: ["anthropic"], models: ["claude-opus-4-5"], status: "done",
+          duration_s: 5.0, mean_duration_s: 5.0, mean_per_video_s: 2.5,
+          videos_total: 2, videos_scored: 2, ground_truth_locked: true,
+          metrics: { metric_source: "cac_outcome", n: 2, accuracy: 0.0, precision: 0.0, recall: 0.0, f1: 0.0, false_scale: 1, false_scale_rate: 1.0, winners_caught: 0, winners: 1, winners_caught_rate: 0.0 },
+          human: { metric_source: "cac_outcome", n: 2, reviewers: ["Ana"], mean_minutes: 1.5, mean_s: 90, accuracy: 0.5, recall: 0.5, false_scale: 1 },
+        },
+      ],
+    },
+    {
+      campaign_key: "c_null",
+      campaign_id: "cn",
+      brand: "Gamma",
+      campaign_name: "Gamma · Null Metrics",
+      collection_ids: [],
+      runs_total: 1, runs_evaluated: 0, videos_scored: 2, mixed_runs: 0,
+      providers: ["anthropic"], models: ["claude-opus-4-5"], prompts: ["P6"], modes: ["score_only"],
+      summary: {
+        metric_source: null, n: 0,
+        accuracy: null, mean_accuracy: null, min_accuracy: null, max_accuracy: null,
+        precision: null, mean_precision: null, recall: null, mean_recall: null, f1: null, mean_f1: null,
+        false_scale: null, false_scale_rate: null, winners_caught: null, winners: null, winners_caught_rate: null,
+        mean_duration_s: null, min_duration_s: null, max_duration_s: null, mean_per_video_s: null, timed_runs: 0,
+        human: null,
+      },
+      runs: [
+        {
+          run_id: "score_only:bulk_n:sn", session_id: "sn", session_name: "Gamma Unlocked", collection_id: null, bulk_job_id: "bulk_n",
+          mode: "score_only", prompt_id: "P6", provider: "anthropic", model: "claude-opus-4-5", mixed: false,
+          providers: ["anthropic"], models: ["claude-opus-4-5"], status: "done",
+          duration_s: null, mean_duration_s: null, mean_per_video_s: null,
+          videos_total: 2, videos_scored: 2, ground_truth_locked: false,
+          metrics: null, human: null, why: "ground truth not locked",
+        },
+      ],
+    },
+    {
+      campaign_key: "c_high",
+      campaign_id: "ch",
+      brand: "Alpha",
+      campaign_name: "Alpha · High Acc",
+      collection_ids: ["col_1"],
+      runs_total: 2, runs_evaluated: 2, videos_scored: 6, mixed_runs: 0,
+      providers: ["anthropic"], models: ["claude-opus-4-5"], prompts: ["P6.4"], modes: ["full"],
+      summary: {
+        metric_source: "cac_outcome", n: 6,
+        accuracy: 0.9, mean_accuracy: 0.9, min_accuracy: 0.85, max_accuracy: 0.95,
+        precision: 0.9, mean_precision: 0.9, recall: 1.0, mean_recall: 1.0, f1: 0.947, mean_f1: 0.947,
+        false_scale: 0, false_scale_rate: 0.0, winners_caught: 3, winners: 3, winners_caught_rate: 1.0,
+        mean_duration_s: 20.0, min_duration_s: 16.0, max_duration_s: 24.0, mean_per_video_s: 6.7, timed_runs: 2,
+        human: { metric_source: "cac_outcome", n: 6, reviewers: ["Ana", "Bo"], mean_minutes: 3.2, mean_s: 192, accuracy: 0.667, recall: 0.5, false_scale: 1 },
+      },
+      runs: [
+        {
+          run_id: "full:sh:1", session_id: "sh", session_name: "Alpha Run 1", collection_id: "col_1", run_n: 1,
+          mode: "full", prompt_id: "P6.4", provider: "anthropic", model: "claude-opus-4-5", mixed: false,
+          providers: ["anthropic"], models: ["claude-opus-4-5"], status: "done",
+          duration_s: 20.0, mean_duration_s: 20.0, mean_per_video_s: 6.7,
+          videos_total: 3, videos_scored: 3, ground_truth_locked: true,
+          metrics: { metric_source: "cac_outcome", n: 3, accuracy: 0.9, precision: 0.9, recall: 1.0, f1: 0.947, false_scale: 0, false_scale_rate: 0.0, winners_caught: 3, winners: 3, winners_caught_rate: 1.0 },
+          human: { metric_source: "cac_outcome", n: 3, reviewers: ["Ana", "Bo"], mean_minutes: 3.2, mean_s: 192, accuracy: 0.667, recall: 0.5, false_scale: 1 },
+        },
+      ],
+    },
+  ],
+  summary: {
+    metric_source: "cac_outcome",
+    runs_total: 4, runs_evaluated: 3, videos_scored: 10, mixed_runs: 0,
+    n: 8, accuracy: 0.833, mean_accuracy: 0.833, min_accuracy: 0.667, max_accuracy: 1.0,
+    precision: 0.75, recall: 1.0, mean_recall: 1.0, min_recall: 1.0, max_recall: 1.0, f1: 0.857,
+    false_scale: 1, false_scale_rate: 0.333, winners_caught: 3, winners: 3, winners_caught_rate: 1.0,
+    mean_duration_s: 15.0, min_duration_s: 5.0, max_duration_s: 24.0, mean_per_video_s: 5.0, timed_runs: 3,
+    human: { metric_source: "cac_outcome", n: 8, reviewers: ["Ana", "Bo"], mean_minutes: 3.2, mean_s: 192, accuracy: 0.667, recall: 0.5, false_scale: 1 },
+  },
+  by_llm: {
+    "anthropic / claude-opus-4-5": {
+      provider: "anthropic", model: "claude-opus-4-5", runs_total: 4, runs_evaluated: 3, videos_scored: 10,
+      metric_source: "cac_outcome", n: 8,
+      mean_accuracy: 0.833, min_accuracy: 0.667, max_accuracy: 1.0,
+      mean_precision: 0.75, min_precision: 0.5, max_precision: 1.0,
+      mean_recall: 1.0, min_recall: 1.0, max_recall: 1.0,
+      mean_f1: 0.857, min_f1: 0.714, max_f1: 1.0,
+      false_scale: 1, false_scale_rate: 0.333, winners_caught: 3, winners: 3, winners_caught_rate: 1.0,
+      mean_duration_s: 15.0, mean_per_video_s: 5.0,
+    },
+  },
+  mixed_runs: [],
+  available_filters: {
+    prompts: ["P6", "P6.4"], providers: ["anthropic"], models: ["claude-opus-4-5"],
+    collections: [{ id: "col_1", name: "Alpha Col" }], statuses: ["done"], modes: ["full", "score_only"],
+  },
+  pagination: { page: 1, limit: 25, total_campaigns: 3, total_pages: 1, total_runs: 4, has_next: false, has_prev: false },
+};
+
+(async () => {
+  const rep = F.repDefaultState();
+  rep.evalData = timedEval;
+  F.state.rep = rep;
+  nextEval = timedEval;
+
+  // 1. KPI cards: Review Time & Run Duration + .rep-meter AI vs Human bars
+  const h = F.repEvalSectionHtml(rep);
+  ok("KPI Review Time & Run Duration shows AI mean/per-vid/range/timed_runs and Human side-by-side",
+    h.includes("Review Time &amp; Run Duration")
+    && h.includes("AI mean run") && h.includes("15s") && h.includes("5.0s/vid")
+    && h.includes("5.0s–24s") && h.includes("3 timed runs") && h.includes("2 reviewers")
+    && h.includes("Human blind") && h.includes("3.2m (3m 12s)"));
+  ok("KPI renders .rep-meter comparison bars when AI and Human values are non-null",
+    h.includes('class="rep-meter"')
+    && h.includes('class="rep-meter-fill ai" style="width:83.3%"')
+    && h.includes('class="rep-meter-fill human" style="width:66.7%"'));
+
+  const mNull = F.repMeterHtml(null, null);
+  ok("repMeterHtml omits .rep-meter bars and renders not available when both values are null",
+    !mNull.includes('class="rep-meter"') && mNull.includes("AI vs Human:") && mNull.includes("not available"));
+  const mHalf = F.repMeterHtml(0.8, null);
+  ok("repMeterHtml renders AI bar and Human not available when only AI is non-null",
+    mHalf.includes('class="rep-meter-fill ai" style="width:80%"') && !mHalf.includes('class="rep-meter-fill human"') && mHalf.includes("not available"));
+
+  // 2. .rep-active-chips rendering and single-chip clearing (data-rep-clear-filter)
+  ok("no active filters renders empty .rep-active-chips without .rep-filter-chip",
+    h.includes('<div class="rep-active-chips"></div>') && !h.includes('class="rep-filter-chip"'));
+  rep.filters = { campaign: "Alpha", collection_id: "col_1", prompt_id: "P6.4", model: "anthropic", mode: "score_only", status: "done", page: 2, limit: 25 };
+  const hChips = F.repEvalSectionHtml(rep);
+  ok("active filters render .rep-active-chips with collection name and data-rep-clear-filter buttons",
+    hChips.includes('class="rep-active-chips"')
+    && hChips.includes('data-rep-clear-filter="campaign"')
+    && hChips.includes("Alpha Col")
+    && hChips.includes('data-rep-clear-filter="collection_id"')
+    && hChips.includes('data-rep-clear-filter="mode"')
+    && hChips.includes("Score-only"));
+  await F.repHandleClick({ dataset: { repClearFilter: "mode" } });
+  ok("clearing single mode chip resets mode=all, page=1, preserves other filters, and refetches",
+    rep.filters.mode === "all" && rep.filters.page === 1 && rep.filters.campaign === "Alpha"
+    && apiCalls.at(-1).includes("mode=all") && !els["#rep-eval-section"].outerHTML.includes('data-rep-clear-filter="mode"'));
+  await F.repHandleClick({ dataset: { repClearFilter: "campaign" } });
+  ok("clearing campaign chip empties campaign filter",
+    rep.filters.campaign === "" && !els["#rep-eval-section"].outerHTML.includes('data-rep-clear-filter="campaign"'));
+
+  // 3. repSortCampaigns & [data-rep-sort] asc/desc toggle with null ALWAYS last (never coerced to 0)
+  const descAcc = F.repSortCampaigns(timedEval.campaigns, { key: "accuracy", dir: "desc" }).map((c) => c.campaign_key);
+  const ascAcc = F.repSortCampaigns(timedEval.campaigns, { key: "accuracy", dir: "asc" }).map((c) => c.campaign_key);
+  ok("repSortCampaigns accuracy desc puts null last", JSON.stringify(descAcc) === '["c_high","c_zero","c_null"]');
+  ok("repSortCampaigns accuracy asc puts 0.0 first and null last (never coerced to 0)", JSON.stringify(ascAcc) === '["c_zero","c_high","c_null"]');
+
+  const ascDur = F.repSortCampaigns(timedEval.campaigns, { key: "mean_duration_s", dir: "asc" }).map((c) => c.campaign_key);
+  const descDur = F.repSortCampaigns(timedEval.campaigns, { key: "mean_duration_s", dir: "desc" }).map((c) => c.campaign_key);
+  ok("repSortCampaigns mean_duration_s asc/desc keeps null last",
+    JSON.stringify(ascDur) === '["c_zero","c_high","c_null"]' && JSON.stringify(descDur) === '["c_high","c_zero","c_null"]');
+
+  // Click sorting via [data-rep-sort]
+  await F.repHandleClick({ dataset: { repSort: "accuracy" } });
+  let hs = els["#rep-eval-section"].outerHTML;
+  ok("first [data-rep-sort=accuracy] click sets desc and orders high -> zero -> null",
+    rep.sort.key === "accuracy" && rep.sort.dir === "desc"
+    && hs.includes('data-rep-sort="accuracy" aria-sort="descending"')
+    && hs.indexOf("Alpha · High Acc") < hs.indexOf("Beta · Zero Acc")
+    && hs.indexOf("Beta · Zero Acc") < hs.indexOf("Gamma · Null Metrics"));
+  await F.repHandleClick({ dataset: { repSort: "accuracy" } });
+  hs = els["#rep-eval-section"].outerHTML;
+  ok("second [data-rep-sort=accuracy] click toggles asc and keeps null last",
+    rep.sort.key === "accuracy" && rep.sort.dir === "asc"
+    && hs.includes('data-rep-sort="accuracy" aria-sort="ascending"')
+    && hs.indexOf("Beta · Zero Acc") < hs.indexOf("Alpha · High Acc")
+    && hs.indexOf("Alpha · High Acc") < hs.indexOf("Gamma · Null Metrics"));
+  await F.repHandleClick({ dataset: { repSort: "accuracy" } });
+  ok("third [data-rep-sort=accuracy] click clears sort",
+    rep.sort.key === null && els["#rep-eval-section"].outerHTML.includes('data-rep-sort="accuracy" aria-sort="none"'));
+  await F.repHandleClick({ dataset: { repSort: "campaign" } });
+  ok("first [data-rep-sort=campaign] click sorts asc (Alpha -> Beta -> Gamma)",
+    rep.sort.key === "campaign" && rep.sort.dir === "asc"
+    && els["#rep-eval-section"].outerHTML.includes('data-rep-sort="campaign" aria-sort="ascending"'));
+  await F.repHandleClick({ dataset: { repSort: "campaign" } });
+  await F.repHandleClick({ dataset: { repSort: "campaign" } });
+
+  // 4. Review Time / Duration column on .rep-camp-row and nested .rep-run-row + CSV/Markdown timing fields
+  await F.repHandleClick({ dataset: { repToggle: "c_high" } });
+  await F.repHandleClick({ dataset: { repToggle: "c_null" } });
+  const hRows = els["#rep-eval-section"].outerHTML;
+  ok("table includes Review Time / Duration column header", hRows.includes(">Review Time / Duration<"));
+  ok(".rep-camp-row renders AI spread + per-vid + Human time stack",
+    hRows.includes('class="rep-camp-row is-open" data-campaign-key="c_high"')
+    && hRows.includes("20s") && hRows.includes("16s–24s") && hRows.includes("6.7s/vid") && hRows.includes("3.2m (3m 12s)"));
+  ok("nested .rep-run-row renders run duration and null campaign/run timing renders not available",
+    hRows.includes('class="rep-run-row" data-run-id="full:sh:1"')
+    && hRows.includes('class="rep-run-row" data-run-id="score_only:bulk_n:sn"')
+    && hRows.includes('class="rep-time-stack"')
+    && hRows.includes('<span class="hint">AI</span> <span class="na">not available</span>')
+    && hRows.includes('<span class="hint">Human</span> <span class="na">not available</span>'));
+
+  const csvOut = F.repAllRunsCsv(timedEval);
+  const csvLines = csvOut.split("\n");
+  ok("CSV header includes human_mean_minutes, mean_duration_s, mean_per_video_s",
+    csvLines[0].includes("human_mean_minutes,duration_s,mean_duration_s,mean_per_video_s"));
+  const alphaCsv = csvLines.find((l) => l.includes("full:sh:1"));
+  const nullCsv = csvLines.find((l) => l.includes("score_only:bulk_n:sn"));
+  ok("CSV row exports timing values for timed run and not available for null run",
+    alphaCsv.includes(",3.2,20,20,6.7,") && nullCsv.includes(",not available,not available,not available,not available,"));
+
+  const mdOut = F.repAllRunsMarkdown(timedEval);
+  ok("Markdown includes summary timing line and table timing columns with not available for null",
+    mdOut.includes("mean_duration_s=15s · mean_per_video_s=5.0s · human_mean_minutes=3.2m")
+    && mdOut.includes("| duration_s | mean_duration_s | mean_per_video_s | human_mean_minutes |")
+    && mdOut.includes("| 20s | 20s | 6.7s | 3.2m |")
+    && mdOut.includes("| not available | not available | not available | not available |"));
+
+  const bad = out.filter(([, pass]) => !pass);
+  out.forEach(([n, pass]) => console.log(pass ? "ok  " : "FAIL", n));
+  process.exit(bad.length ? 1 : 0);
+})();
+""")
+    p = subprocess.run(["node", str(t), str(STATIC / "app.js")], capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr + p.stdout

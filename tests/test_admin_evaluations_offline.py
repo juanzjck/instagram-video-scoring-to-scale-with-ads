@@ -376,3 +376,221 @@ def test_inferred_legacy_full_session_included(env):
     assert r["session_id"] == S1 and r["inferred"] is True and r["mode"] == "full"
     assert r["videos_scored"] == 3 and r["metrics"]["accuracy"] == 1.0
 
+
+def test_ai_duration_and_human_timing_aggregation(env):
+    # S1 has Ana (mean 3.0 min = 180.0 s); S2 has Bo (mean 4.0 min = 240.0 s)
+    _csv(env.up / S1 / "manual_review.csv",
+         ["video_id", "reviewer", "decision", "minutes_spent"],
+         [["v1", "Ana", "SCALE", 4.0], ["v2", "Ana", "SCALE", 2.0], ["v3", "Ana", "DO_NOT_SCALE", 3.0]])
+    _csv(env.up / S2 / "manual_review.csv",
+         ["video_id", "reviewer", "decision", "minutes_spent"],
+         [["v1", "Bo", "SCALE", 5.0], ["v2", "Bo", "DO_NOT_SCALE", 4.0], ["v3", "Bo", "DO_NOT_SCALE", 3.0]])
+
+    # 1) Full run on S1 (CHOICE): 12.0s wall time + per-video timing (6.0s, 9.0s -> mean 7.5s)
+    jobs.start_bulk([S1], "P6", *CHOICE.values(), "full", background=False)
+    s1_meta = _sj(S1)
+    s1_meta["run"]["started_at"] = "2026-12-01T10:00:00+00:00"
+    s1_meta["run"]["finished_at"] = "2026-12-01T10:00:12+00:00"
+    (env.up / S1 / "session.json").write_text(json.dumps(s1_meta))
+    for vid, dur in (("v1", (1.0, 2.0, 3.0)), ("v2", (2.0, 3.0, 4.0))):
+        (env.up / S1 / "runs" / vid / "timing.json").write_text(json.dumps({
+            "preprocess": dur[0], "analyse": dur[1], "score_p6": dur[2],
+        }))
+
+    # 2) Full collection child run on S1 (OTHER): 18.0s wall time + per-video timing (8.5s)
+    j_child = jobs.start_bulk([S1], "P6", *OTHER.values(), "full", background=False)
+    child_sid = jobs.read_job(j_child["job_id"])["sessions"][S1]["target_session"]
+    child_meta = _sj(child_sid)
+    child_meta["run"]["started_at"] = "2026-12-01T11:00:00+00:00"
+    child_meta["run"]["finished_at"] = "2026-12-01T11:00:18+00:00"
+    (env.up / child_sid / "session.json").write_text(json.dumps(child_meta))
+    (env.up / child_sid / "runs" / "v1" / "timing.json").write_text(json.dumps({
+        "preprocess": 1.5, "analyse": 2.5, "score_p6": 4.5,
+    }))
+
+    # 3) Score-only bulk job over [S1, S2] (CHOICE), cancelled on S2 v1 so S1 is timed (6.0s) and S2 is pending (None)
+    env.msgs.hook = lambda sid, vid: jobs.cancel_bulk() if sid == S2 and vid == "v1" else None
+    j_so = jobs.start_bulk([S1, S2], "P6", *CHOICE.values(), "score_only", background=False)
+    env.msgs.hook = None
+    ans_s1 = jobs.so.answers_path(j_so["job_id"], S1)
+    rows = [json.loads(line) for line in ans_s1.read_text(encoding="utf-8").splitlines() if line.strip()]
+    for idx, row in enumerate(rows):
+        row["at"] = f"2026-12-01T12:00:0{idx * 3}+00:00"
+    ans_s1.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    # 4) Separate evaluated score-only run on S2 (CHOICE) with 12.0s duration for Bo human baseline
+    j_s2 = jobs.start_bulk([S2], "P6", *CHOICE.values(), "score_only", background=False)
+    ans_s2 = jobs.so.answers_path(j_s2["job_id"], S2)
+    rows2 = [json.loads(line) for line in ans_s2.read_text(encoding="utf-8").splitlines() if line.strip()]
+    for idx, row in enumerate(rows2):
+        row["at"] = f"2026-12-01T13:00:{idx * 6:02d}+00:00"
+    ans_s2.write_text("\n".join(json.dumps(r) for r in rows2) + "\n", encoding="utf-8")
+
+    jobs.clear_evaluations_cache()
+    env.msgs.calls.clear()
+    env.calls["vision"].clear()
+    before_tree = _tree(env.up)
+
+    body = TestClient(app).get("/api/admin/evaluations").json()
+    assert body["total_campaigns"] == 1
+    assert body["total_runs"] == 5
+
+    xtb = body["campaigns"][0]
+    runs_by_id = {r["run_id"]: r for r in xtb["runs"]}
+
+    r_full = runs_by_id[f"full:{S1}:1"]
+    assert r_full["duration_s"] == 12.0
+    assert r_full["mean_per_video_s"] == 7.5
+    assert r_full["human"]["mean_minutes"] == 3.0
+    assert r_full["human"]["mean_s"] == 180.0
+
+    r_child = runs_by_id[f"full:{child_sid}:2"]
+    assert r_child["duration_s"] == 18.0
+    assert r_child["mean_per_video_s"] == 8.5
+
+    r_so_s1 = runs_by_id[f"score_only:{j_so['job_id']}:{S1}"]
+    assert r_so_s1["duration_s"] == 6.0
+    assert r_so_s1["mean_per_video_s"] is None
+    assert r_so_s1["human"]["mean_minutes"] == 3.0
+    assert r_so_s1["human"]["mean_s"] == 180.0
+
+    r_so_pending = runs_by_id[f"score_only:{j_so['job_id']}:{S2}"]
+    assert r_so_pending["duration_s"] is None
+    assert r_so_pending["mean_per_video_s"] is None
+
+    r_so_s2 = runs_by_id[f"score_only:{j_s2['job_id']}:{S2}"]
+    assert r_so_s2["duration_s"] == 12.0
+    assert r_so_s2["mean_per_video_s"] is None
+    assert r_so_s2["human"]["mean_minutes"] == 4.0
+    assert r_so_s2["human"]["mean_s"] == 240.0
+
+    # Campaign summary and top summary skip the 1 untimed (None) run: timed_runs=4 (12, 18, 6, 12)
+    for agg in (xtb["summary"], body["summary"]):
+        assert agg["runs_total"] == 5
+        assert agg["timed_runs"] == 4
+        assert agg["mean_duration_s"] == 12.0
+        assert agg["min_duration_s"] == 6.0
+        assert agg["max_duration_s"] == 18.0
+        assert agg["mean_per_video_s"] == 8.0
+        # Deduplicated per-session human pooling across S1 (3,4,2=9) and S2 (5,4,3=12) -> 21/6 = 3.5 min
+        assert agg["human"]["n"] == 6
+        assert agg["human"]["mean_minutes"] == 3.5
+        assert agg["human"]["mean_s"] == 210.0
+
+    # by_llm splits CHOICE (12.0, 6.0, None, 12.0 -> timed=3, mean=10.0, pv=7.5) and OTHER (18.0 -> timed=1, pv=8.5)
+    choice_llm = body["by_llm"][f"anthropic / {CHOICE['model']}"]
+    assert choice_llm["runs_total"] == 4
+    assert choice_llm["timed_runs"] == 3
+    assert choice_llm["mean_duration_s"] == 10.0
+    assert choice_llm["min_duration_s"] == 6.0
+    assert choice_llm["max_duration_s"] == 12.0
+    assert choice_llm["mean_per_video_s"] == 7.5
+    assert choice_llm["human"]["mean_minutes"] == 3.5
+    assert choice_llm["human"]["mean_s"] == 210.0
+
+    other_llm = body["by_llm"][f"anthropic / {OTHER['model']}"]
+    assert other_llm["runs_total"] == 1
+    assert other_llm["timed_runs"] == 1
+    assert other_llm["mean_duration_s"] == 18.0
+    assert other_llm["min_duration_s"] == 18.0
+    assert other_llm["max_duration_s"] == 18.0
+    assert other_llm["mean_per_video_s"] == 8.5
+
+    assert env.msgs.calls == [] and env.calls["vision"] == []
+    assert _tree(env.up) == before_tree
+    assert config.DATASET_ID == OPEN
+
+
+def test_zero_timed_runs_and_by_llm_mixed_timing_exclusion(env, monkeypatch):
+    # Campaign 1 (XTB): inferred legacy full run with NO timestamps, NO timing.json, and blank human minutes_spent
+    _csv(env.up / S1 / "manual_review.csv",
+         ["video_id", "reviewer", "decision", "minutes_spent"],
+         [["v1", "Ana", "SCALE", ""], ["v2", "Ana", "SCALE", ""], ["v3", "Ana", "DO_NOT_SCALE", ""]])
+    default_choice = config.default_llm()
+    for v in VIDEOS:
+        d = env.up / S1 / "runs" / v / "llm" / pipeline.llm_slug(default_choice)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "score_p6.json").write_text(json.dumps({
+            "video_id": v, "verdict": "SCALE", "model_verdict": "SCALE",
+            "score": 80, "prompt_sha256": pv.get("P6")["sha256"], "reasons": ["a", "b", "c"],
+            "raw_output": _reply("SCALE", 80),
+        }))
+
+    # Campaign 2 (Deuna): 1 mixed score_only run (30.0s) + 1 unmixed score_only run (10.0s)
+    _setup_deuna_sessions(env.up)
+    orig_cc = llm._ADAPTERS["claude_code"]
+    monkeypatch.setitem(
+        llm._ADAPTERS,
+        "claude_code",
+        lambda model, content, *a: {
+            "text": _reply("SCALE"), "input_tokens": 10, "output_tokens": 5, "stop_reason": "end_turn"
+        },
+    )
+    for v in VIDEOS:
+        src_feat = env.up / "deuna_1" / "runs" / v / "llm" / pipeline.llm_slug(CHOICE) / "features.json"
+        dst_dir = env.up / "deuna_1" / "runs" / v / "llm" / pipeline.llm_slug({"provider": "claude_code", "model": CHOICE["model"]})
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        (dst_dir / "features.json").write_text(src_feat.read_text())
+
+    try:
+        env.msgs.hook = lambda sid, vid: jobs.cancel_bulk() if vid == "v1" else None
+        j_mixed = jobs.start_bulk(["deuna_1"], "P6", *CHOICE.values(), "score_only", background=False)
+        env.msgs.hook = None
+        jobs.resume_bulk(j_mixed["job_id"], provider="claude_code", background=False)
+        ans_mixed = jobs.so.answers_path(j_mixed["job_id"], "deuna_1")
+        mrows = [json.loads(line) for line in ans_mixed.read_text(encoding="utf-8").splitlines() if line.strip()]
+        for idx, row in enumerate(mrows):
+            row["at"] = f"2026-12-01T14:00:{idx * 15:02d}+00:00"
+        ans_mixed.write_text("\n".join(json.dumps(r) for r in mrows) + "\n", encoding="utf-8")
+
+        j_clean = jobs.start_bulk(["deuna_2"], "P6", *CHOICE.values(), "score_only", background=False)
+        ans_clean = jobs.so.answers_path(j_clean["job_id"], "deuna_2")
+        crows = [json.loads(line) for line in ans_clean.read_text(encoding="utf-8").splitlines() if line.strip()]
+        for idx, row in enumerate(crows):
+            row["at"] = f"2026-12-01T15:00:{idx * 5:02d}+00:00"
+        ans_clean.write_text("\n".join(json.dumps(r) for r in crows) + "\n", encoding="utf-8")
+
+        jobs.clear_evaluations_cache()
+        body = TestClient(app).get("/api/admin/evaluations").json()
+        by_name = {c["campaign_name"]: c for c in body["campaigns"]}
+
+        # Zero timed runs -> timed_runs == 0 and all duration stats are None (never 0)
+        xtb_s = by_name["XTB · 1"]["summary"]
+        assert xtb_s["timed_runs"] == 0
+        assert xtb_s["mean_duration_s"] is None
+        assert xtb_s["min_duration_s"] is None
+        assert xtb_s["max_duration_s"] is None
+        assert xtb_s["mean_per_video_s"] is None
+        assert xtb_s["human"] is not None
+        assert xtb_s["human"]["mean_minutes"] is None
+        assert xtb_s["human"]["mean_s"] is None
+
+        # Deuna summary includes mixed run (30s) + clean run (10s) -> mean 20.0s
+        deuna_s = by_name["Deuna · 1"]["summary"]
+        assert deuna_s["timed_runs"] == 2
+        assert deuna_s["mean_duration_s"] == 20.0
+        assert deuna_s["min_duration_s"] == 10.0
+        assert deuna_s["max_duration_s"] == 30.0
+
+        # by_llm bucket with 0 timed runs (S1 legacy inferred run) returns timed_runs == 0 and None duration stats
+        untimed_llm = body["by_llm"][f"{default_choice['provider']} / {default_choice['model']}"]
+        assert untimed_llm["runs_total"] == 1
+        assert untimed_llm["timed_runs"] == 0
+        assert untimed_llm["mean_duration_s"] is None
+        assert untimed_llm["min_duration_s"] is None
+        assert untimed_llm["max_duration_s"] is None
+        assert untimed_llm["mean_per_video_s"] is None
+
+        # by_llm excludes the mixed run on deuna_1 (only counts deuna_2 = 10.0s)
+        llm_s = body["by_llm"][f"anthropic / {CHOICE['model']}"]
+        assert llm_s["mixed_runs"] == 0
+        assert llm_s["runs_total"] == 1
+        assert llm_s["timed_runs"] == 1
+        assert llm_s["mean_duration_s"] == 10.0
+        assert llm_s["min_duration_s"] == 10.0
+        assert llm_s["max_duration_s"] == 10.0
+        assert llm_s["mean_per_video_s"] is None
+    finally:
+        monkeypatch.setitem(llm._ADAPTERS, "claude_code", orig_cc)
+
+

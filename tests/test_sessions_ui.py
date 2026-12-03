@@ -99,7 +99,7 @@ def test_open_session_lands_on_results_and_breadcrumb_follows_renames():
     assert 'then === "eval" || scored > 0 ? "eval" : "setup"' in js     # scored -> Evaluation, else Dataset
     assert "+t.dataset.scored || 0" in js
     assert js.count("refreshCrumb()") >= 5 and "function refreshCrumb" in js
-    assert "app.js?v=42" in _static("index.html")
+    assert "app.js?v=43" in _static("index.html")
     if shutil.which("node"):
         p = subprocess.run(["node", "--check", str(STATIC / "app.js")], capture_output=True, text=True)
         assert p.returncode == 0, p.stderr
@@ -390,7 +390,7 @@ def test_two_way_run_on_choice_shows_availability_without_a_model_call_or_a_key(
 
 def test_run_on_choice_renders_disabled_with_reason(tmp_path):
     js = _static("app.js")
-    assert 'name="llm-which"' in js and "saveLlm(ev.target.value)" in js and "app.js?v=42" in _static("index.html")
+    assert 'name="llm-which"' in js and "saveLlm(ev.target.value)" in js and "app.js?v=43" in _static("index.html")
     if not shutil.which("node"):
         pytest.skip("node not installed")
     t = tmp_path / "t.js"
@@ -514,12 +514,12 @@ def test_views_follow_the_runs_prompt_and_the_selector_only_picks_the_next_run()
     assert 'const videosUrl = () => "/api/videos"' in js                       # no ?prompt=: the server defaults to the run's
     assert "?prompt=${encodeURIComponent(state.runPrompt)}" not in js and "&prompt=${encodeURIComponent(state.runPrompt)}" not in js
     assert 'state.runPrompt = ev.target.value; refreshRunLine()' in js and "Prompt for the next run" in js
-    assert "app.js?v=42" in _static("index.html")
+    assert "app.js?v=43" in _static("index.html")
 
 
 def test_evaluation_relabels_p6_rows_with_the_evaluated_version(tmp_path):
     js = _static("app.js")
-    assert "Methods evaluated" in js and "app.js?v=42" in _static("index.html")
+    assert "Methods evaluated" in js and "app.js?v=43" in _static("index.html")
     if not shutil.which("node"):
         pytest.skip("node not installed")
     t = tmp_path / "t.js"
@@ -1134,9 +1134,15 @@ const ok = (x, m) => { if (!x) { console.log('FAIL ' + m); process.exit(1); } };
 
 
 def test_reports_nav_admin_only_and_routing(tmp_path):
-    """FEAT-013/021: top-level Reports tab (#/reports) is adminOnly and hidden for brand/tester roles;
-    hash routing and deep links prefill Report Generator without mutating the server's active session."""
-    html, js = _static("index.html"), _static("app.js")
+    """FEAT-013/021/022: top-level Reports tab (#/reports) is adminOnly and hidden for brand/tester roles;
+    bare #/reports opens on 'eval' sub-tab, deep links open 'gen' with prefilled pickers without mutating active session,
+    and styles live cleanly in style.css with zero inline <style> tags in index.html."""
+    html, js, css = _static("index.html"), _static("app.js"), _static("style.css")
+    assert "<style" not in html.lower(), "index.html must have zero inline <style> tags"
+    assert "style.css?v=27" in html and "app.js?v=43" in html
+    for cls in (".rep-subtabs", ".rep-kpis", ".rep-meter", ".rep-active-chips", ".rep-sort", ".rep-camp-row", ".rep-run-row"):
+        assert cls in css, f"style.css missing {cls}"
+
     top = html.split('id="session-tabs"', 1)[0]
     assert 'id="tab-reports" class="tab adminOnly" role="tab" hidden>Reports</button>' in top
     assert top.index('id="tab-prompts"') < top.index('id="tab-reports"')
@@ -1173,15 +1179,16 @@ const api = async (p) => { calls.push(p); return p.startsWith('/api/admin/evalua
 const repSec = src.slice(src.indexOf('// --- Admin Reports & All-Runs Evaluation Dashboard'));
 const updateRoleSrc = src.slice(src.indexOf('function updateRoleUI()'), src.indexOf('async function handleLogin('));
 eval(repSec + '\n' + updateRoleSrc + `;
-  globalThis.F = { parseReportsRoute, reportsRoute, openReports, renderReports, repDefaultState, updateRoleUI };`);
+  globalThis.F = { parseReportsRoute, reportsRoute, openReports, renderReports, repDefaultState, repHandleClick, updateRoleUI };`);
 const ok = (x, m) => { if (!x) { console.log('FAIL ' + m); process.exit(1); } };
 (async () => {
   ok(F.parseReportsRoute('#/other') === null, 'non-reports null');
-  ok(F.parseReportsRoute('#/reports').scope === '', 'bare reports');
+  const bare = F.parseReportsRoute('#/reports');
+  ok(bare.scope === '' && bare.tab === 'eval', 'bare reports defaults to eval');
   const rs = F.parseReportsRoute('#/reports?session=s_1&type=classification&format=csv');
-  ok(rs.scope === 'session' && rs.session === 's_1' && rs.type === 'classification' && rs.format === 'csv', 'session deep link');
+  ok(rs.scope === 'session' && rs.session === 's_1' && rs.type === 'classification' && rs.format === 'csv' && rs.tab === 'gen', 'session deep link opens gen');
   const rc = F.parseReportsRoute('#/reports?collection=col-1');
-  ok(rc.scope === 'collection' && rc.collection === 'col-1', 'collection deep link');
+  ok(rc.scope === 'collection' && rc.collection === 'col-1' && rc.tab === 'gen', 'collection deep link opens gen');
   ok(F.reportsRoute({ scope: 'collection', collectionId: 'col-1' }) === '#/reports?collection=col-1', 'reportsRoute collection');
 
   // Role UI visibility: adminOnly & tabReports hidden for logged-out/brand/tester, visible for admin
@@ -1202,14 +1209,26 @@ const ok = (x, m) => { if (!x) { console.log('FAIL ' + m); process.exit(1); } };
     ok(homes === b + 2 && calls.length === 0, role + ' bounced without API calls');
   }
 
-  // Admin opens with deep link -> prefills generator & renders both sections
+  // Admin opens bare #/reports -> lands on 'eval' sub-tab by default, switches to 'gen' via [data-rep-tab="gen"]
   currentUser = { role: 'admin' }; calls = [];
+  await F.openReports();
+  ok(state.view === 'reports' && state.rep.tab === 'eval', 'bare #/reports opens on eval tab');
+  ok(main.innerHTML.includes('All-Runs Evaluation Dashboard') && !main.innerHTML.includes('id="rep-gen-section"'), 'eval section rendered by default');
+  ok(main.innerHTML.includes('data-rep-tab="eval" role="tab" aria-selected="true"'), 'eval subtab active');
+  await F.repHandleClick({ dataset: { repTab: 'gen' } });
+  ok(state.rep.tab === 'gen', 'switched to gen tab');
+  ok(main.innerHTML.includes('Report Table Generator') && main.innerHTML.includes('id="rep-gen-section"') && !main.innerHTML.includes('All-Runs Evaluation Dashboard'), 'gen section rendered after subtab switch');
+
+  // Admin opens with deep link -> opens 'gen' automatically with prefilled pickers without mutating active session, and switches back to 'eval'
+  calls = [];
   await F.openReports(rs);
-  ok(state.view === 'reports', 'view set to reports');
-  ok(state.rep.gen.scope === 'session' && state.rep.gen.sessionId === 's_1', 'deep link prefilled');
-  ok(main.innerHTML.includes('All-Runs Evaluation Dashboard') && main.innerHTML.includes('Report Table Generator'), 'both sections rendered');
+  ok(state.view === 'reports' && state.rep.tab === 'gen', 'deep link opens on gen tab');
+  ok(state.rep.gen.scope === 'session' && state.rep.gen.sessionId === 's_1' && state.rep.gen.type === 'classification' && state.rep.gen.format === 'csv', 'deep link prefilled');
+  ok(main.innerHTML.includes('Report Table Generator') && !main.innerHTML.includes('All-Runs Evaluation Dashboard'), 'deep link renders Report Builder');
   ok(calls.some((p) => p.startsWith('/api/admin/evaluations?')) && calls.includes('/api/sessions') && calls.includes('/api/collections') && calls.includes('/api/prompts'), 'loaded read-only endpoints');
   ok(!calls.some((p) => p === '/api/session' || p.includes('/open')), 'never switches active session');
+  await F.repHandleClick({ dataset: { repTab: 'eval' } });
+  ok(state.rep.tab === 'eval' && main.innerHTML.includes('All-Runs Evaluation Dashboard') && !main.innerHTML.includes('id="rep-gen-section"'), 'switches back to eval cleanly');
   console.log('OK');
 })().catch((e) => { console.log('FAIL ' + e.stack); process.exit(1); });
 """)
@@ -1218,8 +1237,9 @@ const ok = (x, m) => { if (!x) { console.log('FAIL ' + m); process.exit(1); } };
 
 
 def test_reports_generator_pickers_inline_preview_and_downloads(tmp_path):
-    """FEAT-013: Report Generator supports session/sessions/collection pickers, excludes P5 baseline,
-    renders inline Markdown/CSV/JSON previews safely escaped, and sends Bearer-authenticated download requests."""
+    """FEAT-013/022: Report Generator supports segmented scope pickers (.rep-seg-btn / #rep-gen-scope),
+    session/sessions/collection pickers, excludes P5 baseline, renders inline Markdown/CSV/JSON previews
+    safely escaped, and sends Bearer-authenticated download requests."""
     if not shutil.which("node"):
         pytest.skip("node not installed")
     t = tmp_path / "t.js"
@@ -1248,7 +1268,7 @@ const document = {
 };
 const main = { innerHTML: '', addEventListener() {} };
 const repSec = src.slice(src.indexOf('// --- Admin Reports & All-Runs Evaluation Dashboard'));
-eval(repSec + ';globalThis.F = { repReportUrl, repGeneratorSectionHtml, repPreviewHtml, repGenerateReport, repDownloadReport, repDefaultState };');
+eval(repSec + ';globalThis.F = { repReportUrl, repGeneratorSectionHtml, repPreviewHtml, repGenerateReport, repDownloadReport, repDefaultState, repHandleClick, repHandleChange };');
 const ok = (x, m) => { if (!x) { console.log('FAIL ' + m); process.exit(1); } };
 (async () => {
   const rep = F.repDefaultState();
@@ -1267,10 +1287,20 @@ const ok = (x, m) => { if (!x) { console.log('FAIL ' + m); process.exit(1); } };
   ok(F.repReportUrl({ scope: 'collection', collectionId: 'c1', type: 'all', format: 'json' })
     === '/api/reports/collection/c1?type=all&format=json', 'collection url');
 
-  // Picker HTML excludes P5 baseline & escapes session names
+  // Picker HTML excludes P5 baseline, escapes session names, and renders segmented scope buttons + hidden select
   let gh = F.repGeneratorSectionHtml(rep);
   ok(gh.includes('Sess &lt;1&gt;') && !gh.includes('Sess <1>') && gh.includes('value="P6.4"') && !gh.includes('value="P5"'), 'picker options');
   ok(gh.includes('data-rep-dl="markdown"') && gh.includes('data-rep-dl="csv"') && gh.includes('data-rep-dl="json"'), 'download buttons');
+  ok(gh.includes('class="rep-seg-btn active" data-rep-gen-scope="session" aria-pressed="true"'), 'active segmented session button');
+  ok(gh.includes('<select id="rep-gen-scope" hidden aria-hidden="true">'), 'hidden #rep-gen-scope synced');
+
+  // Segmented scope button clicks switch scope & picker controls
+  await F.repHandleClick({ dataset: { repGenScope: 'collection' } });
+  ok(rep.gen.scope === 'collection' && els['#rep-gen-section'].outerHTML.includes('id="rep-gen-collection"') && els['#rep-gen-section'].outerHTML.includes('data-rep-gen-scope="collection" aria-pressed="true"'), 'segmented click switches to collection');
+  await F.repHandleClick({ dataset: { repGenScope: 'sessions' } });
+  ok(rep.gen.scope === 'sessions' && els['#rep-gen-section'].outerHTML.includes('data-rep-gen-sess="s1"') && els['#rep-gen-section'].outerHTML.includes('data-rep-gen-scope="sessions" aria-pressed="true"'), 'segmented click switches to sessions');
+  F.repHandleChange({ id: 'rep-gen-scope', value: 'session', dataset: {} });
+  ok(rep.gen.scope === 'session' && els['#rep-gen-section'].outerHTML.includes('id="rep-gen-session"'), 'hidden #rep-gen-scope change restores session picker');
 
   // Generate inline Markdown preview
   await F.repGenerateReport();
