@@ -1,6 +1,6 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-12-03T05:27:11.223872+00:00*
+*Last updated: 2026-12-03T05:42:53.612315+00:00*
 
 ## Summary
 
@@ -33,8 +33,8 @@
 | **TEST-001** | test | P2 | Tests write temporary sessions into the real uploads/ folder | `completed` | sprint-10 | 2 criteria |
 | **FEAT-020** | feature | P1 | Collection Dashboard: scope bulk job list and update top KPI tables from selected bulk job | `completed` | sprint-11 | 5 criteria |
 | **FEAT-021** | feature | P1 | Admin All-Runs Evaluation Metrics Dashboard (sessions, collections, and bulk jobs) | `completed` | sprint-11 | 7 criteria |
-| **FEAT-022** | feature | P2 | Redesign /reports Admin Screen for Visual Hierarchy, Scannability & Usability | `in_sprint` | sprint-12 | 5 criteria |
-| **FEAT-023** | feature | P2 | Add Mean Run Duration and Human Review Time to #/reports All-Runs Dashboard | `in_sprint` | sprint-12 | 5 criteria |
+| **FEAT-022** | feature | P2 | Redesign /reports Admin Screen for Visual Hierarchy, Scannability & Usability | `completed` | sprint-12 | 5 criteria |
+| **FEAT-023** | feature | P2 | Add Mean Run Duration and Human Review Time to #/reports All-Runs Dashboard | `completed` | sprint-12 | 5 criteria |
 
 ## Ticket Details
 
@@ -936,7 +936,7 @@
 ### FEAT-022: Redesign /reports Admin Screen for Visual Hierarchy, Scannability & Usability
 - **Type:** feature
 - **Priority:** P2
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-12
 - **Description:** Improve the visual design, layout, typography, spacing, and interaction polish of the admin #/reports screen inside PartGram's mint-and-ink palette (#2ECC8F / #1A1A2E). Move inline .rep-* rules from app/static/index.html into responsive app/static/style.css rules, introduce a top workspace header with clean sub-tabs ('All-Runs Evaluation' and 'Report Builder', auto-selecting Report Builder on deep links like #/reports?session=..|collection=..), un-cramp KPI cards with AI-vs-Human visual comparison bars, add active filter chips, and make the campaign-grouped evaluation table sortable with sticky headers and distinct visual hierarchy.
 - **Affected:** app/static/index.html, app/static/style.css, app/static/app.js, tests/test_sessions_ui.py, tests/test_bulk_ui.py, tests/test_resume_ui.py
@@ -965,7 +965,7 @@
 ### FEAT-023: Add Mean Run Duration and Human Review Time to #/reports All-Runs Dashboard
 - **Type:** feature
 - **Priority:** P2
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-12
 - **Description:** Display both AI run duration (mean/min-max run duration and per-video mean when recorded) and human blind review time (mean time per video/run) side by side across the #/reports All-Runs Evaluation Dashboard: in a top KPI summary card, in each campaign summary row, in each nested run row (explicit Review Time / Duration column rather than tucked in subtitles), and in All-Runs CSV/Markdown exports.
 - **Affected:** app/jobs.py, app/static/app.js, tests/test_admin_evaluations_offline.py, tests/test_bulk_ui.py

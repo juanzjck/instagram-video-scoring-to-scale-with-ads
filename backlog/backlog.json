@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-03T05:27:11.223872+00:00",
+  "updated_at": "2026-12-03T05:42:53.612315+00:00",
   "features": [
     {
       "id": "FEAT-001",
@@ -1091,9 +1091,9 @@
       "priority": "P2",
       "title": "Redesign /reports Admin Screen for Visual Hierarchy, Scannability & Usability",
       "description": "Improve the visual design, layout, typography, spacing, and interaction polish of the admin #/reports screen inside PartGram's mint-and-ink palette (#2ECC8F / #1A1A2E). Move inline .rep-* rules from app/static/index.html into responsive app/static/style.css rules, introduce a top workspace header with clean sub-tabs ('All-Runs Evaluation' and 'Report Builder', auto-selecting Report Builder on deep links like #/reports?session=..|collection=..), un-cramp KPI cards with AI-vs-Human visual comparison bars, add active filter chips, and make the campaign-grouped evaluation table sortable with sticky headers and distinct visual hierarchy.",
-      "status": "in_sprint",
+      "status": "completed",
       "created_at": "2026-12-03T05:23:52.390546+00:00",
-      "updated_at": "2026-12-03T05:27:11.197655+00:00",
+      "updated_at": "2026-12-03T05:42:53.581060+00:00",
       "deliberation": {
         "dev1_perspective": "1. Styles (app/static/index.html, app/static/style.css): Extract the inline .rep-* style block out of index.html into modular, mobile-responsive rules in style.css refined within PartGram's mint-and-ink tokens (#2ECC8F, #1DB97A, #1A1A2E, #F5F7F5, #F0FFF8); bump style.css?v= and app.js?v=. 2. Layout & Sub-tabs (app/static/app.js): Add a focused #/reports workspace header with top sub-tabs switching between 'All-Runs Evaluation' (default on #/reports) and 'Report Builder' (auto-selected on #/reports?session=..|sessions=..|collection=.. deep links or switchable anytime). 3. All-Runs Evaluation Polish: Replace cramped 5-column KPI boxes with spacious, readable KPI cards (separating Accuracy, Precision/Recall/F1 cleanly, showing spread ranges and AI-vs-Human visual comparison bars); render active filter chips with quick individual clear buttons; add sticky table headers, client-side column sorting on Accuracy/Precision/Recall/F1/False SCALE/Winners Caught/Campaign, sharper visual distinction between collapsible campaign summary rows and indented run detail rows, and cleaner by_llm / mixed-runs presentation. 4. Report Builder Polish: Cleaner scope segmented controls, refined session multi-select cards, and clear inline Markdown/CSV/JSON preview framing.",
         "dev2_perspective": "Keep strictly frontend-only with zero changes to app/evaluate.py, app/report.py, app/jobs.py, app/main.py, or app/p5_template.txt. Preserve blank-is-not-zero across every redesigned KPI card, comparison meter bar, sort comparator (nulls always sorted last/separately, never treated as 0), and table cell ('not available' / '\u2014', never 0 or 0%). Preserve adminOnly nav visibility, isAdminUser() route bounce, zero active-session mutation, esc()-sanitized Markdown/CSV/JSON previews, visible keyboard focus, and reduced-motion/mobile responsiveness.",
@@ -1133,9 +1133,9 @@
       "priority": "P2",
       "title": "Add Mean Run Duration and Human Review Time to #/reports All-Runs Dashboard",
       "description": "Display both AI run duration (mean/min-max run duration and per-video mean when recorded) and human blind review time (mean time per video/run) side by side across the #/reports All-Runs Evaluation Dashboard: in a top KPI summary card, in each campaign summary row, in each nested run row (explicit Review Time / Duration column rather than tucked in subtitles), and in All-Runs CSV/Markdown exports.",
-      "status": "in_sprint",
+      "status": "completed",
       "created_at": "2026-12-03T05:26:19.276349+00:00",
-      "updated_at": "2026-12-03T05:27:11.223831+00:00",
+      "updated_at": "2026-12-03T05:42:53.612270+00:00",
       "deliberation": {
         "dev1_perspective": "1. Backend (app/jobs.py): In all_evaluations() campaign summaries and top-level summary/by_llm aggregates, compute mean_duration_s, min_duration_s, max_duration_s, timed_runs (count of runs with duration_s != None), and mean_per_video_s (mean of timing.end_to_end.mean_s across runs when present) for AI run execution, alongside pooled and per-campaign human.mean_minutes (and human.mean_s) for blind review time. Also populate mean_per_video_s on each run entry from timing.end_to_end.mean_s when available. 2. Frontend (app/static/app.js): On #/reports All-Runs Evaluation Dashboard, add a top KPI card + column for Review Time / Duration showing AI mean run duration (with per-video mean + min-max spread on campaign headers) side by side with human blind review mean time; expose each run's duration_s, per-video mean, and human mean time in nested run rows; include mean_duration_s, mean_per_video_s, and human_mean_minutes in repAllRunsCsv/repAllRunsMarkdown exports.",
         "dev2_perspective": "Enforce blank-is-not-zero across every time aggregation: runs without duration_s, runs without per-video timing, and runs/campaigns without human review minutes must be excluded from the mean denominator (timed_runs) and remain None on the API, rendering 'not available' or '\u2014' in UI and CSV/Markdown (never 0 or 0s). Keep AI run duration clearly labeled and distinct from human blind review time (never mix seconds and minutes). Strictly read-only: zero LLM calls, zero writes under uploads/, and existing mtime cache keys remain valid.",
