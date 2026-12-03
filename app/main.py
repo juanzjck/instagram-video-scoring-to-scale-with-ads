@@ -11,12 +11,12 @@ from datetime import datetime, timezone
 from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import activity, auth, collection, config, dataset, evaluate, export, fetch, genmedia, guard, ingest, iterations, jobs, llm, pipeline, recap, runs, scoring, trash
+from . import activity, auth, collection, config, dataset, evaluate, export, fetch, genmedia, guard, ingest, iterations, jobs, llm, pipeline, recap, report, runs, scoring, trash
 from . import prompt_versions as pv
 from . import score_only as so
 from .config import STATIC
@@ -1379,26 +1379,14 @@ def bulk_cancel(_admin: auth.User = Depends(auth.require_admin)):
 
 @app.get("/api/bulk/{job_id}")
 def bulk_job(job_id: str, _admin: auth.User = Depends(auth.require_admin)):
-    """A job's job.json plus "running" and, per session, "evaluation" (score_only: score_only.evaluate_answers on the
-    session's locked ground truth, metrics None when not available) or "run" (full: the run record of the session
-    that ran). 404 for an unknown job."""
+    """A job's job.json plus "running", job-level "aggregate" KPIs, and per session "evaluation" (score_only:
+    score_only.evaluate_answers on the session's locked ground truth; full: evaluate.run(run_missing=False) on
+    the target session, metrics None when not available) and "run" (full: the run record of the session that ran).
+    404 for an unknown job."""
     try:
-        job = jobs.read_job(job_id)
+        return jobs.evaluate_bulk_job(job_id)
     except KeyError:
         raise HTTPException(404, f"unknown bulk job {job_id!r}") from None
-    live = jobs.snapshot()
-    job["running"] = bool(live["running"] and (live.get("bulk") or {}).get("job_id") == job_id)
-    for sid, e in (job.get("sessions") or {}).items():
-        if job["settings"]["mode"] == "score_only":
-            try:
-                e["evaluation"] = so.evaluate_answers(job_id, sid)
-            except (so.ScoreOnlyError, OSError, ValueError) as err:
-                e["evaluation"] = {"session_id": sid, "metrics": None, "why": str(err)}
-        else:
-            target = e.get("target_session")
-            f = config.UPLOADS / target / dataset.SESSION_FILE if target and config.DATASET_ID_RE.match(target) else None
-            e["run"] = json.loads(f.read_text(encoding="utf-8")).get("run") if f and f.is_file() else None
-    return job
 
 
 def _resume_plan(call):
@@ -1478,6 +1466,35 @@ def admin_stopped(_admin: auth.User = Depends(auth.require_admin)):
     return jobs.stopped()
 
 
+@app.get("/api/admin/evaluations")
+def admin_evaluations(
+    campaign: Optional[str] = None,
+    collection_id: Optional[str] = None,
+    prompt_id: Optional[str] = None,
+    model: Optional[str] = None,
+    mode: str = "all",
+    status: Optional[str] = None,
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=25, ge=1, le=200),
+    _admin: auth.User = Depends(auth.require_admin),
+):
+    """Read-only all-runs evaluation metrics across full pipeline sessions/collections and score_only bulk jobs,
+    grouped by campaign with summary KPIs, provider/model breakdown (excluding mixed=True), and pagination."""
+    try:
+        return jobs.all_evaluations(
+            campaign=campaign,
+            collection_id=collection_id,
+            prompt_id=prompt_id,
+            model=model,
+            mode=mode,
+            status=status,
+            page=page,
+            limit=limit,
+        )
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
 @app.get("/api/admin/runs/{session_id}/resume/plan")
 def admin_run_resume_plan(session_id: str, provider: Optional[str] = None, model: Optional[str] = None,
                           _admin: auth.User = Depends(auth.require_admin)):
@@ -1507,6 +1524,109 @@ def admin_run_resume(session_id: str, body: Optional[RunResume] = None, admin: a
     if job is False:
         raise HTTPException(409, {"message": "a job is running; wait for it to finish", "code": "busy"})
     return {"job_id": job["job_id"], "job": job, "plan": plan, "status": jobs.snapshot()}
+
+
+_REPORT_FORMATS = ("markdown", "json", "csv")
+_REPORT_MEDIA = {
+    "markdown": ("text/markdown; charset=utf-8", "md"),
+    "json": ("application/json", "json"),
+    "csv": ("text/csv; charset=utf-8", "csv"),
+}
+
+
+def _validate_report_params(report_type: str, report_format: str, prompt_id: Optional[str]) -> Optional[str]:
+    if report_type not in report.VALID_REPORT_TYPES:
+        raise HTTPException(
+            422,
+            f"unknown report type {report_type!r}: expected one of {', '.join(report.VALID_REPORT_TYPES)}",
+        )
+    if report_format not in _REPORT_FORMATS:
+        raise HTTPException(
+            422,
+            f"unknown format {report_format!r}: expected one of {', '.join(_REPORT_FORMATS)}",
+        )
+    return _run_prompt(prompt_id)
+
+
+def _report_response(content: str, report_format: str, stem: str, download: bool) -> Response:
+    media_type, ext = _REPORT_MEDIA[report_format]
+    headers = {"Content-Disposition": f'attachment; filename="{stem}.{ext}"'} if download else {}
+    return Response(content=content, media_type=media_type, headers=headers)
+
+
+@app.get("/api/reports/session/{sid}")
+def report_session(
+    sid: str,
+    prompt_id: Optional[str] = None,
+    report_type: str = Query(default="all", alias="type"),
+    report_format: str = Query(default="markdown", alias="format"),
+    download: bool = False,
+    _admin: auth.User = Depends(auth.require_admin),
+):
+    """Read-only evaluation report for a single session (Markdown, JSON, or CSV). Admin only."""
+    prompt_id = _validate_report_params(report_type, report_format, prompt_id)
+    try:
+        report._session_paths(sid)
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from None
+    out = report.generate_session_report(
+        sid,
+        prompt_id=prompt_id,
+        report_type=report_type,
+        format_type=report_format,
+        na=config.NA,
+    )
+    return _report_response(out, report_format, f"report-{sid}", download)
+
+
+@app.get("/api/reports/sessions")
+def report_sessions(
+    ids: Optional[str] = None,
+    limit: int = Query(default=20, ge=0, le=500),
+    prompt_id: Optional[str] = None,
+    report_type: str = Query(default="all", alias="type"),
+    report_format: str = Query(default="markdown", alias="format"),
+    download: bool = False,
+    _admin: auth.User = Depends(auth.require_admin),
+):
+    """Read-only comparative evaluation report across multiple sessions (Markdown, JSON, or CSV). Admin only."""
+    prompt_id = _validate_report_params(report_type, report_format, prompt_id)
+    session_ids: Optional[list[str]] = None
+    if ids is not None:
+        parsed = [s.strip() for s in ids.split(",") if s.strip()]
+        if parsed:
+            for sid in parsed:
+                try:
+                    report._session_paths(sid)
+                except ValueError as e:
+                    raise HTTPException(404, str(e)) from None
+            session_ids = parsed
+    out = report.generate_sessions_report(
+        session_ids=session_ids,
+        prompt_id=prompt_id,
+        limit=limit,
+        format_type=report_format,
+        na=config.NA,
+    )
+    return _report_response(out, report_format, "report-sessions", download)
+
+
+@app.get("/api/reports/collection/{cid}")
+def report_collection(
+    cid: str,
+    prompt_id: Optional[str] = None,
+    report_type: str = Query(default="all", alias="type"),
+    report_format: str = Query(default="markdown", alias="format"),
+    download: bool = False,
+    _admin: auth.User = Depends(auth.require_admin),
+):
+    """Read-only evaluation report for a collection across all its runs (Markdown, JSON, or CSV). Admin only."""
+    _validate_report_params(report_type, report_format, prompt_id)
+    try:
+        out = report.generate_collection_report(cid, format_type=report_format, na=config.NA)
+    except KeyError:
+        raise HTTPException(404, f"unknown collection {cid!r}") from None
+    return _report_response(out, report_format, f"report-{cid}", download)
 
 
 @app.get("/api/health")

@@ -699,7 +699,8 @@ function parseCollRoute(hash) {
 async function openCollection(cid, tab = "dashboard") {
   setView("coll");
   clearInterval(state.timerId);
-  const mine = state.coll = { cid, tab };
+  const prevBulkJob = state.coll?.cid === cid ? state.coll.bulkJob : null;
+  const mine = state.coll = { cid, tab, bulkJob: prevBulkJob, evalData: null, opts: null };
   if (location.hash !== collRoute(cid, tab)) location.hash = collRoute(cid, tab);   // hashchange sees state.coll is current: no reload
   main.innerHTML = `<p class="empty">${tab === "reviews" ? "Loading the reviews of the child sessions…" : "Evaluating child sessions…"}</p>`;
   const base = `/api/collections/${encodeURIComponent(cid)}`;
@@ -715,12 +716,15 @@ async function openCollection(cid, tab = "dashboard") {
   if (state.view !== "coll" || state.coll !== mine) return;
   // without the record the source run cannot be told apart: no checkboxes rather than one on run 001
   const opts = { admin: admin && !!rec, cid, source: rec?.source, source_is_run: rec?.source_is_run };
+  mine.evalData = r;
+  mine.opts = opts;
   main.innerHTML = `<section class="panel"><div class="row"><button class="btn ghost small" id="coll-back">← Sessions</button>
       <b class="session-title">${esc(r.name)}</b>
+      ${admin ? `<a class="btn ghost small" href="#/reports?collection=${esc(encodeURIComponent(cid))}">Report</a>` : ""}
       ${admin ? `<button class="btn danger small" data-delete-collection="${esc(cid)}" ${state.job?.running ? "disabled" : ""}>Delete collection</button>` : ""}</div>
       ${collectionMenu(cid, tab)}<p class="msg" id="coll-msg"></p>
       ${admin ? '<div class="br-panel" id="br-panel"><h4>Bulk run</h4><p class="hint">Loading…</p></div>' : ""}
-      ${tab === "reviews" ? "" : collectionDashboard(r, opts)}</section>${tab === "reviews" ? collectionReviews(r) : ""}`;
+      ${tab === "reviews" ? "" : `<div id="coll-dashboard">${collectionDashboard(r, opts)}</div>`}</section>${tab === "reviews" ? collectionReviews(r) : ""}`;
   if (admin) renderBulkPanel(cid, (r.runs || []).map((x) => x.id));
 }
 
@@ -732,12 +736,14 @@ function collectionMenu(cid, tab) {
 function routeFromHash() {
   if (isTesterUser()) return;                        // a tester has one screen: assigned sessions -> blind review
   if (location.hash === "#/prompts") { if (state.view !== "prompts") openPromptLibrary(); return; }
+  const rep = parseReportsRoute(location.hash);
+  if (rep) { if (state.view !== "reports" || state.repHash !== location.hash) openReports(rep); return; }
   if (location.hash === "#/users") { if (state.view !== "users") openUsersView(); return; }
   if (location.hash === "#/trash") { if (state.view !== "trash") openTrash(); return; }
   if (location.hash === "#/stopped") { if (state.view !== "stopped") openStoppedRuns(); return; }
   const r = parseCollRoute(location.hash);
   if (r) { if (state.view !== "coll" || state.coll?.cid !== r.cid || state.coll.tab !== r.tab) openCollection(r.cid, r.tab); }
-  else if (["coll", "prompts", "users", "trash", "stopped"].includes(state.view)) renderHome();
+  else if (["coll", "prompts", "users", "trash", "stopped", "reports"].includes(state.view)) renderHome();
 }
 window.addEventListener("hashchange", routeFromHash);
 
@@ -1876,6 +1882,8 @@ function timingPanel(pt) {
 // opts {admin, cid, source, source_is_run}: an admin gets a checkbox per run (never on run 001 of an auto-created
 // parent) and the bulk bar; everyone sees the runs removed from the collection.
 function collectionDashboard(r, opts = {}) {
+  const bj = opts.bulkJob ?? (typeof state !== "undefined" ? state.coll?.bulkJob : null);
+  if (bj && typeof collBulkDashboard === "function") return collBulkDashboard(r, bj, opts);
   const pc = (x) => (x == null ? "—" : `${Math.round(x * 100)}%`);
   const aggRows = Object.entries(r.aggregate).map(([name, m]) => `<tr><td>${esc(name)}</td>
     ${["cac_outcome"].map((k) => `<td class="num">${m[k].runs ? `<b>${pc(m[k].mean_accuracy)}</b>
@@ -1971,6 +1979,7 @@ async function renderResults(runMissing = false) {
       <a class="btn small" href="/api/sessions/${sid}/prompt-pack" download>Download prompt pack for AI (.md)</a>
       <a class="btn ghost small" href="/api/sessions/${sid}/export" download>Download results (.zip)</a>
       <a class="btn ghost small" href="/api/sessions/${sid}/export?media=true" download title="Adds clips, audio, keyframes and recap videos (can be large)">Results + media (.zip)</a>
+      ${isAdminUser() ? `<a class="btn ghost small" href="#/reports?session=${sid}">Open in Reports</a>` : ""}
     </div></section>`;
   const cell = (got, exp) => `<td class="${got == null ? "" : got === exp ? "ok" : "bad"}">${esc(label(got))}</td>`;
   const t = e.reviewer_timing;
@@ -2083,7 +2092,7 @@ async function renderBulkPanel(cid, runIds) {
     const pid = brProviderOk(def) ? def.id : (info.providers.find(brProviderOk)?.id || info.default.provider);
     state.br = { cid, sel: new Set(runIds), mode: "full", provider: pid, model: brDefaultModel(info, pid),
       prompt: prompts.some((v) => v.id === pl.system_default) ? pl.system_default : prompts[0]?.id || "",
-      plan: null, planKey: null, confirmed: false, jobId: null, resumeAsk: null };
+      plan: null, planKey: null, confirmed: false, jobId: null, detailJob: null, resumeAsk: null, filterColl: true };
   }
   const b = state.br;
   Object.assign(b, { sessions, prompts, info, jobs: jobList });
@@ -2157,17 +2166,48 @@ function brPlanHtml(b) {
       ${state.job?.running ? '<span class="hint">A job is running; wait for it to finish.</span>' : ""}</div>`;
 }
 
+function brJobOverlap(j, runIds) {
+  if (!Array.isArray(runIds)) return null;
+  const runSet = new Set(runIds);
+  const total = runSet.size;
+  const jIds = [...new Set(j.settings?.session_ids || Object.keys(j.sessions || {}))];
+  const matched = jIds.filter((id) => runSet.has(id)).length;
+  const extra = jIds.length - matched;
+  if (total > 0 && matched === total && extra === 0) {
+    return { kind: "exact", matched, total, extra, text: "Exact match", cls: "SCALE" };
+  }
+  if (matched > 0) {
+    return { kind: "partial", matched, total, extra,
+      text: `${matched} of ${total} runs${extra ? ` (+${extra} other)` : ""}`, cls: "DEFER_TO_HUMAN" };
+  }
+  return { kind: "other", matched: 0, total, extra, text: "Other sessions", cls: "muted" };
+}
+
 function brJobsHtml(b) {
   if (!b.jobs?.length) return '<p class="hint">No bulk job yet.</p>';
   const running = state.job?.running && state.job?.bulk?.job_id;
-  return `<div class="fwrap"><table><tr><th>Job</th><th>Status</th><th>Mode</th><th>Prompt · model</th><th>Sessions done</th><th>Created</th><th>Finished</th><th></th></tr>
-    ${b.jobs.slice(0, 20).map((j) => `<tr${j.job_id === b.jobId ? ' class="current"' : ""}><td><code>${esc(j.job_id)}</code>${j.origin === "run_resume" ? '<div class="cap">Run resume</div>' : ""}</td>
+  const hasScope = Array.isArray(b.runIds);
+  const ovMap = hasScope ? new Map(b.jobs.map((j) => [j.job_id, brJobOverlap(j, b.runIds)])) : null;
+  const matchingCount = hasScope ? b.jobs.filter((j) => ovMap.get(j.job_id)?.kind !== "other").length : b.jobs.length;
+  const filterOn = !!(hasScope && b.filterColl);
+  const visible = filterOn ? b.jobs.filter((j) => ovMap.get(j.job_id)?.kind !== "other") : b.jobs;
+  const toggle = hasScope ? `<div class="row" style="margin:4px 0 8px"><label class="hint"><input type="checkbox" id="br-filter-coll" ${b.filterColl ? "checked" : ""}> This collection (${matchingCount} of ${b.jobs.length})</label></div>` : "";
+  if (!visible.length) return `${toggle}<p class="hint">No bulk job matches this collection's runs yet. Uncheck "This collection" to view all ${plural(b.jobs.length, "job")}.</p>`;
+  const activeBulkId = typeof state !== "undefined" ? state.coll?.bulkJob?.job_id : null;
+  return `${toggle}<div class="fwrap"><table><tr><th>Job</th>${hasScope ? "<th>Scope</th>" : ""}<th>Status</th><th>Mode</th><th>Prompt · model</th><th>Sessions done</th><th>Created</th><th>Finished</th><th></th></tr>
+    ${visible.slice(0, 20).map((j) => {
+      const ov = ovMap?.get(j.job_id);
+      const viewing = activeBulkId === j.job_id;
+      return `<tr${j.job_id === b.jobId ? ' class="current"' : ""}><td><code>${esc(j.job_id)}</code>${j.origin === "run_resume" ? '<div class="cap">Run resume</div>' : ""}</td>
+      ${hasScope ? `<td>${ov ? `<span class="chip ${ov.cls}">${esc(ov.text)}</span>` : ""}</td>` : ""}
       <td>${brStatus(j.job_id === running ? "running" : j.status)}${j.cancelled ? ' <span class="hint">cancelled</span>' : ""}${j.stop_error ? ` <span class="err">${esc(j.stop_error)}</span>` : ""}${j.mixed ? ' <span class="chip mixed">mixed</span>' : ""}
         ${j.status === "partial" && j.job_id !== running ? '<a class="chip stopped" href="#/stopped" title="Resume it on the Stopped runs page (choose the provider there)">Stopped</a>' : ""}</td>
       <td>${esc(j.settings?.mode === "score_only" ? "Score-only" : j.settings?.mode === "full" ? "Full" : NA)}</td>
       <td>${brNa(j.settings?.prompt_id)} · ${brNa(j.settings?.provider)} / ${brNa(j.settings?.model)}</td>
       <td class="num">${j.runs_done} / ${j.runs_total}</td><td>${brNa(localTime(j.created_at))}</td><td>${brNa(localTime(j.finished_at))}</td>
-      <td><button class="btn ghost small" data-br-job="${esc(j.job_id)}">Details</button></td></tr>`).join("")}</table></div>`;
+      <td><div class="row" style="gap:6px"><button class="btn ${viewing ? "" : "ghost "}small" data-br-kpis="${esc(j.job_id)}" aria-pressed="${viewing}">${viewing ? "View KPIs above ✓" : "View KPIs above"}</button>
+        <button class="btn ghost small" data-br-job="${esc(j.job_id)}">Details</button></div></td></tr>`;
+    }).join("")}</table></div>`;
 }
 
 async function brModels(pid) {
@@ -2312,8 +2352,11 @@ function brDetailHtml(j) {
   }).join("");
   const canResume = !j.running && j.status !== "done" && j.status !== "running" && !state.job?.running;
   const ask = b?.resumeAsk?.job_id === j.job_id ? b.resumeAsk : null;
+  const activeBulkId = typeof state !== "undefined" ? state.coll?.bulkJob?.job_id : null;
+  const isViewingKpis = activeBulkId === j.job_id;
   return `<div class="br-detail"><div class="row"><b>Job <code>${esc(j.job_id)}</code></b> ${brStatus(j.running ? "running" : j.status)}
       ${j.cancelled ? '<span class="hint">cancelled</span>' : ""}${j.stop_error ? ` <span class="err">stopped: ${esc(j.stop_error)}</span>` : ""}
+      <button class="btn ${isViewingKpis ? "" : "ghost "}small" data-br-kpis="${esc(j.job_id)}" aria-pressed="${isViewingKpis}">${isViewingKpis ? "View KPIs above ✓" : "View KPIs above"}</button>
       ${canResume ? `<button class="btn small" data-br-resume="${esc(j.job_id)}">Resume</button>` : ""}
       <button class="btn ghost small" id="br-detail-close">Close</button></div>
     <p class="hint">${esc(so ? "Score-only" : "Full")} · <b>${brNa(s.prompt_id)}</b>${s.prompt_sha256 ? ` <code title="prompt SHA-256">${esc(s.prompt_sha256.slice(0, 12))}</code>` : ""} ·
@@ -2333,11 +2376,183 @@ async function brOpenJob(id) {
   try { j = await api(`/api/bulk/${encodeURIComponent(id)}`); }
   catch (e) { if ($("#br-detail")) $("#br-detail").innerHTML = `<p class="msg err">Job ${esc(id)}: ${esc(e.message)}</p>`; return; }
   if (state.br !== b || b.jobId !== id || !$("#br-detail")) return;
+  b.detailJob = j;
+  if (state.coll?.bulkJob?.job_id === id) {
+    state.coll.bulkJob = j;
+    const el = $("#coll-dashboard");
+    if (el && state.coll.evalData) el.innerHTML = collectionDashboard(state.coll.evalData, state.coll.opts || {});
+  }
   const keep = $("#br-resume-confirm")?.checked;               // the poll re-renders: keep a ticked box ticked
   const open = new Set([...main.querySelectorAll("#br-detail details[data-br-sid][open]")].map((d) => d.dataset.brSid));
   $("#br-detail").innerHTML = brDetailHtml(j);
   main.querySelectorAll("#br-detail details[data-br-sid]").forEach((d) => { if (open.has(d.dataset.brSid)) d.open = true; });
   if (keep && $("#br-resume-confirm")) { $("#br-resume-confirm").checked = true; $("#br-resume-go").disabled = false; }
+}
+
+function collRefreshDashboard() {
+  const el = $("#coll-dashboard");
+  if (el && state.coll?.evalData) {
+    el.innerHTML = collectionDashboard(state.coll.evalData, state.coll.opts || {});
+  }
+  if (state.br && $("#br-jobs")) $("#br-jobs").innerHTML = brJobsHtml(state.br);
+  if (state.br?.detailJob && $("#br-detail") && state.br.jobId === state.br.detailJob.job_id) {
+    $("#br-detail").innerHTML = brDetailHtml(state.br.detailJob);
+  }
+}
+
+async function brSelectBulkKpis(id, btn) {
+  const b = state.br;
+  if (!state.coll) return;
+  const listed = b?.jobs?.find((x) => x.job_id === id);
+  let j = b?.detailJob?.job_id === id && b.detailJob.aggregate && !b.detailJob.running
+    && (!listed || listed.status === b.detailJob.status) ? b.detailJob : null;
+  if (!j) {
+    if (btn) btn.disabled = true;
+    try { j = await api(`/api/bulk/${encodeURIComponent(id)}`); }
+    catch (e) {
+      if (btn) btn.disabled = false;
+      if ($("#coll-msg")) $("#coll-msg").textContent = `Could not load bulk job ${id}: ${e.message}`;
+      return;
+    }
+    if (b && (!b.jobId || b.jobId === id)) b.detailJob = j;
+  }
+  if (!state.coll) return;
+  state.coll.bulkJob = j;
+  collRefreshDashboard();
+  $("#coll-dashboard")?.scrollIntoView({ block: "nearest" });
+}
+
+function collResetBulkKpis() {
+  if (!state.coll) return;
+  state.coll.bulkJob = null;
+  collRefreshDashboard();
+}
+
+function collBulkDashboard(r, j) {
+  const agg = j.aggregate || {};
+  const s = j.settings || {};
+  const source = agg.metric_source || null;
+  const sourceLabel = source === "cac_outcome" ? "real CAC outcome"
+    : source === "expected_verdict" ? "expected verdict (scale / don't scale; real CAC not available)"
+    : NA;
+  const provs = agg.providers?.length ? agg.providers : (s.provider ? [s.provider] : []);
+  const models = agg.models?.length ? agg.models : (s.model ? [s.model] : []);
+  const isMixed = !!(agg.mixed || j.mixed);
+  const modeLabel = s.mode === "score_only" ? "Score-only" : s.mode === "full" ? "Full" : NA;
+  const llmSummary = isMixed
+    ? `${provs.length ? provs.map(esc).join(" + ") : esc(NA)} / ${models.length ? models.map(esc).join(", ") : brNa(s.model)} <span class="chip mixed">mixed</span>`
+    : `${provs.length ? provs.map(esc).join(" + ") : brNa(s.provider)} / ${models.length ? models.map(esc).join(", ") : brNa(s.model)}`;
+
+  const kpiPct = (x) => (x == null ? `<span class="na">${NA}</span>` : `${Math.round(x * 100)}%`);
+  const kpiFalseScale = (fs, rate, n) => (n && fs != null
+    ? `${fs}${rate != null ? ` <span class="hint">(${Math.round(rate * 100)}%)</span>` : ""}`
+    : `<span class="na">${NA}</span>`);
+  const kpiWinners = (wc, w, rate, n) => (n && w && wc != null
+    ? `${wc} / ${w}${rate != null ? ` <span class="hint">(${Math.round(rate * 100)}%)</span>` : ""}`
+    : `<span class="na">${NA}</span>`);
+  const kpiN = (n) => (n ? esc(n) : `<span class="na">${NA}</span>`);
+  const kpiConf = (k) => (k?.n && k.tp != null ? `${k.tp} · ${k.fp} · ${k.fn} · ${k.tn}` : "—");
+
+  const banner = `<div class="banner lock row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+    <div><b>Bulk job KPIs:</b> <code>${esc(j.job_id)}</code> ${brStatus(j.running ? "running" : j.status)} ·
+      <b>${brNa(s.prompt_id)}</b> · ${llmSummary} · ${esc(modeLabel)} ·
+      <span class="hint">Measured against ${esc(sourceLabel)}</span></div>
+    <button class="btn ghost small" id="coll-bulk-reset">Back to collection runs</button></div>`;
+
+  const h = agg.human;
+  const hRow = h
+    ? `<tr><td><b>Human (blind)</b>${h.reviewers?.length ? `<div class="cap">${esc(h.reviewers.join(", "))}${h.mean_minutes != null ? ` · ${esc(h.mean_minutes)} min/video` : ""}</div>` : ""}</td>
+        <td class="num">${kpiPct(h.accuracy)}</td>
+        <td class="num">${kpiPct(h.precision)}</td>
+        <td class="num">${kpiPct(h.recall)}</td>
+        <td class="num">${kpiPct(h.f1)}</td>
+        <td class="num">${kpiFalseScale(h.false_scale, h.false_scale_rate, h.n)}</td>
+        <td class="num">${kpiWinners(h.winners_caught, h.winners, h.winners_caught_rate, h.n)}</td>
+        <td class="num">${kpiConf(h)}</td>
+        <td class="num">${kpiN(h.n)}</td></tr>`
+    : `<tr><td><b>Human (blind)</b></td><td colspan="8"><span class="na">${NA}</span> <span class="hint">(no submitted manual review)</span></td></tr>`;
+
+  const accHint = agg.n && agg.mean_accuracy != null
+    ? `<div class="cap">mean ${Math.round(agg.mean_accuracy * 100)}% (${Math.round((agg.min_accuracy ?? agg.mean_accuracy) * 100)}%–${Math.round((agg.max_accuracy ?? agg.mean_accuracy) * 100)}%)</div>`
+    : "";
+  const exactHint = source === "expected_verdict" && agg.expected_verdict?.exact_n
+    ? `<div class="cap">exact 3-way: ${Math.round(agg.expected_verdict.exact_accuracy * 100)}% (${agg.expected_verdict.exact_correct}/${agg.expected_verdict.exact_n})</div>`
+    : "";
+
+  const summaryTable = `<table>
+    <tr><th>Method</th><th>Accuracy</th><th>Precision</th><th>Recall</th><th>F1</th><th>False SCALE</th><th>Winners Caught</th><th title="true pos · false pos · missed winners · true neg">TP · FP · FN · TN</th><th>n</th></tr>
+    <tr><td><b>${brNa(s.prompt_id)}</b> <span class="hint">(${esc(modeLabel)})</span>${exactHint}</td>
+      <td class="num"><b>${kpiPct(agg.accuracy)}</b>${accHint}</td>
+      <td class="num">${kpiPct(agg.precision)}</td>
+      <td class="num">${kpiPct(agg.recall)}</td>
+      <td class="num">${kpiPct(agg.f1)}</td>
+      <td class="num">${kpiFalseScale(agg.false_scale, agg.false_scale_rate, agg.n)}</td>
+      <td class="num">${kpiWinners(agg.winners_caught, agg.winners, agg.winners_caught_rate, agg.n)}</td>
+      <td class="num">${kpiConf(agg)}</td>
+      <td class="num">${kpiN(agg.n)}</td></tr>
+    ${hRow}
+  </table>`;
+
+  const sessIds = s.session_ids?.length ? s.session_ids : Object.keys(j.sessions || {});
+  const runRows = sessIds.map((sid) => {
+    const ent = j.sessions?.[sid] || {};
+    const ev = ent.evaluation;
+    const m = ev?.metrics;
+    const rowKpi = source === "cac_outcome"
+      ? (m?.cac_outcome?.n ? m.cac_outcome : null)
+      : source === "expected_verdict"
+        ? (m?.expected_scale?.n ? m.expected_scale : m?.expected_verdict?.n ? m.expected_verdict : null)
+        : null;
+    const rowMix = !!(ev?.mixed || ent.run?.mixed);
+    const rowProvs = ev?.providers?.length ? ev.providers : (ent.run?.provider ? [ent.run.provider] : (s.provider ? [s.provider] : []));
+    const rowModel = ev?.models?.length ? ev.models.join(", ") : (ent.run?.model || s.model);
+    const rowPrompt = ent.run?.prompt_id || s.prompt_id;
+    const target = ent.target_session || sid;
+    const runMeta = ent.run_n ? ` · run ${String(ent.run_n).padStart(3, "0")}` : "";
+    const scoredText = ent.videos != null
+      ? `${ev?.answered ?? ent.done ?? 0}/${ent.videos}`
+      : (ev?.answered != null ? `${ev.answered}` : `<span class="na">${NA}</span>`);
+
+    let cells;
+    if (ent.error) {
+      cells = `<td colspan="7" class="bad">${esc(ent.error)}</td>`;
+    } else if (!rowKpi) {
+      const why = ev?.why ? ` <span class="hint">(${esc(ev.why)})</span>` : "";
+      cells = `<td class="num">${scoredText}</td>
+        <td class="num"><span class="na">${NA}</span>${why}</td>
+        <td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td>`;
+    } else {
+      const fs = rowKpi.false_scale ?? rowKpi.fp;
+      const neg = rowKpi.fp != null && rowKpi.tn != null ? rowKpi.fp + rowKpi.tn : null;
+      const fsRate = rowKpi.false_scale_rate ?? (neg ? fs / neg : null);
+      const wc = rowKpi.winners_caught ?? rowKpi.tp;
+      const wt = rowKpi.winners ?? (rowKpi.tp != null && rowKpi.fn != null ? rowKpi.tp + rowKpi.fn : null);
+      const wr = rowKpi.winners_caught_rate ?? (wt ? wc / wt : null);
+      const accSub = rowKpi.tp != null && rowKpi.tn != null && rowKpi.n ? `${rowKpi.tp + rowKpi.tn}/${rowKpi.n}`
+        : (rowKpi.correct != null && rowKpi.n ? `${rowKpi.correct}/${rowKpi.n}` : "");
+      cells = `<td class="num">${scoredText}</td>
+        <td class="num">${kpiPct(rowKpi.accuracy)}${accSub ? ` <span class="hint">${esc(accSub)}</span>` : ""}</td>
+        <td class="num">${kpiPct(rowKpi.precision)}</td>
+        <td class="num">${kpiPct(rowKpi.recall)}</td>
+        <td class="num">${kpiPct(rowKpi.f1)}</td>
+        <td class="num">${kpiFalseScale(fs, fsRate, rowKpi.n)}</td>
+        <td class="num">${kpiWinners(wc, wt, wr, rowKpi.n)}</td>`;
+    }
+
+    return `<tr><td>${esc(sessionName(sid))}${esc(runMeta)}<div class="cap"><code>${esc(sid)}</code>${ent.target_session && ent.target_session !== sid ? ` → <code>${esc(ent.target_session)}</code>` : ""}</div></td>
+      <td><b>${brNa(rowPrompt)}</b> · ${rowProvs.length ? esc(rowProvs.join(" + ")) : `<span class="na">${NA}</span>`} / ${brNa(rowModel)}${ent.status && ent.status !== "done" ? ` <span class="hint">${esc(ent.status)}</span>` : ""}${rowMix ? ' <span class="chip mixed">mixed</span>' : ""}</td>
+      ${cells}
+      <td><button class="btn ghost small" data-open-session="${esc(target)}" data-then="eval">Open</button></td></tr>`;
+  }).join("");
+
+  const evCount = agg.sessions_evaluated ?? 0;
+  const totCount = agg.sessions_total ?? sessIds.length;
+  return `${banner}
+    <h4>${esc(r?.name || "Bulk job")}: ${evCount} of ${totCount} sessions evaluated (${agg.videos_scored == null ? NA : agg.videos_scored} videos scored)</h4>
+    ${summaryTable}
+    ${sessIds.length ? `<table><tr><th>Session</th><th>Prompt · model</th><th>Scored</th><th>Accuracy</th><th>Precision</th><th>Recall</th><th>F1</th><th>False SCALE</th><th>Winners Caught</th><th></th></tr>${runRows}</table>`
+      : '<p class="hint">This bulk job has no sessions.</p>'}
+    <p class="hint">Bulk job KPIs measured against ${esc(sourceLabel)}. Missing metrics and unlocked ground truth stay "not available" / "—", never 0.</p>`;
 }
 
 async function brResume(id, confirm, btn) {
@@ -3047,6 +3262,7 @@ function srPoll() {
 
 // ------------------------------------------------------------------ events
 main.addEventListener("change", (ev) => {
+  if (state.view === "reports" && ev.target.closest?.("#rep-root")) return repHandleChange(ev.target);
   if (ev.target.id === "run-prompt") { state.runPrompt = ev.target.value; refreshRunLine(); }
   if (state.br && ev.target.closest?.("#br-panel")) {          // bulk run settings: any change makes the preview stale
     const t = ev.target, b = state.br;
@@ -3057,6 +3273,7 @@ main.addEventListener("change", (ev) => {
     if (t.name === "br-mode") { b.mode = t.value; if ($("#br-mode-hint")) $("#br-mode-hint").textContent = `${BR_MODES[b.mode]}.`; return brChanged(); }
     if (t.id === "br-confirm") { b.confirmed = t.checked; if ($("#br-start")) $("#br-start").disabled = !brCanStart(b); return; }
     if (t.id === "br-resume-confirm") { if ($("#br-resume-go")) $("#br-resume-go").disabled = !t.checked; return; }
+    if (t.id === "br-filter-coll") { b.filterColl = t.checked; if ($("#br-jobs")) $("#br-jobs").innerHTML = brJobsHtml(b); return; }
   }
   if (state.sr && ev.target.closest?.("#sr-dialog")) {          // resume choice: any change makes the preview stale
     const t = ev.target, sr = state.sr;
@@ -3086,6 +3303,7 @@ main.addEventListener("change", (ev) => {
 main.addEventListener("click", async (ev) => {
   const t = ev.target.closest("button");
   if (!t) return;
+  if (state.view === "reports" && t.closest?.("#rep-root") && await repHandleClick(t)) return;
   if (t.dataset.t != null) return seek(+t.dataset.t);
   if (t.dataset.action) return decide(t.dataset.action);
   if (t.id === "ov-toggle") return $("#ov").classList.toggle("open");
@@ -3102,7 +3320,9 @@ main.addEventListener("click", async (ev) => {
     return brChanged();
   }
   if (t.dataset.brJob) { state.br.resumeAsk = null; return brOpenJob(t.dataset.brJob).then(() => $("#br-detail")?.scrollIntoView({ block: "nearest" })); }
-  if (t.id === "br-detail-close") { state.br.jobId = null; state.br.resumeAsk = null; $("#br-detail").innerHTML = ""; return; }
+  if (t.dataset.brKpis) return brSelectBulkKpis(t.dataset.brKpis, t);
+  if (t.id === "coll-bulk-reset") return collResetBulkKpis();
+  if (t.id === "br-detail-close") { state.br.jobId = null; state.br.detailJob = null; state.br.resumeAsk = null; $("#br-detail").innerHTML = ""; return; }
   if (t.dataset.brResume) return brResume(t.dataset.brResume, false, t);
   if (t.id === "br-resume-go") return brResume(t.dataset.job, !!$("#br-resume-confirm")?.checked, t);
   if (t.dataset.srOpen) return srOpen(t.dataset.srOpen);
@@ -3277,6 +3497,7 @@ main.addEventListener("change", async (ev) => {
 // Typing updates the form data directly; the table is not re-rendered, so focus stays put.
 main.addEventListener("input", (ev) => {
   const t = ev.target;
+  if (t.id === "rep-filter-campaign" && state.rep) { state.rep.filters.campaign = t.value; return; }
   if (t.matches(".mc")) {
     const i = +t.dataset.mr, row = state.mr.rows[i];
     row[t.dataset.col] = t.value;
@@ -3313,20 +3534,23 @@ const SESSION_VIEWS = ["setup", "review", "eval", "recap"];
 function setView(v) {
   state.view = v;
   if (v !== "coll") state.coll = null;
-  if (!(v === "coll" || v === "prompts" || v === "users" || v === "trash" || v === "stopped") && /^#\/(collections\/|prompts$|users$|trash$|stopped$)/.test(location.hash)) history.replaceState(null, "", location.pathname + location.search);
+  if (v !== "reports") state.repHash = null;
+  if (!(v === "coll" || v === "prompts" || v === "users" || v === "trash" || v === "stopped" || v === "reports") && /^#\/(collections\/|prompts$|users$|trash$|stopped$|reports(?:$|\?))/.test(location.hash)) history.replaceState(null, "", location.pathname + location.search);
   const inside = SESSION_VIEWS.includes(v);
   $("#session-tabs").hidden = !inside;
   $(".layout").classList.toggle("wide", !inside);
-  $("#tab-home").classList.toggle("active", !inside && v !== "prompts" && v !== "users" && v !== "trash" && v !== "stopped");
+  $("#tab-home").classList.toggle("active", !inside && v !== "prompts" && v !== "users" && v !== "trash" && v !== "stopped" && v !== "reports");
   $("#tab-trash")?.classList.toggle("active", v === "trash");
   $("#tab-stopped")?.classList.toggle("active", v === "stopped");
   $("#tab-prompts").classList.toggle("active", v === "prompts");
+  $("#tab-reports")?.classList.toggle("active", v === "reports");
   const tabUsers = $("#tab-users");
   if (tabUsers) tabUsers.classList.toggle("active", v === "users");
   refreshCrumb();
   for (const name of SESSION_VIEWS) $(`#tab-${name}`).classList.toggle("active", v === name);
 }
 $("#tab-prompts").addEventListener("click", () => openPromptLibrary());
+$("#tab-reports")?.addEventListener("click", () => openReports());
 $("#tab-home").addEventListener("click", () => renderHome());
 $("#tab-users")?.addEventListener("click", () => openUsersView());
 $("#tab-trash")?.addEventListener("click", () => openTrash());
@@ -3953,6 +4177,7 @@ async function initAuth() {
   const loginPw = $("#login-pw");
   const tabUsers = $("#tab-users");
   const tabPrompts = $("#tab-prompts");
+  const tabReports = $("#tab-reports");
   const tabTrash = $("#tab-trash");
   const tabStopped = $("#tab-stopped");
   const tabEval = $("#tab-eval");
@@ -3970,11 +4195,13 @@ async function initAuth() {
       if (userDisplay) userDisplay.textContent = "";
       if (badge) { badge.textContent = "SIGN IN"; badge.className = "chip muted"; }
       if (tabPrompts) tabPrompts.hidden = true;
+      if (tabReports) tabReports.hidden = true;
       if (tabUsers) tabUsers.hidden = true;
       if (tabTrash) tabTrash.hidden = true;
       if (tabStopped) tabStopped.hidden = true;
       if (tabEval) tabEval.hidden = true;
       if (btnLogout) btnLogout.hidden = true;
+      document.querySelectorAll(".adminOnly").forEach((el) => { el.hidden = true; });
       return;
     }
 
@@ -3994,7 +4221,9 @@ async function initAuth() {
     if (revLabel) revLabel.hidden = tester;
     const modeSet = $("fieldset.mode");
     if (modeSet) modeSet.hidden = tester;
+    document.querySelectorAll(".adminOnly").forEach((el) => { el.hidden = !isAdmin; });
     if (tabPrompts) tabPrompts.hidden = !isAdmin;
+    if (tabReports) tabReports.hidden = !isAdmin;
     if (tabUsers) tabUsers.hidden = !isAdmin;
     if (tabTrash) tabTrash.hidden = !isAdmin;
     if (tabStopped) tabStopped.hidden = !isAdmin;
@@ -4027,6 +4256,9 @@ async function initAuth() {
         else renderHome();
       } else if (state.view === "prompts") {
         if (currentUser.role === "admin") openPromptLibrary();
+        else renderHome();
+      } else if (state.view === "reports") {
+        if (currentUser.role === "admin") openReports(parseReportsRoute(location.hash));
         else renderHome();
       } else if (state.view === "trash") {
         if (currentUser.role === "admin") renderTrash();
@@ -4082,7 +4314,7 @@ async function initAuth() {
       updateRoleUI();
       showLogin(false);
       routeFromHash();
-      if (!state.coll && state.view !== "prompts" && state.view !== "users" && state.view !== "trash" && state.view !== "stopped") renderHome();
+      if (!state.coll && state.view !== "prompts" && state.view !== "users" && state.view !== "trash" && state.view !== "stopped" && state.view !== "reports") renderHome();
     } catch (_) {
       currentAuthToken = "";
       currentUser = null;
@@ -4103,3 +4335,770 @@ async function initAuth() {
 }
 
 initAuth();
+
+// --- Admin Reports & All-Runs Evaluation Dashboard (FEAT-013, FEAT-021) -------------------------
+
+const REP_TYPES = [
+  ["all", "All sections"],
+  ["classification", "Classification"],
+  ["videos", "Per-video breakdown"],
+  ["features", "Content features"],
+  ["timing", "Pipeline timing"],
+];
+const REP_FORMATS = [
+  ["markdown", "Markdown (.md)"],
+  ["json", "JSON (.json)"],
+  ["csv", "CSV (.csv)"],
+];
+const REP_NA = "not available";
+
+function repDefaultState() {
+  return {
+    filters: { campaign: "", collection_id: "", prompt_id: "", model: "", mode: "all", status: "", page: 1, limit: 25 },
+    evalData: null,
+    evalLoading: false,
+    evalError: "",
+    expanded: new Set(),
+    gen: {
+      scope: "session",
+      sessionId: "",
+      sessionIds: [],
+      collectionId: "",
+      promptId: "",
+      type: "all",
+      format: "markdown",
+      loading: false,
+      error: "",
+      output: null,
+      outputFormat: "markdown",
+      url: "",
+    },
+    sessions: [],
+    collections: [],
+    prompts: null,
+  };
+}
+
+function parseReportsRoute(hash) {
+  const m = /^#\/reports(?:\?(.*))?$/.exec(hash || "");
+  if (!m) return null;
+  const p = new URLSearchParams(m[1] || "");
+  const session = (p.get("session") || "").trim();
+  const collection = (p.get("collection") || "").trim();
+  const sessions = (p.get("sessions") || "").split(",").map((x) => x.trim()).filter(Boolean);
+  const prompt_id = (p.get("prompt_id") || "").trim();
+  const type = (p.get("type") || "").trim();
+  const format = (p.get("format") || "").trim();
+  const scope = collection ? "collection" : sessions.length ? "sessions" : session ? "session" : "";
+  return { scope, session, collection, sessions, prompt_id, type, format };
+}
+
+function reportsRoute(gen) {
+  const p = new URLSearchParams();
+  if (gen?.scope === "collection" && gen.collectionId) p.set("collection", gen.collectionId);
+  else if (gen?.scope === "session" && gen.sessionId) p.set("session", gen.sessionId);
+  else if (gen?.scope === "sessions" && gen.sessionIds?.length) p.set("sessions", gen.sessionIds.join(","));
+  const qs = p.toString();
+  return `#/reports${qs ? `?${qs}` : ""}`;
+}
+
+function repEvalQuery(filters) {
+  const f = filters || {};
+  const p = new URLSearchParams();
+  if (f.campaign && String(f.campaign).trim()) p.set("campaign", String(f.campaign).trim());
+  if (f.collection_id) p.set("collection_id", f.collection_id);
+  if (f.prompt_id) p.set("prompt_id", f.prompt_id);
+  if (f.model) p.set("model", f.model);
+  p.set("mode", f.mode || "all");
+  if (f.status) p.set("status", f.status);
+  p.set("page", String(Math.max(1, Number(f.page) || 1)));
+  p.set("limit", String(Math.min(200, Math.max(1, Number(f.limit) || 25))));
+  return p.toString();
+}
+
+function repReportUrl(gen, formatOverride = null, download = false) {
+  const g = gen || {};
+  const fmt = formatOverride || g.format || "markdown";
+  const rtype = g.type || "all";
+  let base;
+  const p = new URLSearchParams();
+  if (g.scope === "collection") {
+    base = `/api/reports/collection/${encodeURIComponent(g.collectionId || "")}`;
+  } else if (g.scope === "sessions") {
+    base = "/api/reports/sessions";
+    if (g.sessionIds?.length) p.set("ids", g.sessionIds.join(","));
+  } else {
+    base = `/api/reports/session/${encodeURIComponent(g.sessionId || "")}`;
+  }
+  if (g.promptId) p.set("prompt_id", g.promptId);
+  p.set("type", rtype);
+  p.set("format", fmt);
+  if (download) p.set("download", "1");
+  return `${base}?${p.toString()}`;
+}
+
+const repNaSpan = (txt = REP_NA) => `<span class="na">${esc(txt)}</span>`;
+const repPctNum = (x) => (x == null || Number.isNaN(Number(x)) ? null : `${+(Number(x) * 100).toFixed(1)}%`);
+const repPctCell = (x, naText = "—") => {
+  const s = repPctNum(x);
+  return s == null ? repNaSpan(naText) : esc(s);
+};
+const repSpreadPct = (mean, lo, hi) => {
+  const m = repPctNum(mean);
+  if (m == null) return repNaSpan("—");
+  const l = repPctNum(lo), h = repPctNum(hi);
+  return `<b>${esc(m)}</b>${l != null && h != null ? `<div class="cap">${esc(l)}–${esc(h)}</div>` : ""}`;
+};
+const repSpreadCount = (mean, lo, hi) => {
+  if (mean == null || Number.isNaN(Number(mean))) return repNaSpan("—");
+  const m = +Number(mean).toFixed(1);
+  const sub = lo != null && hi != null ? `<div class="cap">${esc(lo)}–${esc(hi)}</div>` : "";
+  return `<b>${esc(m)}</b>${sub}`;
+};
+function repBasisBadge(src) {
+  if (src === "cac_outcome") return '<span class="chip SCALE" title="Measured against real CAC outcome">CAC outcome</span>';
+  if (src === "expected_verdict") return '<span class="chip DEFER_TO_HUMAN" title="Real CAC not available; measured against expected verdict">Expected verdict</span>';
+  return repNaSpan();
+}
+function repFalseScale(fs, rate, n) {
+  if (!n || fs == null) return repNaSpan("—");
+  const r = repPctNum(rate);
+  return `${esc(fs)}${r != null ? ` <span class="hint">(${esc(r)})</span>` : ""}`;
+}
+function repWinners(wc, w, rate, n) {
+  if (!n || !w || wc == null) return repNaSpan("—");
+  const r = repPctNum(rate);
+  return `${esc(wc)} / ${esc(w)}${r != null ? ` <span class="hint">(${esc(r)})</span>` : ""}`;
+}
+function repHumanCell(h) {
+  if (!h || !h.n) return repNaSpan();
+  const acc = repPctNum(h.accuracy) ?? "—";
+  const rec = repPctNum(h.recall) ?? "—";
+  const fs = h.false_scale != null ? String(h.false_scale) : "—";
+  const who = h.reviewers?.length ? h.reviewers.map(esc).join(", ") : "";
+  const mins = h.mean_minutes != null ? ` · ${esc(h.mean_minutes)}m` : "";
+  return `<span>Acc ${esc(acc)} · Rec ${esc(rec)} · FS ${esc(fs)}</span>${who || mins ? `<div class="cap">${who}${mins}</div>` : ""}`;
+}
+function repProviderHtml(r) {
+  const provs = r.providers?.length ? r.providers : (r.provider ? [r.provider] : []);
+  const mods = r.models?.length ? r.models : (r.model ? [r.model] : []);
+  const pHtml = provs.length ? esc(provs.join(" + ")) : repNaSpan();
+  const mHtml = mods.length ? esc(mods.join(", ")) : repNaSpan();
+  const mix = r.mixed ? ' <span class="chip mixed" title="Scored across multiple providers">mixed</span>' : "";
+  return `${pHtml} / ${mHtml}${mix}`;
+}
+function repModeBadge(m) {
+  if (m === "score_only") return '<span class="chip">Score-only</span>';
+  if (m === "full") return '<span class="chip admin">Full</span>';
+  return repNaSpan();
+}
+function repStatusBadge(st, reason) {
+  if (!st) return repNaSpan();
+  const cls = st === "done" ? "SCALE" : (st === "partial" || st === "stopped") ? "stopped" : st === "running" ? "DEFER_TO_HUMAN" : "muted";
+  const tip = reason ? ` title="${esc(reason)}"` : "";
+  return `<span class="chip ${cls}"${tip}>${esc(st)}</span>`;
+}
+
+function repByLlmHtml(data) {
+  const byLlm = data?.by_llm || {};
+  const mixedRuns = data?.mixed_runs || [];
+  const entries = Object.entries(byLlm);
+  const rows = entries.map(([name, m]) => `<tr>
+    <td><b>${esc(name)}</b></td>
+    <td class="num">${esc(m.runs_evaluated ?? 0)} / ${esc(m.runs_total ?? 0)}</td>
+    <td class="num">${m.videos_scored == null ? repNaSpan() : esc(m.videos_scored)}</td>
+    <td>${repBasisBadge(m.metric_source)}</td>
+    <td class="num">${repSpreadPct(m.mean_accuracy, m.min_accuracy, m.max_accuracy)}</td>
+    <td class="num">${repSpreadPct(m.mean_precision, m.min_precision, m.max_precision)}</td>
+    <td class="num">${repSpreadPct(m.mean_recall, m.min_recall, m.max_recall)}</td>
+    <td class="num">${repSpreadPct(m.mean_f1, m.min_f1, m.max_f1)}</td>
+    <td class="num">${repFalseScale(m.false_scale, m.false_scale_rate, m.n)}</td>
+    <td class="num">${repWinners(m.winners_caught, m.winners, m.winners_caught_rate, m.n)}</td>
+  </tr>`).join("");
+  return `<h4>By Provider / Model (unmixed runs only)</h4>
+    ${rows ? `<div class="tablewrap"><table>
+      <tr><th>Provider / Model</th><th>Runs</th><th>Videos</th><th>Basis</th><th>Mean Acc</th><th>Mean Prec</th><th>Mean Rec</th><th>Mean F1</th><th>False SCALE</th><th>Winners Caught</th></tr>
+      ${rows}</table></div>`
+      : `<p class="hint">${repNaSpan("not available")} — no unmixed single-provider runs match the current filters.</p>`}
+    ${mixedRuns.length ? `<p class="hint"><span class="chip mixed">mixed</span> <b>${esc(mixedRuns.length)}</b> mixed-provider ${mixedRuns.length === 1 ? "run" : "runs"} kept separate from single-provider/model means: <code>${mixedRuns.slice(0, 8).map(esc).join("</code>, <code>")}</code>${mixedRuns.length > 8 ? ` (+${mixedRuns.length - 8} more)` : ""}.</p>` : ""}`;
+}
+
+function repRunRowHtml(r) {
+  const m = r.metrics;
+  const src = m?.metric_source || null;
+  const scoredTxt = r.videos_total != null ? `${r.videos_scored ?? repNaSpan()} / ${r.videos_total}` : (r.videos_scored != null ? String(r.videos_scored) : repNaSpan());
+  const runTag = r.mode === "score_only"
+    ? (r.bulk_job_id ? `<code>${esc(r.bulk_job_id)}</code>` : "score-only")
+    : (r.run_n != null ? `run ${String(r.run_n).padStart(3, "0")}` : "full");
+  const metricCells = m
+    ? `<td class="num">${repPctCell(m.accuracy)}</td>
+       <td class="num">${repPctCell(m.precision)}</td>
+       <td class="num">${repPctCell(m.recall)}</td>
+       <td class="num">${repPctCell(m.f1)}</td>
+       <td class="num">${repFalseScale(m.false_scale, m.false_scale_rate, m.n)}</td>
+       <td class="num">${repWinners(m.winners_caught, m.winners, m.winners_caught_rate, m.n)}</td>`
+    : `<td colspan="6">${repNaSpan()}${r.why ? ` <span class="hint">(${esc(r.why)})</span>` : ""}</td>`;
+  const links = [
+    `<button class="btn ghost small" data-open-session="${esc(r.session_id)}" data-then="eval">Open session</button>`,
+    r.collection_id ? `<a class="btn ghost small" href="#/collections/${esc(encodeURIComponent(r.collection_id))}">Collection</a>` : "",
+  ].filter(Boolean).join(" ");
+  return `<tr class="rep-run-row" data-run-id="${esc(r.run_id)}">
+    <td><div>${esc(r.session_name || r.session_id)}</div>
+      <div class="cap"><code>${esc(r.session_id)}</code> · ${runTag} · ${esc(scoredTxt)} scored</div></td>
+    <td>${r.prompt_id ? `<b>${esc(r.prompt_id)}</b>` : repNaSpan()}<div>${repModeBadge(r.mode)} ${repStatusBadge(r.status, r.stop_reason)}</div></td>
+    <td>${repProviderHtml(r)}<div class="cap">${dur(r.duration_s)} · ${repBasisBadge(src)}</div></td>
+    ${metricCells}
+    <td>${repHumanCell(r.human)}</td>
+    <td><div class="pv-actions">${links}</div></td>
+  </tr>`;
+}
+
+function repCampaignGroupHtml(c, expanded) {
+  const s = c.summary || {};
+  const isOpen = !!expanded?.has?.(c.campaign_key);
+  const prompts = c.prompts?.length ? c.prompts.map(esc).join(", ") : repNaSpan();
+  const modes = c.modes?.length ? c.modes.map(repModeBadge).join(" ") : repNaSpan();
+  const mixTag = c.mixed_runs ? ` <span class="chip mixed">${esc(c.mixed_runs)} mixed</span>` : "";
+  const header = `<tr class="rep-camp-row" data-campaign-key="${esc(c.campaign_key)}">
+    <td><button class="rep-toggle" data-rep-toggle="${esc(c.campaign_key)}" aria-expanded="${isOpen}">${isOpen ? "▾" : "▸"}</button>
+      <b>${esc(c.campaign_name || c.campaign_key)}</b>
+      <div class="cap">${esc(c.runs_evaluated ?? 0)} / ${esc(c.runs_total ?? 0)} runs evaluated · ${c.videos_scored == null ? repNaSpan() : esc(c.videos_scored)} videos${mixTag}</div></td>
+    <td><div>${prompts}</div><div class="cap">${modes}</div></td>
+    <td>${repBasisBadge(s.metric_source)}<div class="cap">${c.providers?.length ? esc(c.providers.join(", ")) : repNaSpan()}</div></td>
+    <td class="num">${repSpreadPct(s.mean_accuracy, s.min_accuracy, s.max_accuracy)}</td>
+    <td class="num">${repSpreadPct(s.mean_precision, s.min_precision, s.max_precision)}</td>
+    <td class="num">${repSpreadPct(s.mean_recall, s.min_recall, s.max_recall)}</td>
+    <td class="num">${repSpreadPct(s.mean_f1, s.min_f1, s.max_f1)}</td>
+    <td class="num">${s.n && s.false_scale != null ? `${repFalseScale(s.false_scale, s.false_scale_rate, s.n)}<div class="cap">mean ${repSpreadCount(s.mean_false_scale, s.min_false_scale, s.max_false_scale)}</div>` : repNaSpan("—")}</td>
+    <td class="num">${s.n && s.winners ? `${repWinners(s.winners_caught, s.winners, s.winners_caught_rate, s.n)}<div class="cap">mean ${repSpreadCount(s.mean_winners_caught, s.min_winners_caught, s.max_winners_caught)}</div>` : repNaSpan("—")}</td>
+    <td>${repHumanCell(s.human)}</td>
+    <td>${c.collection_ids?.length ? `<a class="btn ghost small" href="#/collections/${esc(encodeURIComponent(c.collection_ids[0]))}">Collection</a>` : ""}</td>
+  </tr>`;
+  const runRows = isOpen ? (c.runs || []).map(repRunRowHtml).join("") : "";
+  return header + runRows;
+}
+
+function repEvalSectionHtml(rep) {
+  const f = rep.filters || {};
+  const d = rep.evalData;
+  const af = d?.available_filters || {};
+  const opt = (val, text, cur) => `<option value="${esc(val)}"${String(cur ?? "") === String(val) ? " selected" : ""}>${esc(text)}</option>`;
+  const colls = af.collections || [];
+  const prompts = af.prompts || [];
+  const models = af.models || [];
+  const providers = af.providers || [];
+  const statuses = [...new Set(["done", "partial", "stopped", "running", ...(af.statuses || [])])];
+
+  const filterBar = `<div class="rep-filters">
+    <label>Campaign / brand / session
+      <input id="rep-filter-campaign" type="text" value="${esc(f.campaign || "")}" placeholder="Search campaign or session…">
+    </label>
+    <label>Collection
+      <select id="rep-filter-collection">
+        ${opt("", "All collections", f.collection_id)}
+        ${colls.map((c) => opt(c.id, `${c.name || c.id} (${c.id})`, f.collection_id)).join("")}
+      </select>
+    </label>
+    <label>Prompt
+      <select id="rep-filter-prompt">
+        ${opt("", "All prompts", f.prompt_id)}
+        ${prompts.map((p) => opt(p, p, f.prompt_id)).join("")}
+      </select>
+    </label>
+    <label>Provider / Model
+      <select id="rep-filter-model">
+        ${opt("", "All providers & models", f.model)}
+        ${providers.length ? `<optgroup label="Providers">${providers.map((p) => opt(p, p, f.model)).join("")}</optgroup>` : ""}
+        ${models.length ? `<optgroup label="Models">${models.map((m) => opt(m, m, f.model)).join("")}</optgroup>` : ""}
+      </select>
+    </label>
+    <label>Mode
+      <select id="rep-filter-mode">
+        ${opt("all", "All modes", f.mode || "all")}
+        ${opt("full", "Full pipeline", f.mode)}
+        ${opt("score_only", "Score-only bulk", f.mode)}
+      </select>
+    </label>
+    <label>Status
+      <select id="rep-filter-status">
+        ${opt("", "All statuses", f.status)}
+        ${statuses.map((s) => opt(s, s, f.status)).join("")}
+      </select>
+    </label>
+    <label>Per page
+      <select id="rep-filter-limit">
+        ${[10, 25, 50, 100].map((n) => opt(n, `${n} campaigns`, f.limit || 25)).join("")}
+      </select>
+    </label>
+    <div class="row">
+      <button class="btn small" id="rep-filter-apply">Apply</button>
+      <button class="btn ghost small" id="rep-filter-reset">Reset</button>
+    </div>
+  </div>`;
+
+  let bodyHtml = "";
+  if (rep.evalLoading && !d) {
+    bodyHtml = '<p class="empty">Loading all-runs evaluations…</p>';
+  } else if (rep.evalError) {
+    bodyHtml = `<p class="err">Error loading evaluations: ${esc(rep.evalError)}</p>`;
+  } else if (d) {
+    const s = d.summary || {};
+    const pg = d.pagination || { page: d.page || 1, total_pages: d.total_pages || 0, total_campaigns: d.total_campaigns || 0, total_runs: d.total_runs || 0 };
+    const cards = `<div class="rep-kpis">
+      <div class="rep-kpi"><div class="k">Campaigns · Runs</div><div class="v">${esc(pg.total_campaigns)} · ${esc(pg.total_runs)}</div><div class="cap">${esc(s.runs_evaluated ?? 0)} evaluated · ${s.videos_scored == null ? repNaSpan() : esc(s.videos_scored)} videos</div></div>
+      <div class="rep-kpi"><div class="k">Accuracy</div><div class="v">${repPctCell(s.accuracy, REP_NA)}</div><div class="cap">${s.mean_accuracy != null ? `mean ${repPctNum(s.mean_accuracy)} (${repPctNum(s.min_accuracy)}–${repPctNum(s.max_accuracy)})` : repNaSpan()}</div></div>
+      <div class="rep-kpi"><div class="k">Precision · Recall · F1</div><div class="v">${repPctCell(s.precision)} · ${repPctCell(s.recall)} · ${repPctCell(s.f1)}</div><div class="cap">${repBasisBadge(s.metric_source)}</div></div>
+      <div class="rep-kpi"><div class="k">False SCALE · Winners</div><div class="v">${repFalseScale(s.false_scale, s.false_scale_rate, s.n)} · ${repWinners(s.winners_caught, s.winners, s.winners_caught_rate, s.n)}</div><div class="cap">mixed runs: ${esc(s.mixed_runs ?? d.mixed_runs?.length ?? 0)}</div></div>
+      <div class="rep-kpi"><div class="k">Human (blind)</div><div class="v">${s.human?.n ? repPctCell(s.human.accuracy) : repNaSpan()}</div><div class="cap">${s.human?.n ? `Rec ${repPctNum(s.human.recall) ?? "—"} · ${esc((s.human.reviewers || []).join(", "))}` : "no submitted review"}</div></div>
+    </div>`;
+
+    const camps = d.campaigns || [];
+    const campTable = camps.length
+      ? `<div class="row" style="justify-content:space-between;margin:12px 0 6px">
+           <h4 style="margin:0">Campaigns &amp; Runs (${esc(pg.total_campaigns)} campaigns · ${esc(pg.total_runs)} runs)</h4>
+           <div class="row">
+             <button class="btn ghost small" id="rep-expand-all">Expand all</button>
+             <button class="btn ghost small" id="rep-collapse-all">Collapse all</button>
+           </div>
+         </div>
+         <div class="tablewrap"><table>
+           <tr><th>Campaign / Run</th><th>Prompt · Mode</th><th>Basis · Provider / Model</th><th>Accuracy</th><th>Precision</th><th>Recall</th><th>F1</th><th>False SCALE</th><th>Winners Caught</th><th>Human (blind)</th><th></th></tr>
+           ${camps.map((c) => repCampaignGroupHtml(c, rep.expanded)).join("")}
+         </table></div>`
+      : '<p class="hint">No runs match the current filters.</p>';
+
+    const pager = `<div class="rep-pager">
+      <span class="hint" style="margin:0">Page ${esc(pg.total_pages ? pg.page : 0)} of ${esc(pg.total_pages)} · ${esc(pg.total_campaigns)} campaigns · ${esc(pg.total_runs)} runs</span>
+      <div class="row">
+        <button class="btn ghost small" id="rep-page-prev"${pg.has_prev ? "" : " disabled"}>Prev</button>
+        <button class="btn ghost small" id="rep-page-next"${pg.has_next ? "" : " disabled"}>Next</button>
+      </div>
+    </div>`;
+
+    bodyHtml = `${cards}${repByLlmHtml(d)}${campTable}${pager}`;
+  }
+
+  return `<section class="panel" id="rep-eval-section">
+    <div class="rep-head">
+      <div><h3>All-Runs Evaluation Dashboard <span class="chip admin">admin</span></h3>
+        <p class="hint" style="margin:4px 0 0">Read-only evaluation across full pipeline runs and score-only bulk jobs. Blank or unlocked ground truth stays <code>not available</code> / <code>—</code>, never <code>0</code>.</p></div>
+      <div class="row">
+        <button class="btn ghost small" id="rep-export-csv"${d ? "" : " disabled"}>Download All-Runs CSV</button>
+        <button class="btn ghost small" id="rep-export-md"${d ? "" : " disabled"}>Download All-Runs Markdown</button>
+      </div>
+    </div>
+    ${filterBar}
+    ${bodyHtml}
+  </section>`;
+}
+
+function repParseMarkdown(md) {
+  const lines = String(md ?? "").replace(/\r\n/g, "\n").split("\n");
+  const out = [];
+  let i = 0;
+  const isSep = (ln) => /^\s*\|(?:\s*:?-+:?\s*\|)+\s*$/.test(ln);
+  const splitPipe = (ln) => ln.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  while (i < lines.length) {
+    const ln = lines[i];
+    if (!ln.trim()) { i++; continue; }
+    const hm = /^(#{1,3})\s+(.*)$/.exec(ln);
+    if (hm) { const tag = `h${hm[1].length}`; out.push(`<${tag}>${esc(hm[2])}</${tag}>`); i++; continue; }
+    if (ln.trim().startsWith("|") && i + 1 < lines.length && isSep(lines[i + 1])) {
+      const hdr = splitPipe(ln);
+      i += 2;
+      const body = [];
+      while (i < lines.length && lines[i].trim().startsWith("|")) { body.push(splitPipe(lines[i])); i++; }
+      out.push(`<div class="tablewrap"><table><tr>${hdr.map((h) => `<th>${esc(h)}</th>`).join("")}</tr>${
+        body.map((r) => `<tr>${hdr.map((_, idx) => `<td>${esc(r[idx] ?? "")}</td>`).join("")}</tr>`).join("")}</table></div>`);
+      continue;
+    }
+    if (/^\s*[-*]\s+/.test(ln)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+        items.push(`<li>${esc(lines[i].replace(/^\s*[-*]\s+/, ""))}</li>`);
+        i++;
+      }
+      out.push(`<ul>${items.join("")}</ul>`);
+      continue;
+    }
+    out.push(`<p>${esc(ln)}</p>`);
+    i++;
+  }
+  return `<div class="rep-md">${out.join("")}</div>`;
+}
+
+function repPreviewHtml(gen) {
+  if (gen.loading) return '<p class="hint">Generating report…</p>';
+  if (gen.error) return `<p class="err">Error: ${esc(gen.error)}</p>`;
+  if (gen.output == null) return '<p class="hint">Pick a scope, type, and format, then click <b>Generate</b> to preview inline or download directly.</p>';
+  const fmt = gen.outputFormat || gen.format;
+  if (fmt === "json") {
+    const txt = typeof gen.output === "string" ? gen.output : JSON.stringify(gen.output, null, 2);
+    return `<div class="rep-preview"><pre class="text pv-pre">${esc(txt)}</pre></div>`;
+  }
+  if (fmt === "csv") {
+    const txt = String(gen.output);
+    const rows = parseDelimited(txt, ",", false);
+    const tbl = rows.length
+      ? `<div class="tablewrap"><table><tr>${rows[0].map((h) => `<th>${esc(h)}</th>`).join("")}</tr>${
+          rows.slice(1).map((r) => `<tr>${rows[0].map((_, idx) => `<td>${esc(r[idx] ?? "")}</td>`).join("")}</tr>`).join("")}</table></div>`
+      : "";
+    return `<div class="rep-preview">${tbl}<details style="margin-top:8px"><summary>Raw CSV</summary><pre class="text pv-pre">${esc(txt)}</pre></details></div>`;
+  }
+  const txt = String(gen.output);
+  return `<div class="rep-preview">${repParseMarkdown(txt)}<details style="margin-top:8px"><summary>Raw Markdown</summary><pre class="text pv-pre">${esc(txt)}</pre></details></div>`;
+}
+
+function repGeneratorSectionHtml(rep) {
+  const g = rep.gen || {};
+  const sessions = rep.sessions || [];
+  const collections = rep.collections || [];
+  const prompts = (rep.prompts?.versions || []).filter((v) => v.id !== rep.prompts?.baseline);
+  const opt = (val, text, cur) => `<option value="${esc(val)}"${String(cur ?? "") === String(val) ? " selected" : ""}>${esc(text)}</option>`;
+  const hasKnownSession = !g.sessionId || sessions.some((s) => s.id === g.sessionId);
+  const hasKnownColl = !g.collectionId || collections.some((c) => c.id === g.collectionId);
+
+  let targetControl = "";
+  if (g.scope === "collection") {
+    targetControl = `<label>Collection
+      <select id="rep-gen-collection">
+        ${opt("", "Select collection…", g.collectionId)}
+        ${!hasKnownColl ? opt(g.collectionId, g.collectionId, g.collectionId) : ""}
+        ${collections.map((c) => opt(c.id, `${c.name || c.id} (${c.children ?? 0} runs)`, g.collectionId)).join("")}
+      </select>
+    </label>`;
+  } else if (g.scope === "session") {
+    targetControl = `<label>Session
+      <select id="rep-gen-session">
+        ${opt("", "Select session…", g.sessionId)}
+        ${!hasKnownSession ? opt(g.sessionId, g.sessionId, g.sessionId) : ""}
+        ${sessions.map((s) => opt(s.id, `${s.name || s.id} (${s.id})`, g.sessionId)).join("")}
+      </select>
+    </label>`;
+  }
+
+  const sessSet = new Set(g.sessionIds || []);
+  const multiSessBlock = g.scope === "sessions"
+    ? `<div>
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <span class="hint" style="margin:0">Sessions to compare (<span id="rep-gen-sess-count">${sessSet.size}</span> selected; leave empty for latest 20)</span>
+          <div class="row">
+            <button class="btn ghost small" id="rep-gen-sess-all">Select all</button>
+            <button class="btn ghost small" id="rep-gen-sess-none">Clear</button>
+          </div>
+        </div>
+        <div class="rep-gen-sessions">
+          ${sessions.length ? sessions.map((s) => `<label class="rep-gen-sess"><input type="checkbox" data-rep-gen-sess="${esc(s.id)}"${sessSet.has(s.id) ? " checked" : ""}> <span><b>${esc(s.name || s.id)}</b> <span class="hint"><code>${esc(s.id)}</code></span></span></label>`).join("")
+            : '<p class="hint" style="margin:0">No saved sessions found.</p>'}
+        </div>
+      </div>`
+    : "";
+
+  const needTarget = (g.scope === "session" && !g.sessionId) || (g.scope === "collection" && !g.collectionId);
+  return `<section class="panel" id="rep-gen-section">
+    <h3>Report Table Generator <span class="chip admin">admin</span></h3>
+    <p class="hint" style="margin:4px 0 0">Generate read-only evaluation tables for a session, multi-session comparison, or collection without switching the active session.</p>
+    <div class="rep-gen-form">
+      <label>Scope
+        <select id="rep-gen-scope">
+          ${opt("session", "Single session", g.scope || "session")}
+          ${opt("sessions", "Multiple sessions", g.scope)}
+          ${opt("collection", "Collection", g.scope)}
+        </select>
+      </label>
+      ${targetControl}
+      <label>Prompt version
+        <select id="rep-gen-prompt">
+          ${opt("", "Default / run prompt", g.promptId)}
+          ${prompts.map((p) => opt(p.id, `${p.id}${p.is_production ? " (production)" : ""}`, g.promptId)).join("")}
+        </select>
+      </label>
+      <label>Report type
+        <select id="rep-gen-type">
+          ${REP_TYPES.map(([k, lbl]) => opt(k, lbl, g.type || "all")).join("")}
+        </select>
+      </label>
+      <label>Format
+        <select id="rep-gen-format">
+          ${REP_FORMATS.map(([k, lbl]) => opt(k, lbl, g.format || "markdown")).join("")}
+        </select>
+      </label>
+    </div>
+    ${multiSessBlock}
+    <div class="row">
+      <button class="btn small" id="rep-gen-run"${needTarget || g.loading ? " disabled" : ""}>Generate</button>
+      <button class="btn ghost small" data-rep-dl="markdown"${needTarget ? " disabled" : ""}>Download .md</button>
+      <button class="btn ghost small" data-rep-dl="csv"${needTarget ? " disabled" : ""}>Download .csv</button>
+      <button class="btn ghost small" data-rep-dl="json"${needTarget ? " disabled" : ""}>Download .json</button>
+    </div>
+    <div id="rep-gen-preview">${repPreviewHtml(g)}</div>
+  </section>`;
+}
+
+function reportsPageHtml(rep) {
+  return `<div id="rep-root">${repEvalSectionHtml(rep)}${repGeneratorSectionHtml(rep)}</div>`;
+}
+
+function repCsvEscape(val) {
+  const s = val == null ? REP_NA : String(val);
+  return /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+}
+
+function repAllRunsCsv(data) {
+  const hdr = [
+    "campaign_name", "campaign_id", "brand", "run_id", "session_id", "session_name", "collection_id",
+    "mode", "status", "prompt_id", "providers", "models", "mixed", "metric_source",
+    "videos_scored", "videos_total", "accuracy", "precision", "recall", "f1",
+    "false_scale", "false_scale_rate", "winners_caught", "winners", "winners_caught_rate",
+    "human_accuracy", "human_recall", "duration_s", "why",
+  ];
+  const rows = [hdr];
+  for (const c of (data?.campaigns || [])) {
+    for (const r of (c.runs || [])) {
+      const m = r.metrics;
+      const h = r.human;
+      rows.push([
+        c.campaign_name, c.campaign_id, c.brand, r.run_id, r.session_id, r.session_name, r.collection_id,
+        r.mode, r.status, r.prompt_id, (r.providers || []).join("+") || r.provider, (r.models || []).join(",") || r.model,
+        r.mixed ? "true" : "false", m?.metric_source ?? null,
+        r.videos_scored, r.videos_total, m?.accuracy ?? null, m?.precision ?? null, m?.recall ?? null, m?.f1 ?? null,
+        m?.false_scale ?? null, m?.false_scale_rate ?? null, m?.winners_caught ?? null, m?.winners ?? null, m?.winners_caught_rate ?? null,
+        h?.accuracy ?? null, h?.recall ?? null, r.duration_s ?? null, r.why ?? null,
+      ]);
+    }
+  }
+  return rows.map((row) => row.map(repCsvEscape).join(",")).join("\n");
+}
+
+function repAllRunsMarkdown(data) {
+  const s = data?.summary || {};
+  const na = (v) => (v == null ? REP_NA : String(v));
+  const pc = (v) => (repPctNum(v) ?? REP_NA);
+  const lines = [
+    "# All-Runs Evaluation Dashboard",
+    "",
+    `- Campaigns: ${data?.total_campaigns ?? 0} · Runs: ${data?.total_runs ?? 0} · Evaluated: ${s.runs_evaluated ?? 0} · Videos scored: ${na(s.videos_scored)}`,
+    `- Basis: ${na(s.metric_source)} · Accuracy: ${pc(s.accuracy)} · Precision: ${pc(s.precision)} · Recall: ${pc(s.recall)} · F1: ${pc(s.f1)}`,
+    `- Mixed runs (excluded from by_llm means): ${data?.mixed_runs?.length ?? 0}`,
+    "",
+    "| Campaign | Run | Mode | Status | Prompt | Provider / Model | Basis | Accuracy | Precision | Recall | F1 | False SCALE | Winners Caught |",
+    "|:---|:---|:---|:---|:---|:---|:---|---:|---:|---:|---:|---:|---:|",
+  ];
+  for (const c of (data?.campaigns || [])) {
+    for (const r of (c.runs || [])) {
+      const m = r.metrics;
+      const pm = `${(r.providers || []).join(" + ") || na(r.provider)} / ${(r.models || []).join(", ") || na(r.model)}${r.mixed ? " (mixed)" : ""}`;
+      lines.push(`| ${c.campaign_name || c.campaign_key} | ${r.run_id} | ${na(r.mode)} | ${na(r.status)} | ${na(r.prompt_id)} | ${pm} | ${na(m?.metric_source)} | ${pc(m?.accuracy)} | ${pc(m?.precision)} | ${pc(m?.recall)} | ${pc(m?.f1)} | ${na(m?.false_scale)} | ${m?.winners ? `${na(m?.winners_caught)}/${m.winners}` : REP_NA} |`);
+    }
+  }
+  return lines.join("\n");
+}
+
+function repTriggerBlobDownload(content, filename, mimeType) {
+  const blob = content instanceof Blob ? content : new Blob([content], { type: mimeType || "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function repRedrawEval() {
+  const el = $("#rep-eval-section");
+  if (el && state.rep) el.outerHTML = repEvalSectionHtml(state.rep);
+}
+function repRedrawGen() {
+  const el = $("#rep-gen-section");
+  if (el && state.rep) el.outerHTML = repGeneratorSectionHtml(state.rep);
+}
+
+async function repFetchEvaluations() {
+  if (!state.rep || !isAdminUser()) return;
+  const rep = state.rep;
+  rep.evalLoading = true;
+  rep.evalError = "";
+  repRedrawEval();
+  try {
+    rep.evalData = await api(`/api/admin/evaluations?${repEvalQuery(rep.filters)}`);
+  } catch (e) {
+    rep.evalError = e.message || "Failed to load evaluations";
+  } finally {
+    rep.evalLoading = false;
+    if (state.view === "reports") repRedrawEval();
+  }
+}
+
+async function repGenerateReport() {
+  if (!state.rep || !isAdminUser()) return;
+  const g = state.rep.gen;
+  const url = repReportUrl(g);
+  g.loading = true;
+  g.error = "";
+  g.url = url;
+  repRedrawGen();
+  try {
+    const out = await api(url);
+    g.output = out;
+    g.outputFormat = g.format || "markdown";
+  } catch (e) {
+    g.error = e.message || "Failed to generate report";
+    g.output = null;
+  } finally {
+    g.loading = false;
+    if (state.view === "reports") repRedrawGen();
+  }
+}
+
+async function repDownloadReport(fmt) {
+  if (!state.rep || !isAdminUser()) return;
+  const g = state.rep.gen;
+  const url = repReportUrl(g, fmt, true);
+  g.error = "";
+  const headers = currentAuthToken ? { Authorization: `Bearer ${currentAuthToken}` } : {};
+  try {
+    const r = await fetch(url, { headers });
+    if (!r.ok) {
+      let msg = r.statusText;
+      try { msg = (await r.json()).detail || msg; } catch (_) {}
+      throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+    }
+    const cd = r.headers.get("content-disposition") || "";
+    const m = /filename="([^"]+)"/.exec(cd);
+    const ext = fmt === "markdown" ? "md" : fmt;
+    const fname = m ? m[1] : `report-${g.scope}.${ext}`;
+    repTriggerBlobDownload(await r.blob(), fname);
+  } catch (e) {
+    g.error = e.message || "Download failed";
+    if (state.view === "reports") repRedrawGen();
+  }
+}
+
+function repHandleChange(t) {
+  const rep = state.rep;
+  if (!rep) return;
+  if (t.id === "rep-filter-campaign") { rep.filters.campaign = t.value; return; }
+  if (t.id === "rep-filter-collection") { rep.filters.collection_id = t.value; rep.filters.page = 1; return repFetchEvaluations(); }
+  if (t.id === "rep-filter-prompt") { rep.filters.prompt_id = t.value; rep.filters.page = 1; return repFetchEvaluations(); }
+  if (t.id === "rep-filter-model") { rep.filters.model = t.value; rep.filters.page = 1; return repFetchEvaluations(); }
+  if (t.id === "rep-filter-mode") { rep.filters.mode = t.value || "all"; rep.filters.page = 1; return repFetchEvaluations(); }
+  if (t.id === "rep-filter-status") { rep.filters.status = t.value; rep.filters.page = 1; return repFetchEvaluations(); }
+  if (t.id === "rep-filter-limit") { rep.filters.limit = +t.value || 25; rep.filters.page = 1; return repFetchEvaluations(); }
+
+  const g = rep.gen;
+  if (t.id === "rep-gen-scope") { g.scope = t.value; g.error = ""; g.output = null; return repRedrawGen(); }
+  if (t.id === "rep-gen-session") { g.sessionId = t.value; g.error = ""; return repRedrawGen(); }
+  if (t.id === "rep-gen-collection") { g.collectionId = t.value; g.error = ""; return repRedrawGen(); }
+  if (t.id === "rep-gen-prompt") { g.promptId = t.value; return; }
+  if (t.id === "rep-gen-type") { g.type = t.value; return; }
+  if (t.id === "rep-gen-format") { g.format = t.value; return; }
+  if (t.dataset.repGenSess) {
+    const id = t.dataset.repGenSess;
+    const set = new Set(g.sessionIds || []);
+    if (t.checked) set.add(id); else set.delete(id);
+    g.sessionIds = [...set];
+    if ($("#rep-gen-sess-count")) $("#rep-gen-sess-count").textContent = String(g.sessionIds.length);
+  }
+}
+
+async function repHandleClick(t) {
+  const rep = state.rep;
+  if (!rep) return false;
+  if (t.id === "rep-filter-apply") { rep.filters.page = 1; await repFetchEvaluations(); return true; }
+  if (t.id === "rep-filter-reset") {
+    rep.filters = { campaign: "", collection_id: "", prompt_id: "", model: "", mode: "all", status: "", page: 1, limit: rep.filters.limit || 25 };
+    await repFetchEvaluations();
+    return true;
+  }
+  if (t.dataset.repToggle != null) {
+    const key = t.dataset.repToggle;
+    if (rep.expanded.has(key)) rep.expanded.delete(key); else rep.expanded.add(key);
+    repRedrawEval();
+    return true;
+  }
+  if (t.id === "rep-expand-all") {
+    for (const c of (rep.evalData?.campaigns || [])) rep.expanded.add(c.campaign_key);
+    repRedrawEval();
+    return true;
+  }
+  if (t.id === "rep-collapse-all") { rep.expanded.clear(); repRedrawEval(); return true; }
+  if (t.id === "rep-page-prev" && rep.filters.page > 1) { rep.filters.page--; await repFetchEvaluations(); return true; }
+  if (t.id === "rep-page-next" && rep.evalData?.pagination?.has_next) { rep.filters.page++; await repFetchEvaluations(); return true; }
+  if (t.id === "rep-export-csv" && rep.evalData) {
+    repTriggerBlobDownload(repAllRunsCsv(rep.evalData), "all-runs-evaluations.csv", "text/csv;charset=utf-8");
+    return true;
+  }
+  if (t.id === "rep-export-md" && rep.evalData) {
+    repTriggerBlobDownload(repAllRunsMarkdown(rep.evalData), "all-runs-evaluations.md", "text/markdown;charset=utf-8");
+    return true;
+  }
+  if (t.id === "rep-gen-sess-all") {
+    rep.gen.sessionIds = (rep.sessions || []).map((s) => s.id);
+    repRedrawGen();
+    return true;
+  }
+  if (t.id === "rep-gen-sess-none") { rep.gen.sessionIds = []; repRedrawGen(); return true; }
+  if (t.id === "rep-gen-run") { await repGenerateReport(); return true; }
+  if (t.dataset.repDl) { await repDownloadReport(t.dataset.repDl); return true; }
+  return false;
+}
+
+main.addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && ev.target?.id === "rep-filter-campaign" && state.view === "reports" && state.rep) {
+    ev.preventDefault();
+    state.rep.filters.campaign = ev.target.value;
+    state.rep.filters.page = 1;
+    repFetchEvaluations();
+  }
+});
+
+async function openReports(routeOpts = null) {
+  if (!isAdminUser()) return renderHome();
+  state.rep ||= repDefaultState();
+  const g = state.rep.gen;
+  if (routeOpts) {
+    if (routeOpts.scope === "collection" && routeOpts.collection) {
+      g.scope = "collection"; g.collectionId = routeOpts.collection; g.output = null; g.error = "";
+    } else if (routeOpts.scope === "sessions" && routeOpts.sessions?.length) {
+      g.scope = "sessions"; g.sessionIds = routeOpts.sessions; g.output = null; g.error = "";
+    } else if (routeOpts.scope === "session" && routeOpts.session) {
+      g.scope = "session"; g.sessionId = routeOpts.session; g.output = null; g.error = "";
+    }
+    if (routeOpts.prompt_id) g.promptId = routeOpts.prompt_id;
+    if (routeOpts.type) g.type = routeOpts.type;
+    if (routeOpts.format) g.format = routeOpts.format;
+  }
+  setView("reports");
+  clearInterval(state.timerId);
+  const targetHash = routeOpts ? (location.hash.startsWith("#/reports") ? location.hash : reportsRoute(g)) : "#/reports";
+  state.repHash = targetHash;
+  if (location.hash !== targetHash) location.hash = targetHash;
+  return renderReports();
+}
+
+async function renderReports() {
+  if (!isAdminUser()) return renderHome();
+  setView("reports");
+  state.rep ||= repDefaultState();
+  const rep = state.rep;
+  rep.evalLoading = true;
+  rep.evalError = "";
+  main.innerHTML = reportsPageHtml(rep);
+
+  const [evalRes, sessRes, collRes, promptRes] = await Promise.allSettled([
+    api(`/api/admin/evaluations?${repEvalQuery(rep.filters)}`),
+    api("/api/sessions"),
+    api("/api/collections"),
+    api("/api/prompts"),
+  ]);
+  if (state.view !== "reports") return;
+  rep.evalLoading = false;
+  if (evalRes.status === "fulfilled") rep.evalData = evalRes.value;
+  else rep.evalError = evalRes.reason?.message || "Failed to load evaluations";
+  if (sessRes.status === "fulfilled" && Array.isArray(sessRes.value)) rep.sessions = sessRes.value;
+  if (collRes.status === "fulfilled" && Array.isArray(collRes.value)) rep.collections = collRes.value;
+  if (promptRes.status === "fulfilled") rep.prompts = promptRes.value;
+  main.innerHTML = reportsPageHtml(rep);
+}

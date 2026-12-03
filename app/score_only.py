@@ -276,8 +276,9 @@ def evaluate_answers(job_id, session_id):
     answers = {x: a for x, a in latest(read_answers(answers_path(job_id, session_id))).items() if a.get("status") == "done"}
     verdicts = {x: a.get("final_verdict") for x, a in answers.items()}
     providers = sorted({a.get("provider") for a in answers.values() if a.get("provider")})
+    models = sorted({a.get("model") for a in answers.values() if a.get("model")})
     out = {"session_id": session_id, "answered": len(answers), "ground_truth_locked": _gt_locked(session_id),
-           "metrics": None, "why": None, "mixed": len(providers) > 1, "providers": providers,
+           "metrics": None, "why": None, "mixed": len(providers) > 1, "providers": providers, "models": models,
            "video_provider": {x: a.get("provider") for x, a in answers.items()},     # who answered each video
            "videos": {x: {"model_verdict": a.get("model_verdict"), "final_verdict": a.get("final_verdict"),
                           "score": a.get("score"), "rule_override": a.get("rule_override")} for x, a in answers.items()}}
@@ -290,3 +291,38 @@ def evaluate_answers(job_id, session_id):
         return out
     out["metrics"] = evaluate.verdict_metrics(verdicts, keys, multimodal=True)
     return out
+
+
+def human_baseline(session_id):
+    """Blind human reviewer confusion counts for one session against its locked ground truth, or None when
+    absent or ground truth is not locked. Strictly read-only (uses config.pinned and evaluate.py)."""
+    if not _gt_locked(session_id):
+        return None
+    paths = session_paths(session_id)
+    with config.pinned(paths):
+        manual = evaluate._manual()
+    if not manual:
+        return None
+    keys = evaluate.truth(paths["DATA"])
+    rows = [m for m in manual if m.get("video_id") in keys and m.get("decision")]
+    if not rows:
+        return None
+    mins = [x for x in (evaluate.num(m.get("minutes_spent")) for m in rows) if x is not None]
+    exp_scale = evaluate.confusion(
+        (evaluate._scale(scoring.normalise_verdict(m["decision"]) or m["decision"]),
+         evaluate._scale(keys[m["video_id"]]["expected"]))
+        for m in rows
+    )
+    cac_out = evaluate.confusion(
+        (evaluate._scale(scoring.normalise_verdict(m["decision"]) or m["decision"]),
+         keys[m["video_id"]]["cac_call"])
+        for m in rows
+    )
+    if not exp_scale["n"] and not cac_out["n"]:
+        return None
+    return {
+        "reviewers": sorted({m["reviewer"] for m in rows if m.get("reviewer")}),
+        "minutes": mins,
+        "expected_scale": exp_scale,
+        "cac_outcome": cac_out,
+    }

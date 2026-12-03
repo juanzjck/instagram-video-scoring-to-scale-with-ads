@@ -1,0 +1,378 @@
+"""Offline tests for FEAT-021 / TASK-11-05: read-only GET /api/admin/evaluations all-runs aggregator
+with campaign grouping, caching, filters, and pagination.
+
+Runs strictly offline in temp uploads/ using fake LLM clients and zero network/paid calls.
+"""
+
+import json
+import os
+import time
+from types import SimpleNamespace
+
+import pandas as pd
+import pytest
+from fastapi.testclient import TestClient
+
+from app import collection, config, evaluate, jobs, llm, pipeline, prompts, trash
+from app import prompt_versions as pv
+from app.main import app
+from tests.test_bulk_kpis_offline import _set_verdicts, _setup_deuna_sessions
+from tests.test_bulk_runs_offline import (  # noqa: F401
+    ADMIN, BRAND, CHOICE, OPEN, OTHER, S1, S2, TESTER, VIDEOS,
+    _client, _digest, _session, _sj, _tree, env, real_auth,
+)
+
+
+def _csv(path, header, rows):
+    pd.DataFrame(rows, columns=header).to_csv(path, index=False)
+
+
+def _reply(verdict="SCALE", score=75):
+    return f"VERDICT: {verdict}\nSCORE: {score}\nSCORE_RANGE: 65-85\nCONFIDENCE: HIGH\nREASONS:\n1. a\n2. b\n3. c\n"
+
+
+def test_admin_evaluations_rbac_401_403_and_200(env, real_auth):
+    jobs.start_bulk([S1], "P6", *CHOICE.values(), "score_only", background=False)
+    env.msgs.calls.clear()
+    before_tree = _tree(env.up)
+
+    # 401 unauthenticated
+    r_anon = _client(None).get("/api/admin/evaluations")
+    assert r_anon.status_code == 401
+
+    # 403 non-admin (brand and tester)
+    for user in (BRAND, TESTER):
+        r_forbid = _client(user).get("/api/admin/evaluations")
+        assert r_forbid.status_code == 403
+
+    # 200 admin
+    r_ok = _client(ADMIN).get("/api/admin/evaluations")
+    assert r_ok.status_code == 200, r_ok.text
+    body = r_ok.json()
+    assert body["total_campaigns"] == 1
+    assert body["total_runs"] == 1
+    assert env.msgs.calls == [] and _tree(env.up) == before_tree
+
+
+def test_combined_full_collection_and_score_only_aggregation_and_invariance(env):
+    # Blind human review on S1 and S2
+    _csv(env.up / S1 / "manual_review.csv",
+         ["video_id", "reviewer", "decision", "minutes_spent"],
+         [["v1", "Ana", "SCALE", 4.0], ["v2", "Ana", "SCALE", 2.0], ["v3", "Ana", "DO_NOT_SCALE", 3.0]])
+    _csv(env.up / S2 / "manual_review.csv",
+         ["video_id", "reviewer", "decision", "minutes_spent"],
+         [["v1", "Bo", "SCALE", 5.0], ["v2", "Bo", "DO_NOT_SCALE", 4.0], ["v3", "Bo", "DO_NOT_SCALE", 3.0]])
+
+    # 1) Full run on S1 (CHOICE)
+    jobs.start_bulk([S1], "P6", *CHOICE.values(), "full", background=False)
+    # 2) Full run on S1 with OTHER -> creates a collection + child run (run 002)
+    j_child = jobs.start_bulk([S1], "P6", *OTHER.values(), "full", background=False)
+    child_sid = jobs.read_job(j_child["job_id"])["sessions"][S1]["target_session"]
+    assert child_sid and child_sid != S1
+    col_id = _sj(child_sid)["collection"]["id"]
+
+    # 3) Score-only bulk run over [S1, S2] with CHOICE
+    j_so = jobs.start_bulk([S1, S2], "P6", *CHOICE.values(), "score_only", background=False)
+
+    # 4) Deuna sessions (expected_verdict fallback, blank CAC) scored via score_only
+    _setup_deuna_sessions(env.up)
+    _set_verdicts(env, {
+        ("deuna_1", "v1"): "SCALE", ("deuna_1", "v2"): "SCALE", ("deuna_1", "v3"): "DO_NOT_SCALE",
+        ("deuna_2", "v1"): "SCALE", ("deuna_2", "v2"): "DO_NOT_SCALE", ("deuna_2", "v3"): "DEFER_TO_HUMAN",
+    })
+    j_deuna = jobs.start_bulk(["deuna_1", "deuna_2"], "P6", *CHOICE.values(), "score_only", background=False)
+
+    env.msgs.calls.clear()
+    env.calls["vision"].clear()
+    before_tree = _tree(env.up)
+    before_open = _digest(env.up / OPEN)
+
+    res = TestClient(app).get("/api/admin/evaluations")
+    assert res.status_code == 200, res.text
+    body = res.json()
+
+    # Two campaign groups: XTB · 1 (4 runs: S1 full, child full, S1 score_only, S2 score_only) and Deuna · 1 (2 runs)
+    assert body["total_campaigns"] == 2
+    assert body["total_runs"] == 6
+    by_name = {c["campaign_name"]: c for c in body["campaigns"]}
+    assert set(by_name) == {"XTB · 1", "Deuna · 1"}
+
+    xtb = by_name["XTB · 1"]
+    assert xtb["runs_total"] == 4
+    assert xtb["runs_evaluated"] == 4
+    assert xtb["videos_scored"] == 12
+    assert set(xtb["modes"]) == {"full", "score_only"}
+    assert col_id in xtb["collection_ids"]
+    xtb_runs = {r["run_id"]: r for r in xtb["runs"]}
+    assert f"full:{S1}:1" in xtb_runs
+    assert f"full:{child_sid}:2" in xtb_runs
+    assert f"score_only:{j_so['job_id']}:{S1}" in xtb_runs
+    assert f"score_only:{j_so['job_id']}:{S2}" in xtb_runs
+    assert xtb_runs[f"full:{child_sid}:2"]["collection_id"] == col_id
+    assert xtb_runs[f"score_only:{j_so['job_id']}:{S1}"]["bulk_job_id"] == j_so["job_id"]
+
+    # XTB primary metric is cac_outcome; all 4 runs got 100% accuracy (TP=4, TN=8, n=12)
+    xs = xtb["summary"]
+    assert xs["metric_source"] == "cac_outcome"
+    assert (xs["accuracy"], xs["precision"], xs["recall"], xs["f1"]) == (1.0, 1.0, 1.0, 1.0)
+    assert (xs["mean_accuracy"], xs["min_accuracy"], xs["max_accuracy"]) == (1.0, 1.0, 1.0)
+    assert (xs["mean_recall"], xs["min_recall"], xs["max_recall"]) == (1.0, 1.0, 1.0)
+    assert (xs["mean_precision"], xs["min_precision"], xs["max_precision"]) == (1.0, 1.0, 1.0)
+    assert (xs["mean_f1"], xs["min_f1"], xs["max_f1"]) == (1.0, 1.0, 1.0)
+    assert (xs["mean_false_scale"], xs["min_false_scale"], xs["max_false_scale"]) == (0.0, 0, 0)
+    assert (xs["mean_winners_caught"], xs["min_winners_caught"], xs["max_winners_caught"]) == (1.0, 1, 1)
+    # Human baseline deduplicated per session_id (S1 + S2 = 6 rows, NOT 9!)
+    assert xs["human"] is not None
+    assert xs["human"]["metric_source"] == "cac_outcome"
+    assert xs["human"]["n"] == 6
+    assert xs["human"]["reviewers"] == ["Ana", "Bo"]
+
+    # Deuna primary metric falls back to expected_verdict; cac_outcome fields remain None
+    deuna = by_name["Deuna · 1"]
+    assert deuna["runs_total"] == 2
+    assert deuna["summary"]["metric_source"] == "expected_verdict"
+    assert deuna["summary"]["accuracy"] == 0.667
+    assert deuna["summary"]["mean_recall"] == 0.75
+    assert deuna["summary"]["min_recall"] == 0.5
+    assert deuna["summary"]["max_recall"] == 1.0
+    assert deuna["summary"]["human"] is None
+    assert deuna["summary"]["cac_outcome"]["n"] == 0
+    for k in ("accuracy", "precision", "recall", "f1", "false_scale", "winners_caught",
+              "mean_accuracy", "min_accuracy", "max_accuracy"):
+        assert deuna["summary"]["cac_outcome"][k] is None
+
+    # Strictly read-only, zero LLM calls, open session unchanged
+    assert env.msgs.calls == [] and env.calls["vision"] == [] and env.calls["forbidden"] == 0
+    assert _tree(env.up) == before_tree
+    assert _digest(env.up / OPEN) == before_open
+    assert config.DATASET_ID == OPEN
+
+
+def test_pagination_and_all_filters(env):
+    # Create 3 distinct campaigns with different prompts, models, modes, and statuses
+    pid2 = pv.create("P6", prompts.P6.replace("--- End of examples ---", "TUNED\n--- End of examples ---"))["id"]
+    _setup_deuna_sessions(env.up)
+    for d in ("deuna_1", "deuna_2"):
+        # Make deuna_1 and deuna_2 two distinct campaigns for pagination testing
+        camp = "DeunaA" if d == "deuna_1" else "DeunaB"
+        _csv(env.up / d / "campaigns.csv", ["campaign_id", "brand"], [[d, camp]])
+
+    # Campaign 1: XTB (full, P6, CHOICE, done) + collection child (full, P6, OTHER, done)
+    jobs.start_bulk([S1], "P6", *CHOICE.values(), "full", background=False)
+    j_child = jobs.start_bulk([S1], "P6", *OTHER.values(), "full", background=False)
+    child_sid = jobs.read_job(j_child["job_id"])["sessions"][S1]["target_session"]
+    col_id = _sj(child_sid)["collection"]["id"]
+
+    # Campaign 2: DeunaA (score_only, P6, CHOICE, done)
+    jobs.start_bulk(["deuna_1"], "P6", *CHOICE.values(), "score_only", background=False)
+
+    # Campaign 3: DeunaB (score_only, P6.2, CHOICE, partial/stopped on v2)
+    env.msgs.hook = lambda sid, vid: jobs.cancel_bulk() if vid == "v1" else None
+    jobs.start_bulk(["deuna_2"], pid2, *CHOICE.values(), "score_only", background=False)
+    env.msgs.hook = None
+
+    c = TestClient(app)
+    # Pagination: 3 campaigns total, limit=2 -> page 1 has 2, page 2 has 1, page 3 has 0
+    p1 = c.get("/api/admin/evaluations", params={"page": 1, "limit": 2}).json()
+    p2 = c.get("/api/admin/evaluations", params={"page": 2, "limit": 2}).json()
+    p3 = c.get("/api/admin/evaluations", params={"page": 3, "limit": 2}).json()
+    assert p1["total_campaigns"] == 3 and p1["total_pages"] == 2 and p1["total_runs"] == 4
+    assert len(p1["campaigns"]) == 2 and p1["pagination"]["has_next"] is True and p1["pagination"]["has_prev"] is False
+    assert len(p2["campaigns"]) == 1 and p2["pagination"]["has_next"] is False and p2["pagination"]["has_prev"] is True
+    assert len(p3["campaigns"]) == 0
+    seen_keys = [x["campaign_key"] for x in p1["campaigns"] + p2["campaigns"]]
+    assert len(set(seen_keys)) == 3
+
+    # Filter: campaign
+    f_camp = c.get("/api/admin/evaluations", params={"campaign": "DeunaA"}).json()
+    assert f_camp["total_campaigns"] == 1 and f_camp["campaigns"][0]["brand"] == "DeunaA"
+
+    # Filter: collection_id
+    f_col = c.get("/api/admin/evaluations", params={"collection_id": col_id}).json()
+    assert f_col["total_campaigns"] == 1 and f_col["total_runs"] == 2
+
+    # Filter: prompt_id
+    f_prompt = c.get("/api/admin/evaluations", params={"prompt_id": pid2}).json()
+    assert f_prompt["total_runs"] == 1 and f_prompt["campaigns"][0]["brand"] == "DeunaB"
+
+    # Filter: model (matches model or provider)
+    f_mod = c.get("/api/admin/evaluations", params={"model": OTHER["model"]}).json()
+    assert f_mod["total_runs"] == 1 and f_mod["campaigns"][0]["runs"][0]["session_id"] == child_sid
+    f_prov = c.get("/api/admin/evaluations", params={"model": "anthropic"}).json()
+    assert f_prov["total_runs"] == 4
+
+    # Filter: mode
+    assert c.get("/api/admin/evaluations", params={"mode": "full"}).json()["total_runs"] == 2
+    assert c.get("/api/admin/evaluations", params={"mode": "score_only"}).json()["total_runs"] == 2
+
+    # Filter: status (partial and stopped alias)
+    assert c.get("/api/admin/evaluations", params={"status": "partial"}).json()["total_runs"] == 1
+    assert c.get("/api/admin/evaluations", params={"status": "stopped"}).json()["total_runs"] == 1
+    assert c.get("/api/admin/evaluations", params={"status": "done"}).json()["total_runs"] == 3
+
+    # Invalid query params -> 422
+    assert c.get("/api/admin/evaluations", params={"mode": "invalid"}).status_code == 422
+    assert c.get("/api/admin/evaluations", params={"page": 0}).status_code == 422
+    assert c.get("/api/admin/evaluations", params={"limit": 0}).status_code == 422
+
+
+def test_unlocked_gt_unscored_and_mixed_provider_exclusion(env, monkeypatch):
+    # Prepare claude_code features on S1 so we can create a mixed-provider run
+    orig_cc = llm._ADAPTERS["claude_code"]
+    monkeypatch.setitem(
+        llm._ADAPTERS,
+        "claude_code",
+        lambda model, content, *a: {
+            "text": _reply("SCALE"), "input_tokens": 10, "output_tokens": 5, "stop_reason": "end_turn"
+        },
+    )
+    for v in VIDEOS:
+        src_feat = env.up / S1 / "runs" / v / "llm" / pipeline.llm_slug(CHOICE) / "features.json"
+        dst_dir = env.up / S1 / "runs" / v / "llm" / pipeline.llm_slug({"provider": "claude_code", "model": CHOICE["model"]})
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        (dst_dir / "features.json").write_text(src_feat.read_text())
+
+    try:
+        # 1) Mixed score_only run on S1 (anthropic + claude_code)
+        env.msgs.hook = lambda sid, vid: jobs.cancel_bulk() if vid == "v1" else None
+        j_mixed = jobs.start_bulk([S1], "P6", *CHOICE.values(), "score_only", background=False)
+        env.msgs.hook = None
+        jobs.resume_bulk(j_mixed["job_id"], provider="claude_code", background=False)
+
+        # 2) Unmixed score_only run on S2 (anthropic) with UNLOCKED ground truth + manual review
+        _csv(env.up / S2 / "manual_review.csv",
+             ["video_id", "reviewer", "decision", "minutes_spent"],
+             [["v1", "Ana", "SCALE", 2.0]])
+        s2_meta = _sj(S2)
+        s2_meta["ground_truth"] = {"locked_at": None}
+        (env.up / S2 / "session.json").write_text(json.dumps(s2_meta))
+
+        # Cancel after S1 so we also get an unscored pending session in a separate job
+        j_s2 = jobs.start_bulk([S2], "P6", *CHOICE.values(), "score_only", background=False)
+        env.msgs.hook = lambda sid, vid: jobs.cancel_bulk() if vid == "v1" else None
+        j_partial = jobs.start_bulk([S1, S2], "P6", *CHOICE.values(), "score_only", background=False)
+        env.msgs.hook = None
+
+        env.msgs.calls.clear()
+        body = TestClient(app).get("/api/admin/evaluations").json()
+
+        # Mixed run is labeled mixed=True and included in mixed_runs + campaign summary,
+        # but EXCLUDED from by_llm single-provider breakdown!
+        mixed_id = f"score_only:{j_mixed['job_id']}:{S1}"
+        assert mixed_id in body["mixed_runs"]
+        runs_by_id = {r["run_id"]: r for c in body["campaigns"] for r in c["runs"]}
+        mr = runs_by_id[mixed_id]
+        assert mr["mixed"] is True
+        assert mr["providers"] == ["anthropic", "claude_code"]
+        assert mr["metrics"]["accuracy"] == 1.0
+
+        # S2 (unlocked GT) and S2 in j_partial (pending/unscored) must have None metrics and None human
+        ur = runs_by_id[f"score_only:{j_s2['job_id']}:{S2}"]
+        assert ur["ground_truth_locked"] is False
+        assert ur["metrics"] is None and ur["human"] is None
+
+        pr = runs_by_id[f"score_only:{j_partial['job_id']}:{S2}"]
+        assert pr["status"] == "pending" and pr["videos_scored"] == 0
+        assert pr["metrics"] is None and pr["human"] is None
+
+        # by_llm only counts unmixed runs (the 1 evaluated unmixed run on S1 in j_partial)
+        assert list(body["by_llm"].keys()) == [f"anthropic / {CHOICE['model']}"]
+        llm_entry = body["by_llm"][f"anthropic / {CHOICE['model']}"]
+        assert llm_entry["mixed_runs"] == 0
+        assert llm_entry["runs_evaluated"] == 1
+        assert body["summary"]["runs_evaluated"] == 2  # mixed run + S1 in j_partial
+    finally:
+        monkeypatch.setitem(llm._ADAPTERS, "claude_code", orig_cc)
+
+
+def test_soft_deleted_and_trashed_excluded(env):
+    jobs.start_bulk([S1, S2], "P6", *CHOICE.values(), "full", background=False)
+    # Soft-delete marker on S1
+    s1 = _sj(S1)
+    s1["deleted_at"] = "2026-12-01T00:00:00Z"
+    (env.up / S1 / "session.json").write_text(json.dumps(s1))
+    # Real trash move on S2
+    trash.trash("session", [S2])
+
+    body = TestClient(app).get("/api/admin/evaluations").json()
+    assert body["total_campaigns"] == 0 and body["total_runs"] == 0
+
+
+def test_mtime_cache_hit_and_invalidation(env, monkeypatch):
+    jobs.start_bulk([S1], "P6", *CHOICE.values(), "full", background=False)
+    eval_calls = []
+    orig_run = evaluate.run
+
+    def spy_run(*a, **kw):
+        eval_calls.append((config.DATASET_ID, kw.get("prompt_id")))
+        return orig_run(*a, **kw)
+
+    monkeypatch.setattr(evaluate, "run", spy_run)
+    c = TestClient(app)
+
+    # First call: cache miss -> calls evaluate.run once
+    r1 = c.get("/api/admin/evaluations").json()
+    assert len(eval_calls) == 1
+    assert r1["summary"]["accuracy"] == 1.0
+
+    # Second call with unchanged files: cache hit -> 0 evaluate.run calls
+    r2 = c.get("/api/admin/evaluations").json()
+    assert len(eval_calls) == 1
+    assert r2["summary"] == r1["summary"]
+
+    # Modify ground_truth.csv -> mtime/size changes -> cache invalidated -> recomputes!
+    gt_path = env.up / S1 / "ground_truth.csv"
+    _csv(gt_path, ["video_id", "expected_verdict", "performed_well_after_scaling", "cac"],
+         [["v1", "DO_NOT_SCALE", "no", 50], ["v2", "DEFER_TO_HUMAN", "no", 10], ["v3", "DEFER_TO_HUMAN", "no", 10]])
+    # Ensure mtime_ns visibly advances even on coarse filesystems
+    st = gt_path.stat()
+    os.utime(gt_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+
+    r3 = c.get("/api/admin/evaluations").json()
+    assert len(eval_calls) == 2
+    assert r3["summary"]["false_scale"] == 1
+    assert r3["summary"]["accuracy"] == 0.667
+
+    # score_only cache hit & invalidation when answers.jsonl changes
+    so_calls = []
+    orig_so_eval = jobs.so.evaluate_answers
+
+    def spy_so_eval(jid, sid):
+        so_calls.append((jid, sid))
+        return orig_so_eval(jid, sid)
+
+    monkeypatch.setattr(jobs.so, "evaluate_answers", spy_so_eval)
+    env.msgs.hook = lambda sid, vid: jobs.cancel_bulk() if vid == "v1" else None
+    j_so = jobs.start_bulk([S2], "P6", *CHOICE.values(), "score_only", background=False)
+    env.msgs.hook = None
+
+    c.get("/api/admin/evaluations")
+    assert len(so_calls) == 1
+    c.get("/api/admin/evaluations")
+    assert len(so_calls) == 1  # cached!
+
+    jobs.resume_bulk(j_so["job_id"], background=False)
+    r4 = c.get("/api/admin/evaluations").json()
+    assert len(so_calls) == 2  # invalidated by answers.jsonl / job.json mtime change
+    runs_by_id = {r["run_id"]: r for camp in r4["campaigns"] for r in camp["runs"]}
+    assert runs_by_id[f"score_only:{j_so['job_id']}:{S2}"]["videos_scored"] == 3
+
+
+def test_inferred_legacy_full_session_included(env):
+    # Legacy session with score_p6.json on disk and no "run" key in session.json
+    default_choice = config.default_llm()
+    for v in VIDEOS:
+        d = env.up / S1 / "runs" / v / "llm" / pipeline.llm_slug(default_choice)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "score_p6.json").write_text(json.dumps({
+            "video_id": v, "verdict": "SCALE", "model_verdict": "SCALE",
+            "score": 80, "prompt_sha256": pv.get("P6")["sha256"], "reasons": ["a", "b", "c"],
+            "raw_output": _reply("SCALE", 80),
+        }))
+
+    body = TestClient(app).get("/api/admin/evaluations").json()
+    assert body["total_runs"] == 1
+    r = body["campaigns"][0]["runs"][0]
+    assert r["session_id"] == S1 and r["inferred"] is True and r["mode"] == "full"
+    assert r["videos_scored"] == 3 and r["metrics"]["accuracy"] == 1.0
+

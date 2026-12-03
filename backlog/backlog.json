@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-11-24T00:40:12.134203+00:00",
+  "updated_at": "2026-12-03T04:24:33.374906+00:00",
   "features": [
     {
       "id": "FEAT-001",
@@ -174,9 +174,9 @@
       "id": "FEAT-006",
       "title": "Brand Minimalist Execution UI & Admin-Controlled Model Infrastructure",
       "description": "Simplify the Brand user interface to display exclusively the active model badge and the Run Pipeline button, strictly centralizing all infrastructure governance (LLM provider, model choice, prompt version, and execution target: local machine vs cloud API) under Admin-only configuration.",
-      "status": "ready_for_sprint",
+      "status": "in_sprint",
       "created_at": "2026-11-23T17:44:36.493246+00:00",
-      "updated_at": "2026-11-23T17:44:36.493246+00:00",
+      "updated_at": "2026-11-26T21:29:21.462438+00:00",
       "deliberation": {
         "dev1_perspective": "Senior Dev 1 (Architecture & Pipeline): Protect PUT /api/llm with require_role(Role.ADMIN) so only Admins can configure the LLM provider, model, and execution target. Classify providers into execution modes (cloud_api: Anthropic, OpenAI, Gemini; local_machine: Ollama, local OpenAI-compatible, Claude Code CLI). Expose GET /api/llm/status providing read-only model and execution target metadata for Brand users. In app/static/, for Brand users, completely hide the LLM configuration accordion, provider radios, base URL settings, and prompt iterations, rendering only a clean read-only badge (e.g. 'Model: claude-sonnet-4-6 \u00b7 Cloud API') and the prominent 'Run Pipeline' button.",
         "dev2_perspective": "Senior Dev 2 (Invariants & Guardrails): Enforce strict security and cost governance: Brand users are completely barred from changing LLM providers, models, or endpoints (HTTP 403 Forbidden), eliminating runaway API spending or unauthorized model switching. The provider abstraction in app/llm.py remains unchanged, and cached runs remain isolated under runs/<video_id>/llm/<model_id>/score_<prompt_id>.json. All repo invariants (blank-is-not-zero, post-model rule guards, prompt injection screening) remain actively enforced during both cloud API and local machine runs. Offline tests strictly use fakes without paid API keys.",
@@ -201,7 +201,7 @@
         "scripts/start.sh + curl: Live endpoint testing of model configuration and role-based permissions on localhost"
       ],
       "open_questions": [],
-      "sprint_id": null
+      "sprint_id": "sprint-5"
     },
     {
       "id": "FEAT-007",
@@ -353,6 +353,737 @@
       ],
       "open_questions": [],
       "sprint_id": "sprint-4"
+    },
+    {
+      "id": "BUG-001",
+      "type": "bug",
+      "priority": "P1",
+      "title": "Sessions list blocked while a pipeline runs: user cannot open a session to check its status",
+      "description": "While any pipeline/iteration job runs, clicking a session on the home Sessions list fails with 'Could not open: the pipeline is running; wait for it to finish'. Users must be able to enter any session at any time (at least read-only) to see its status and progress, including the session whose run is in progress.",
+      "status": "in_sprint",
+      "created_at": "2026-11-26T20:48:47.488864+00:00",
+      "updated_at": "2026-11-26T21:29:21.414093+00:00",
+      "deliberation": {
+        "dev1_perspective": "Root cause: app/main.py:612 open_session calls _not_while_running() (main.py:122) -> 409. The lock exists because the server has one global active session: dataset._activate (dataset.py:340) -> config.activate swaps config.DATA/RUNS, clears ingest.load_inputs cache and calls jobs.reset(). The job thread (jobs._run -> pipeline.process) reads config.RUNS/DATA lazily, so switching mid-run would redirect writes of the running job into another session. Fix: pin the job to its session (capture dataset_id/paths at jobs.start, record it in _state['session_id']; pipeline/ingest stage paths resolved from the pinned folder, not the mutable global), make jobs.reset() a no-op for a job of another session (already no-op while running, keep), then allow open while running. Frontend openSession (app.js:362) must also tolerate flushDraft/PUT /api/session refusal.",
+        "dev2_perspective": "Invariants: never let a running job write into a different session's runs/ (score caches, locked ground truth, decisions); locked GT and evaluate.py untouched; no LLM/provider change. While a job runs, mutating routes (regenerate, upload, copy, delete, adopt, start) stay 409; only open/read becomes allowed. Opening another session while a job runs = read-only view of that session; the running session's card/progress keeps polling /api/pipeline status. Edge cases: opening the running session itself, opening a child of the same collection, ingest.load_inputs lru_cache shared across threads (must key by folder), job finishing after user switched (on_finish/iteration freeze and runs.py run record must target the pinned session), multi-user JWT access check still applied.",
+        "qa_perspective": "Regression test fails before fix (409 on open while jobs.running) and passes after; plus isolation test: start fake job on session A, open session B mid-run, assert all job outputs land in A/runs and B is untouched; mutating routes still 409 while running.",
+        "agreed_strategy": "Pin each job to the session it was started in (session_id + resolved DATA/RUNS captured at jobs.start, used by the job thread instead of the mutable config globals). Remove _not_while_running() from POST /api/sessions/{id}/open only. UI: session list stays clickable during a run; inside a non-running session show a 'pipeline running in <session>' banner with mutating buttons disabled; inside the running session show live progress."
+      },
+      "acceptance_criteria": [
+        "While a pipeline or iteration runs, clicking any session in the Sessions list opens it (200), no 'pipeline is running' error",
+        "Opening the running session shows live job progress (done/total, per-video state)",
+        "Opening another session mid-run never changes where the running job writes: all score caches, run record and iteration freeze land in the job's session",
+        "Mutating routes (dataset regenerate/upload, copy, delete, adopt, start pipeline) still return 409 while a job runs",
+        "Session access control (JWT owner/admin check) still enforced on open"
+      ],
+      "test_plan": [
+        "Offline: monkeypatch jobs.running -> True, POST /api/sessions/{id}/open returns 200 (fails today with 409)",
+        "Offline isolation: start a job with fake pipeline.process that blocks on an Event on session A, open session B, release, assert files only under uploads/A/runs",
+        "Offline: copy/delete/start still 409 while running",
+        "UI (tests/test_sessions_ui.py style): session items not disabled while state.job.running; banner rendered"
+      ],
+      "open_questions": [],
+      "sprint_id": "sprint-5",
+      "bug": {
+        "severity": "medium",
+        "repro_steps": [
+          "Log in, open a session with videos and click Start pipeline",
+          "Go back to home Sessions list while the job is running",
+          "Click any session (including the running one) -> 'Could not open: the pipeline is running; wait for it to finish'"
+        ],
+        "expected": "User can open any session from the Sessions list at any time and see its status; running job keeps writing to its own session",
+        "actual": "POST /api/sessions/{id}/open -> 409 {'detail': 'the pipeline is running; wait for it to finish'}; UI shows 'Could not open: the pipeline is running; wait for it to finish'"
+      },
+      "affected": [
+        "app/main.py",
+        "app/jobs.py",
+        "app/dataset.py",
+        "app/config.py",
+        "app/pipeline.py",
+        "app/ingest.py",
+        "app/static/app.js"
+      ],
+      "related": [
+        "FEAT-010"
+      ]
+    },
+    {
+      "id": "FEAT-012",
+      "type": "feature",
+      "priority": "P2",
+      "title": "Admin assigns sessions to tester accounts and reviews each tester's inputs",
+      "description": "As a super admin (role admin) I want to assign a session to a registered tester user so that the tester can log in, see only the sessions assigned to them, enter blind decisions / manual review there, and I can see that tester's inputs per session (verdicts, notes, elapsed time, submitted status) next to the AI verdict. Today testers only exist as anonymous FEAT-003 review-link tokens with a free-text name; there is no assignment, no tester login view and no per-tester inputs view.",
+      "status": "in_sprint",
+      "created_at": "2026-11-26T20:55:55.198521+00:00",
+      "updated_at": "2026-11-26T22:52:41.171585+00:00",
+      "deliberation": {
+        "dev1_perspective": "Strategy: store assignments in session.json as 'assignees': [{user_id, assigned_by, assigned_at}] (dataset.py, same pattern as owner_id). Admin endpoints in main.py: POST/DELETE /api/sessions/{id}/assignees (require_role(ADMIN), target must be an existing user with Role.TESTER from data/users.json via auth.py), GET /api/sessions/{id}/tester-inputs?user_id= returning that tester's decisions.jsonl rows (mode blind_card, reviewer_id) plus their manual_review sheet. Tester flow: GET /api/sessions filters to assigned sessions for role tester; tester reuses the FEAT-003 blind card serializer and decision endpoint but authenticated by their login JWT instead of a link token, records written with reviewer_id=user.id (not free-text name). UI app.js: assign dropdown of tester users in the admin session item; 'Tester inputs' panel per session; tester landing shows only assigned sessions in blind mode. Admin user management (FEAT-009) already lets admin create a user with role tester.",
+        "dev2_perspective": "Invariants: tester endpoints stay blind (no score/verdict/explanation/prompt over the wire, server-side strip as FEAT-003); testers never reach ground truth, evaluation, iterations, prompts, pipeline start or dataset edits (403); _check_session_access must allow tester only on assigned sessions and brands keep owner rule; locked ground truth untouched; evaluate.py remains sole reader of answer keys; notes still pass guard.scan. Edge cases: unassign keeps already-submitted inputs (audit trail) but blocks further writes; deleting a tester user leaves rows labeled with id; a tester assigned to multiple sessions; child sessions copied from a parent do NOT inherit assignees unless admin chooses. Pre-existing risk to fix in passing: submit_blind_decision writes to config.DECISIONS_LOG / _check() of the ACTIVE session, not the token's session_id \u2014 tester writes must resolve the target session's folder explicitly (ties to BUG-001 session pinning). No LLM / provider change.",
+        "qa_perspective": "Offline tests: admin assigns tester -> session.json assignees updated; non-admin assign -> 403; assigning a non-tester user -> 422; tester GET /api/sessions lists only assigned; tester opens unassigned session -> 403; tester card has zero AI fields; tester decision recorded with reviewer_id and lands in the assigned session's decisions.jsonl even when another session is active; admin tester-inputs returns exactly that tester's rows; unassigned tester can no longer submit (403) but past rows remain visible to admin.",
+        "agreed_strategy": "1) session.json 'assignees' + dataset helpers assign/unassign/list. 2) Admin endpoints POST/DELETE /api/sessions/{id}/assignees and GET /api/sessions/{id}/tester-inputs. 3) Extend _check_session_access for Role.TESTER (assigned only) and filter GET /api/sessions. 4) Tester login reuses blind card + decision code path with JWT auth, reviewer_id=user.id, writing into the target session folder explicitly. 5) UI: admin assign control + Tester inputs panel; tester landing lists assigned sessions in blind mode. 6) Offline test file tests/test_tester_assignment_offline.py."
+      },
+      "acceptance_criteria": [
+        "Admin can assign and unassign one or more tester users to a session from the Sessions UI; only users with role tester are selectable",
+        "A logged-in tester sees only assigned sessions and can review them blind (no AI score, verdict, explanation or prompt in API responses)",
+        "Tester decisions are stored with the tester's user id in the assigned session's decisions log, regardless of which session is active on the server",
+        "Admin sees per session a Tester inputs view: each tester's verdict, note, elapsed time per video, next to the AI verdict and with submitted status",
+        "Testers get 403 on unassigned sessions, ground truth, evaluation, prompts, iterations, pipeline start and dataset edits; brand owner rules unchanged",
+        "Unassigning blocks new tester writes but keeps existing inputs visible to admin"
+      ],
+      "test_plan": [
+        "tests/test_tester_assignment_offline.py: assign/unassign permissions and validation (403 non-admin, 422 non-tester user)",
+        "tests/test_tester_assignment_offline.py: tester session list filtering and 403 on unassigned session",
+        "tests/test_tester_assignment_offline.py: blind payload has no AI fields for tester JWT",
+        "tests/test_tester_assignment_offline.py: decision lands in assigned session folder with reviewer_id while another session is active",
+        "tests/test_tester_assignment_offline.py: admin tester-inputs returns only that tester's rows; still visible after unassign",
+        "Regression: tests/test_blind_review_offline.py and tests/test_auth_rbac_offline.py stay green"
+      ],
+      "open_questions": [],
+      "sprint_id": "sprint-6",
+      "affected": [
+        "app/main.py",
+        "app/auth.py",
+        "app/dataset.py",
+        "app/static/app.js",
+        "app/static/blind_review.html"
+      ],
+      "related": [
+        "FEAT-003",
+        "FEAT-009",
+        "FEAT-001",
+        "BUG-001"
+      ]
+    },
+    {
+      "id": "BUG-002",
+      "type": "bug",
+      "priority": "P1",
+      "title": "Brand users cannot see (and may not get) the admin-chosen production prompt",
+      "description": "After an admin sets the production prompt (POST /api/prompts/production), a brand user's Dataset tab still shows 'Active (P6)' instead of the chosen version, and sessions created before the change keep scoring with their old frozen prompt. The brand has no reliable way to see which prompt their run will use.",
+      "status": "in_sprint",
+      "created_at": "2026-11-26T21:01:04.484726+00:00",
+      "updated_at": "2026-11-26T21:29:21.436322+00:00",
+      "deliberation": {
+        "dev1_perspective": "Root cause, 2 parts. (1) UI: renderSetup (app/static/app.js:795) calls GET /api/prompts, which is admin-only (main.py:1046 require_admin) -> 403 for brand, swallowed by .catch(() => null); the label then falls back to the hardcoded string 'Active (${state.promptList?.active || \"P6\"})' (app.js:849), so brands always see P6. The brand-readable GET /api/prompts/production (main.py:1060) is never called by the UI. Also listing() returns active=null when no session is open (prompt_versions.py:253). (2) Backend: active_in() (prompt_versions.py:224) prefers session.json prompts.active over system_default(); new sessions are seeded with the then-current production id, so a session created before the admin change stays pinned (observed: brand session 20261126-153946 has prompts.active=P6 and its run used P6, while a later session 20261126-155746 got P6.4). Non-admin scoring (main.py:833) and runs.plan (runs.py:120) use pv.active(), so brands keep running the stale prompt. Fix: add a brand-safe GET /api/prompts/effective (or extend /api/prompts/production) returning {effective_prompt_id, source: session|production, production_prompt_id} for the open session, with no prompt text; UI shows it read-only for brands. For non-admins resolve the run prompt as system_default() unless the session has an explicit admin adoption (adoptions log non-empty), not merely the creation-time seed.",
+        "dev2_perspective": "Invariants: never expose prompt text or version list to brands (GET /api/prompts stays admin-only; new endpoint returns ids only); P5 remains un-settable as production; admin per-session adoption with logged override must still win over production for that session; existing run records (session.json 'run', prompt_sha256) and score caches are not rewritten \u2014 only the NEXT run uses the new prompt; a completed run with a different prompt creates a child session per runs.py rules. Edge: production version deleted -> fallback P6 (system_default already handles); no open session. Test hygiene found during repro: tests use the real uploads/_prompts/library.json (conftest isolates users.json and cleans session dirs but not the prompt library), so tests/test_mandated_prompt_offline.py sets the REAL production prompt to P6 on every run \u2014 isolate the library path in conftest. Also conftest auto_auth_for_legacy_tests silently runs any module not on its allow-list as admin, which hides brand-permission bugs; new tests must use a listed module name.",
+        "qa_perspective": "Regression test (strict-auth module): admin sets production to a new version; brand opens a session created before the change; brand GET effective-prompt returns the new id (fails today: brand has no endpoint, /api/prompts -> 403 and UI shows P6); brand pipeline plan/run uses the new id; admin-adopted session keeps its adoption. Library isolation test: running the suite leaves uploads/_prompts/library.json byte-identical.",
+        "agreed_strategy": "1) New brand-readable endpoint returning the effective prompt id for the open session plus production id and source (no text). 2) Non-admin run prompt = production unless the session has a logged admin adoption; stop treating the creation-time seed as an adoption. 3) UI: brands see a read-only 'Prompt: <id> (set by admin)' line in Run; admins keep the selector, label uses the real effective id instead of the hardcoded P6 fallback. 4) conftest: monkeypatch the prompt library path to tmp so tests never touch the real library."
+      },
+      "acceptance_criteria": [
+        "After an admin sets production prompt X, a brand user sees X as the prompt in the Run section of every session they own, including sessions created before the change",
+        "The brand's next pipeline run (plan and start) scores with X; already-scored runs and their records are unchanged",
+        "A session where an admin explicitly adopted a version (logged in adoptions) keeps that version and shows it as the source",
+        "Brands still get 403 on GET /api/prompts and never receive prompt text",
+        "Running the offline test suite does not modify uploads/_prompts/library.json"
+      ],
+      "test_plan": [
+        "tests/test_mandated_prompt_offline.py: brand effective-prompt endpoint returns production id; 403 on /api/prompts unchanged",
+        "tests/test_mandated_prompt_offline.py: session seeded with old prompt, admin changes production, brand /api/pipeline/plan reports new prompt_id (fails before fix)",
+        "tests/test_mandated_prompt_offline.py: admin-adopted session keeps adoption over production",
+        "conftest library isolation: sha256 of real library.json identical before/after the suite"
+      ],
+      "open_questions": [],
+      "sprint_id": "sprint-5",
+      "bug": {
+        "severity": "high",
+        "repro_steps": [
+          "Brand user creates a session (seeded prompts.active=P6)",
+          "Admin sets production prompt to P6.4 in Prompts (POST /api/prompts/production)",
+          "Brand opens the session, Dataset tab > 4 Run: label shows 'Active (P6)'; Start pipeline scores with P6"
+        ],
+        "expected": "Brand sees the admin-chosen production prompt id and their next run uses it",
+        "actual": "Brand GET /api/prompts -> 403 {\"detail\":\"Forbidden: role 'admin' required, current role is 'brand'\"}; UI swallows it and shows 'Active (P6)'; sessions seeded before the change keep prompts.active=P6 and run with P6"
+      },
+      "affected": [
+        "app/main.py",
+        "app/prompt_versions.py",
+        "app/runs.py",
+        "app/static/app.js",
+        "tests/conftest.py",
+        "tests/test_mandated_prompt_offline.py"
+      ],
+      "related": [
+        "FEAT-004",
+        "FEAT-005",
+        "FEAT-006"
+      ]
+    },
+    {
+      "id": "FEAT-013",
+      "type": "feature",
+      "priority": "P2",
+      "title": "Admin Reports screen (separate from sessions) to generate evaluation tables via report_runs logic",
+      "description": "As a super admin I want a dedicated top-level Reports screen, separate from the sessions (like Prompts, route #/reports), where I pick one or more sessions or a collection, a prompt version, a table type and a format, and generate the evaluation tables (classification metrics, per-video breakdown, content-feature accuracy, timing, cross-session comparison, collection aggregate) reusing the logic in scripts/report_runs.py (FEAT-007); view them in-page and download as Markdown, CSV or JSON. The screen never opens or switches the server's active session.",
+      "status": "in_sprint",
+      "created_at": "2026-11-26T21:10:10.758606+00:00",
+      "updated_at": "2026-12-03T04:24:33.328617+00:00",
+      "deliberation": {
+        "dev1_perspective": "Strategy: move the pure report builders out of scripts/report_runs.py into an importable module app/report.py (generate_session_report:424, generate_sessions_report:502, generate_collection_report:674, format_*_table helpers, list_sessions_and_collections:130); the script becomes a thin argparse wrapper calling app.report so CLI output stays byte-identical. Add admin-only routes in app/main.py: GET /api/reports/session/{sid}?prompt_id=&type=all|classification|videos|features|timing&format=markdown|json, GET /api/reports/sessions?ids=&limit=&prompt_id=, GET /api/reports/collection/{cid}, each with ?download=1 returning an attachment (text/markdown, application/json; csv optional via the same row data). UI (app/static/app.js): 'Reports' panel in the admin Evaluation view (renderEval :1448) and in the collection dashboard (collectionDashboard :1563): pick scope (this session / several sessions / this collection), prompt, report type, format -> render the Markdown table in-page and offer Download. Reads cached scores only (evaluate.run(run_missing=False)) \u2014 no model call. UPDATE (user, 2026-11-26): UI is a separate top-level admin screen 'Reports' (nav entry next to Prompts, hash route #/reports, renderReports in app.js), not panels in renderEval/collectionDashboard. Pickers: scope (sessions multi-select from GET /api/sessions incl. collection runs, or a collection from GET /api/collections), prompt version (admin /api/prompts), report type, format; Generate renders Markdown table; Download buttons per format. Optional deep links from a session's Evaluation tab / collection dashboard to #/reports?session=..|collection=.. prefilled.",
+        "dev2_perspective": "Invariants and risks: report_runs.activate_session (:38, called at :431, :557, :837, :884) calls config.activate, i.e. switches the server's GLOBAL active session and clears the ingest cache; calling it from a request would silently change the open session for every user and, mid-run, redirect a running job's writes (same root cause as BUG-001). The app.report port must evaluate a session without mutating global state (pass the folder explicitly or save/restore active session under a lock) and refuse with 409 while a job runs until BUG-001's session pinning lands. evaluate.py stays the only module that opens answer keys (report goes through evaluate.run / collection.evaluations, never reads ground_truth.csv directly except the existence check, which should move into evaluate); locked ground truth never modified; run_missing=False always (no LLM call, no sampling params); blank != 0: missing metrics render 'not available', not 0, in every format. Security: routes require_admin (brands and testers 403). Found in passing: GET /api/collections/{cid}/evaluation (main.py:365) and GET /api/collections/{cid} (main.py:356) have no auth dependency \u2014 tighten to require_admin in this ticket.",
+        "qa_perspective": "Offline tests in tests/test_report_api_offline.py (strict-auth module name so conftest does not auto-admin): admin gets 200 with Markdown containing Accuracy/Precision/Recall/F1/TP/FP/FN/TN; brand and tester 403; unauthenticated 401; JSON format parses; download=1 sets Content-Disposition; output equals scripts/report_runs.py CLI output for the same session (parity); active session id unchanged after generating a report for another session; 409 while jobs.running; no LLM client constructed (fake client asserts zero calls); missing metric renders 'not available'. Regression: tests/test_report_runs_offline.py stays green.",
+        "agreed_strategy": "Move pure report builders from scripts/report_runs.py into importable app/report.py (CLI becomes thin wrapper, byte-identical output). Admin-only routes GET /api/reports/session/{sid}, GET /api/reports/sessions?ids=, GET /api/reports/collection/{cid} with prompt_id, type, format=markdown|json|csv and ?download=1 attachment. Reports evaluate sessions by path (config.pinned(config.session_paths(id)) from sprint-5/6), never config.activate; evaluate.run(run_missing=False) only, no model call; evaluate.py stays sole answer-key reader; blank renders 'not available'. Tighten GET /api/collections/{cid} and /evaluation to require_admin. UI: dedicated top-level admin Reports screen (#/reports) separate from sessions, with its own session/collection, prompt, type and format pickers; in-page render plus download. Brands/testers never see the nav entry and get 403."
+      },
+      "acceptance_criteria": [
+        "Admins have a top-level Reports screen (nav entry, route #/reports) separate from the sessions; brands and testers do not see it",
+        "On that screen the admin picks one or more sessions or a collection, a prompt version, a report type and a format, and generates session, multi-session comparison or collection tables rendered in the page",
+        "Admin can download each report as Markdown, CSV or JSON; content matches scripts/report_runs.py output for the same inputs",
+        "Generating a report never changes the server's open session (reads by path) and never calls an LLM",
+        "Report routes and collection evaluation routes return 403 for brand/tester and 401 unauthenticated",
+        "Missing metrics show 'not available', never 0",
+        "scripts/report_runs.py CLI keeps working with the same flags and output"
+      ],
+      "test_plan": [
+        "tests/test_report_api_offline.py: admin 200 + table columns, brand/tester 403, unauth 401",
+        "tests/test_report_api_offline.py: CLI vs API parity for one session, several sessions and one collection (markdown/json/csv)",
+        "tests/test_report_api_offline.py: active session unchanged after reports on other sessions; works while a job runs in another session (pinned reads)",
+        "tests/test_report_api_offline.py: zero LLM calls; blank metric rendered 'not available'",
+        "tests/test_sessions_ui.py: Reports nav + #/reports route admin-only, pickers render, no Reports entry for brand/tester",
+        "Regression: tests/test_report_runs_offline.py and tests/test_collection_evaluation.py green"
+      ],
+      "open_questions": [],
+      "sprint_id": "sprint-11",
+      "affected": [
+        "scripts/report_runs.py",
+        "app/report.py",
+        "app/main.py",
+        "app/evaluate.py",
+        "app/collection.py",
+        "app/static/app.js",
+        "app/static/index.html",
+        "app/config.py"
+      ],
+      "related": [
+        "FEAT-007",
+        "BUG-001",
+        "FEAT-001"
+      ]
+    },
+    {
+      "id": "BUG-003",
+      "type": "bug",
+      "priority": "P1",
+      "title": "Campaign recap video fails to generate from the app",
+      "description": "User reports that generating the campaign recap (Recap tab > Generate recap / Regenerate) fails in the app; it should produce the campaign's summary video. Not reproduced offline: on a copy of session 20261126-153946-363185 (Deuna, 10/10 scored, run prompt P6) both recap.build('deuna_ec') and POST /api/campaigns/deuna_ec/recap?force=true return 200 in ~6 s and write recap.mp4 (29.1 s), recap.vtt, chart.png, recap.json (LLM stubbed -> deterministic fallback script, macOS say voice). tests/test_recap_offline.py: 4 passed. logs/server.log stopped being written at 15:58 while the uvicorn reloader (pid 17832, started Nov 23) still serves :8000, and contains no POST /api/campaigns/*/recap, so the failing request was not captured.",
+      "status": "needs_clarification",
+      "created_at": "2026-11-26T21:16:28.750303+00:00",
+      "updated_at": "2026-11-26T21:16:28.750303+00:00",
+      "deliberation": {
+        "dev1_perspective": "Code path: UI renderRecap (app/static/app.js:2098) lists GET /api/campaigns and enables the button only if scored >= videos for view_pid (main.py:881-897: prompt_id or runs.view_prompt() or run prompt or pv.active()); makeRecap (app.js:2125) POSTs /api/campaigns/{id}/recap synchronously -> recap.build (recap.py:486): select (:82, NotReady -> 409 when any video unscored for the resolved prompt) -> write_script (:244, LLM with deterministic fallback) -> genmedia.speak per section (OpenAI TTS or macOS say) -> Pillow overlays -> ffmpeg concat + subtitles burn-in (_ff :271 raises 'ffmpeg: ...' -> 502). Candidate causes to confirm with the user's error text: (a) button disabled / 409 'N of M videos are not scored yet' because the resolved view prompt differs from the prompt the session was scored with (session prompts.active seeded with another version, same root cause as BUG-002); (b) 502 from genmedia/ffmpeg (OpenAI TTS key/quota, macOS say voice missing for the language, subtitles filter/libass, missing clip); (c) long synchronous request with a real LLM (claude_code CLI) and the browser gives up: no job/progress; (d) open session switched by another tab/user mid-request (global active session, BUG-001).",
+        "dev2_perspective": "Invariants: charts, badges and captions stay Pillow-drawn, never generated; narration may only use numbers present in the facts (keep invented-number retry + fallback); recap goes through llm.py only, no sampling params; blank != 0 in chart card and facts ('not available'); recap reads cached scores only and never re-scores; ground truth untouched; regenerating never deletes clips or decisions. Edge cases: campaign with no DO_NOT_SCALE video (no 'dont' section), all videos without score (NotReady), video without clip (still-frame fallback), Spanish voice availability, brand owner generating for own campaign (recap routes have no auth dependency today: add owner/admin check). Observability: the running server no longer writes logs/server.log; recap failures must be logged with traceback and the UI must show the API error text.",
+        "qa_perspective": "Once the error text is known: regression test in tests/test_recap_offline.py reproducing it (fails before, passes after). Regardless: (1) 409 with readable message when videos are unscored for the view prompt, shown in the UI; (2) a session scored under P6 whose prompts.active is another version can still generate from its run's scores; (3) genmedia/ffmpeg failure returns 502 naming the stage and is logged; (4) brand owner 200, other brand 403; (5) recap.mp4 duration > 0 and recap.json has script/cuts.",
+        "agreed_strategy": "Blocked on the user's exact error text / screen state. Then: fix the confirmed cause; run recap generation as a background job with progress (like the pipeline job) instead of one long synchronous request; always surface the API error text in the Recap tab; log recap failures with traceback; resolve the recap prompt from the session's run record so it matches the scores shown; add owner/admin access check on recap routes."
+      },
+      "acceptance_criteria": [
+        "Clicking Generate recap on a fully scored campaign produces a playable recap.mp4 with captions in the app, for admin and for the owning brand",
+        "When generation cannot run (unscored videos, TTS/ffmpeg failure), the Recap tab shows the exact reason and the server logs it with traceback",
+        "The recap uses the same prompt's scores as the run shown in the session (no false 'not scored' after an admin prompt change)",
+        "Long generations do not time out in the browser (background job with progress) and the open session cannot switch underneath it"
+      ],
+      "test_plan": [
+        "tests/test_recap_offline.py: regression for the confirmed failure (fails before fix)",
+        "tests/test_recap_offline.py: 409 message when unscored; recap from run prompt scores when prompts.active differs",
+        "tests/test_recap_offline.py: genmedia/ffmpeg failure -> 502 naming the stage",
+        "tests/test_recap_offline.py: brand owner 200, other brand 403"
+      ],
+      "open_questions": [
+        "What exactly happens when you click Generate recap: is the button greyed out, does the Recap tab show 'Failed to generate recap for <campaign>: <message>' (which message?), does it spin forever, or does the video not play? Which session and which user (admin or brand)?"
+      ],
+      "sprint_id": null,
+      "bug": {
+        "severity": "high",
+        "repro_steps": [
+          "Open a fully scored session (e.g. Deuna) in the app",
+          "Go to the Recap tab and click Generate recap / Regenerate",
+          "Observe failure (error text pending from user)"
+        ],
+        "expected": "Generate recap in the Recap tab produces and shows the campaign summary video",
+        "actual": "User reports it fails in the app; exact error text not yet provided. Not reproducible offline (API returns 200, mp4 written)."
+      },
+      "affected": [
+        "app/recap.py",
+        "app/main.py",
+        "app/genmedia.py",
+        "app/static/app.js"
+      ],
+      "related": [
+        "FEAT-011",
+        "BUG-001",
+        "BUG-002"
+      ]
+    },
+    {
+      "id": "FEAT-014",
+      "type": "feature",
+      "priority": "P2",
+      "title": "Admin per-user overview: each user's sessions and the choices they made",
+      "description": "As a super admin I want to see, for every user, which sessions they own and what they chose in them: their review decisions per video (SCALE / DO_NOT_SCALE / DEFER_TO_HUMAN, with note, time and whether it agreed with the AI), the run choices they started (prompt version, provider, model, when, status), and their manual-review sheets. Today sessions carry owner_id but the admin UI does not show owners, and review decisions store only a free-text reviewer name, not the logged-in user's id, so choices cannot be attributed to an account.",
+      "status": "in_sprint",
+      "created_at": "2026-11-26T21:24:48.873041+00:00",
+      "updated_at": "2026-11-26T22:52:41.188226+00:00",
+      "deliberation": {
+        "dev1_perspective": "Strategy: (1) Attribution at write time: decide() (app/main.py:941) and the manual-review save/submit routes add user_id (+ role) from current_user to each decisions.jsonl record / sheet, keeping the free-text reviewer for display; runs.py start records started_by user_id in session.json 'run'. (2) Aggregation module app/activity.py (read-only): walks uploads/*/session.json (owner_id, run record, manual_review sheets) and each session's runs/decisions.jsonl, groups by user_id; legacy records without user_id are attributed to the session owner and flagged 'inferred'. (3) Admin routes: GET /api/admin/users/activity (per user: role, sessions owned with name/updated/scored counts/run status, decision counts by verdict, agreement with AI) and GET /api/admin/users/{user_id}/activity?session_id= (the decision list per video with human verdict, AI verdict, note, ts, elapsed). (4) UI app.js: in the Users view (renderUsers :2400) a per-user 'Activity' drawer, and an Owner column/filter on the admin Sessions list (sessionItem :322). Reads files directly, never activates a session.",
+        "dev2_perspective": "Invariants and risks: read-only aggregation must not call config.activate / dataset._activate (switching the global open session; BUG-001) \u2014 read session folders by path. Only admins: require_admin on all activity routes; brands/testers 403; never expose password_hash or tokens from users.json. Do not open answer keys (ground truth stays evaluate.py-only); showing AI verdict next to human choice is fine (admin), but blind testers must still never see it (FEAT-012). Blank != 0: missing counts/metrics shown as 'not available'. Existing decisions.jsonl lines are never rewritten (append-only audit); attribution of legacy rows is computed at read time. Edge cases: deleted user (show id, 'deleted user'), sessions with owner_id null (admin-created / legacy -> 'unowned'), collection children (group under parent), anonymous blind-link reviewers (show as 'link: <name>'), large uploads/ (300+ folders) -> cache per session by mtime. Overlap: FEAT-012 per-tester inputs should reuse app/activity.py.",
+        "qa_perspective": "Offline tests in tests/test_user_activity_offline.py (strict-auth module name so conftest does not auto-admin): new decision records carry user_id of the logged-in user; admin overview lists each user's owned sessions and decision counts by verdict; per-user detail returns their decisions with AI verdict and agreement; legacy rows without user_id attributed to owner and flagged inferred; brand/tester 403, unauth 401; no password_hash in payload; open session id unchanged after calling the routes; unowned sessions grouped as 'unowned'.",
+        "agreed_strategy": "1) Record user_id on review decisions, manual-review sheets and run starts. 2) Read-only app/activity.py aggregating sessions + decisions per user without switching the open session. 3) Admin-only overview and per-user detail routes. 4) Users view Activity drawer + Owner column/filter on admin Sessions list. 5) Offline tests."
+      },
+      "acceptance_criteria": [
+        "Admin sees every user with the sessions they own (name, last update, scored videos, run status)",
+        "Admin can open a user and see, per session and video, what the user chose (verdict, note, time) next to the AI verdict and whether they agreed",
+        "Admin sees the run choices each user started (prompt version, provider, model, date, status)",
+        "New decisions and runs record the logged-in user's id; older records are attributed to the session owner and marked as inferred",
+        "Admin Sessions list shows an Owner column and can filter by user",
+        "Brands and testers get 403; viewing activity never changes the server's open session; no secrets exposed"
+      ],
+      "test_plan": [
+        "tests/test_user_activity_offline.py: decision record includes user_id",
+        "tests/test_user_activity_offline.py: overview per user (sessions, verdict counts) and per-user detail",
+        "tests/test_user_activity_offline.py: legacy rows inferred to owner; unowned sessions grouped",
+        "tests/test_user_activity_offline.py: 403 brand/tester, 401 unauth, no password_hash, open session unchanged",
+        "Regression: tests/test_user_management_offline.py, tests/test_auth_rbac_offline.py green"
+      ],
+      "open_questions": [],
+      "sprint_id": "sprint-6",
+      "affected": [
+        "app/activity.py",
+        "app/main.py",
+        "app/runs.py",
+        "app/dataset.py",
+        "app/static/app.js"
+      ],
+      "related": [
+        "FEAT-009",
+        "FEAT-012",
+        "FEAT-001",
+        "BUG-001"
+      ]
+    },
+    {
+      "id": "FEAT-015",
+      "type": "feature",
+      "priority": "P2",
+      "title": "Admin deletes a whole collection (parent + all child runs) via soft delete to trash",
+      "description": "As an admin I want to delete an entire parent collection and all its child run sessions in one action, from the Sessions UI, with a preview of what will go and a typed confirmation. Deleted folders move to a restorable trash (uploads/_trash/<ts>/), not removed permanently. Today only single sessions can be deleted (DELETE /api/sessions/{id}), which leaves dead ids in the parent's children list and orphan 'collection' markers.",
+      "status": "in_sprint",
+      "created_at": "2026-11-26T22:46:53.285330+00:00",
+      "updated_at": "2026-11-26T23:48:53.906993+00:00",
+      "deliberation": {
+        "dev1_perspective": "Parent = uploads/_collections/<cid>/collection.json (source, children[], source_is_run). Members = collection.run_ids() (collection.py:108): children plus source when source_is_run (auto-created parent via ensure_for, collection.py:344 -> source is run 001 and is deleted); explicit parent (collection.create, collection.py:62) keeps its source. New collection.delete(cid): validate cid with _ID_RE, take present members, move collection folder first, then each member (closing the active session via dataset._activate(None) if it is among them, dataset.py:340), ending in uploads/_trash/<ts>-<cid>/; on partial failure restore the record with only survivors in children so a retry finishes. Routes in main.py next to add_collection_children (:386): GET /api/collections/{cid}/delete-preview and DELETE /api/collections/{cid} (body {confirm_name}), both require_admin. Fix in passing: dataset.delete_session (dataset.py:676) calls collection.forget(cid, sid) to prune children/source refs. UI app.js: admin-only 'Delete collection' in collectionGroup (:340), askDeleteCollection modeled on askDeleteSession (:254): lists runs, source deleted/kept, 'open now' flag, typed name; reset state if open session deleted (:290-293).,",
+        "dev2_perspective": "No LLM involvement (file ops only; llm.py untouched). Locked ground truth, decisions.jsonl and runs/iterations/ live inside each session folder, so soft delete preserves the audit trail; preview must show counts of locked-GT sessions, decisions and iterations. Refuse 409 while an in-process job runs (jobs.running(), jobs.snapshot()['session_id'] in members) or an out-of-process collection test runs (test_summary.json status running; run_collection_test.py is a separate process). The open session is global: if a member is open it is closed for everyone. Collections have no owner_id and children may belong to different brands -> admin only. Existing /api/collections* routes lack auth (separate concern, FEAT-013 tightens them). Orphan markers make runs._siblings/ensure_for raise KeyError (runs.py:111, collection.py:349) -> pruning on single delete and tolerance for missing parent needed. Never rmtree a raw id: validate cid and each member with DATASET_ID_RE + resolved-parent check. Prompt library unaffected (_active_in_sessions only blocks prompt deletion). Append one audit line per delete to uploads/_trash/deletions.jsonl (who, when, cid, members, trash path).",
+        "qa_perspective": "Tests must monkeypatch config.UPLOADS to tmp_path (cleanup_test_sessions ignores _collections) and use a module name on conftest's strict-auth allow list or as_user overrides so 403/401 are real. Cover: auto parent deletes run 001, explicit parent keeps source, preview is read-only, brand/tester 403, unauth 401, 409 while job runs in member or collection test running, active member closed, single child delete regression + pruning, traversal/malformed ids 404, sha256 of untouched sessions identical, partial failure reports per id and retry completes, wrong confirm_name 422.",
+        "agreed_strategy": "Admin-only soft delete. GET /api/collections/{cid}/delete-preview returns members (name, owner, locked GT, decision/iteration counts, open now), whether the source is deleted (source_is_run) or kept, and running state. DELETE /api/collections/{cid} with {confirm_name} equal to the collection name moves the collection folder and every member session to uploads/_trash/<ts>-<cid>/ (hidden by the leading underscore), closes the open session if it is a member, writes an audit line, and returns moved ids. 409 while any member is running (in-process job or collection test). Partial failure leaves a consistent record (survivors stay in children) so retry completes. dataset.delete_session prunes the parent's children/source and missing parents no longer crash runs. Restore and purge of trash are out of scope (follow-up)."
+      },
+      "acceptance_criteria": [
+        "Admin can delete a collection from the Sessions UI after a preview listing every member run and typing the collection name; parent and all member sessions disappear from /api/sessions and /api/collections",
+        "Auto-created parents (source_is_run) also move run 001; explicitly created parents keep their source session untouched",
+        "Deleted folders are moved to uploads/_trash/<ts>-<cid>/ with locked ground truth, decisions and iterations intact, and an audit line (user, time, cid, members, trash path) is appended",
+        "Preview shows per member: owner, locked ground truth, decision and iteration counts, open-now flag; preview changes nothing on disk",
+        "Brand/tester get 403, unauthenticated 401, wrong confirm_name 422, unknown/malformed cid 404; nothing moved in any of these cases",
+        "Returns 409 and moves nothing while a job runs in any member or a collection test is running; an open member session is closed",
+        "Deleting a single child session prunes it from its parent's children; orphan markers no longer crash plan/start"
+      ],
+      "test_plan": [
+        "tests/test_collection_delete_permissions_offline.py: test_admin_deletes_parent_and_all_children, test_auto_parent_moves_source_run_001, test_manual_parent_keeps_original_source",
+        "tests/test_collection_delete_permissions_offline.py: test_preview_lists_targets_and_changes_nothing, test_trash_keeps_locked_gt_decisions_iterations_and_audit_line",
+        "tests/test_collection_delete_permissions_offline.py: test_brand_and_tester_403, test_unauthenticated_401, test_wrong_confirm_name_422, test_traversal_and_malformed_ids_rejected",
+        "tests/test_collection_delete_permissions_offline.py: test_409_while_job_runs_in_member, test_409_while_collection_test_running, test_active_member_session_is_closed",
+        "tests/test_collection_delete_permissions_offline.py: test_other_sessions_untouched_sha256, test_partial_failure_reports_and_is_retryable, test_single_child_delete_prunes_parent_and_plan_survives_orphan"
+      ],
+      "open_questions": [],
+      "sprint_id": "sprint-7",
+      "affected": [
+        "app/collection.py",
+        "app/dataset.py",
+        "app/main.py",
+        "app/runs.py",
+        "app/static/app.js"
+      ],
+      "related": [
+        "FEAT-013",
+        "BUG-001"
+      ]
+    },
+    {
+      "id": "FEAT-016",
+      "type": "feature",
+      "priority": "P2",
+      "title": "Admin bulk-deletes selected child runs of one collection (soft delete, reason recorded)",
+      "description": "As an admin I want to select several child run sessions inside one collection (checkboxes on its run list) and delete them in one action. The parent collection stays; removed runs leave its children list and move to the restorable trash (uploads/_trash/<ts>-<cid>/). Run 001 of an auto-created collection (its source) cannot be selected. Because removing runs changes the collection's evaluation numbers, the admin must give a reason and every removal stays visible in the collection record and evaluation. Builds on FEAT-015 (trash, preview, audit, single-delete pruning).",
+      "status": "in_sprint",
+      "created_at": "2026-11-26T23:41:42.874534+00:00",
+      "updated_at": "2026-11-26T23:48:53.918410+00:00",
+      "deliberation": {
+        "dev1_perspective": "Endpoints next to add_collection_children (main.py ~:656), require_admin: POST /api/collections/{cid}/runs/delete-preview {ids} (read-only; per id name, index, owner, assignees, locked GT, decision/iteration counts, open-now, running; refused ids with reason) and POST /api/collections/{cid}/runs/delete {ids, confirm, reason}. Shared helper collection._trash_sessions(ids, label) -> (moved, failed) used by FEAT-015 delete(cid) and new delete_runs(cid, ids): validate each id (DATASET_ID_RE + resolved parent), close open session via dataset._activate(None), os.rename into uploads/_trash/<ts>-<cid>/, append deletions.jsonl line, remove each moved id from children and _write after every move. Run numbers not renumbered (rec next_index never reuses). evaluations/run_records recompute from remaining runs; report.json/test_summary.json from run_collection_test.py are stale snapshots (preview warns; harness resume must not recreate removed runs). UI app.js: admin checkboxes per run in collectionGroup (~:352) and collectionDashboard (~:1655) except run 001 when source_is_run, select-all, sticky bulk bar 'N selected \u00b7 Delete\u2026', askDeleteRuns modeled on askDeleteSession; reset state if open session removed.,",
+        "dev2_perspective": "No LLM involvement. Members computed server-side from collection.run_ids(rec); any id outside it -> 422 for the whole request (no silent skip, prevents probing/deleting foreign sessions); dedupe; empty -> 422; cap at MAX_CHILDREN; cid validated with _ID_RE. Run 001 when source_is_run refused (422 'delete the whole collection instead') since rec.source feeds add_children. 409 if a job runs (jobs.snapshot session_id / _not_while_running) or the out-of-process collection test runs (test_summary.json). Hold collection._eval_lock during moves (evaluations() switches active session per child). Trash keeps locked GT, decisions.jsonl, manual-review sheets, iterations, assignees. activity._folders skips _trash so tester work on removed runs drops out of activity views: preview lists assignees and review counts. Research integrity: removing bad runs inflates mean/min accuracy, so a written reason is required and rec.removed_runs[] keeps {session_id, name, index, by, at, reason, trash_path}; collection view and evaluation show 'N runs removed'. A removed run that is another collection's source is flagged in preview.,",
+        "qa_perspective": "Module tests/test_collection_bulk_delete_offline.py with tmp uploads fixture (cleanup_test_sessions ignores _collections/_trash) and as_user overrides so 403/401 are real. Criteria: only selected runs moved, others sha256-identical; preview read-only; outside-collection ids, empty list, wrong confirm, missing reason -> 422 nothing moved; duplicates deduped; brand/tester 403, unauth 401; 409 when any selected running; open selected session closed; run 001 refused; all non-source runs selected leaves parent kept; audit line + removed_runs entry; evaluation excludes removed runs and shows removed count; partial failure reported per id and retry completes.",
+        "agreed_strategy": "Admin-only soft bulk delete of selected runs inside one collection, sharing FEAT-015's trash helper. Preview endpoint (read-only) then delete endpoint with {ids, confirm: 'delete N runs', reason}. All ids must belong to the collection (else 422, nothing moved); run 001 of an auto-created collection is refused; 409 while any job or collection test runs. Selected folders move to uploads/_trash/<ts>-<cid>/, are removed from children one by one (consistent on partial failure, retry completes), open session closed if selected, deletions.jsonl audit line plus rec.removed_runs[] entry with reason. Collection view and evaluation recompute from remaining runs and show 'N runs removed (reasons)'. Run numbers keep gaps. Restore from trash out of scope."
+      },
+      "acceptance_criteria": [
+        "Admin can tick several runs of one collection and delete them after a preview, typing 'delete N runs' and a reason; only those runs leave the collection and move to uploads/_trash/<ts>-<cid>/, the parent stays, every other session is byte-identical",
+        "Preview lists per selected run: owner, assignees, locked ground truth, decision/iteration counts, open-now and running flags, and changes nothing on disk",
+        "Ids not in the collection, an empty list, a wrong confirm text or a missing reason return 422 and move nothing; duplicate ids are deduplicated",
+        "Run 001 of an auto-created collection cannot be selected (no checkbox; API 422)",
+        "Brand/tester 403, unauthenticated 401; 409 and nothing moved while a job or collection test runs; an open selected session is closed",
+        "Each removal is recorded in deletions.jsonl and in the collection's removed_runs (who, when, reason, trash path); collection view and evaluation recompute from remaining runs and show 'N runs removed'",
+        "Partial failure reports per-id results; failed runs stay in children and a retry completes"
+      ],
+      "test_plan": [
+        "tests/test_collection_bulk_delete_offline.py: test_admin_deletes_selected_runs_only_sha256_untouched, test_preview_is_read_only",
+        "tests/test_collection_bulk_delete_offline.py: test_ids_outside_collection_422_nothing_moved, test_empty_list_422_and_duplicates_deduped, test_wrong_confirm_or_missing_reason_422",
+        "tests/test_collection_bulk_delete_offline.py: test_brand_and_tester_403, test_unauthenticated_401, test_409_if_any_running, test_open_selected_session_closed",
+        "tests/test_collection_bulk_delete_offline.py: test_run_001_refused_when_source_is_run, test_all_non_source_runs_selected_parent_kept",
+        "tests/test_collection_bulk_delete_offline.py: test_audit_line_and_removed_runs_entry, test_collection_evaluation_excludes_removed_and_shows_count, test_partial_failure_reported_and_retry_completes"
+      ],
+      "open_questions": [],
+      "sprint_id": "sprint-7",
+      "affected": [
+        "app/collection.py",
+        "app/dataset.py",
+        "app/main.py",
+        "app/runs.py",
+        "app/static/app.js"
+      ],
+      "related": [
+        "FEAT-015",
+        "FEAT-013"
+      ]
+    },
+    {
+      "id": "FEAT-017",
+      "type": "feature",
+      "priority": "P2",
+      "title": "Admin Trash screen: see deleted sessions/runs/collections, restore them, purge permanently",
+      "description": "As an admin I want a Trash screen listing every session, run and collection that was deleted (by an admin or a brand), so I can recover them byte-for-byte or purge them permanently. Today a single session delete (DELETE /api/sessions/{id}) removes the folder for good; with this ticket all user deletes become soft (moved to uploads/_trash/), share one trash helper with FEAT-015/FEAT-016, and are kept until an admin purges them by hand.",
+      "status": "in_sprint",
+      "created_at": "2026-11-26T23:47:10.031337+00:00",
+      "updated_at": "2026-11-26T23:48:53.938550+00:00",
+      "deliberation": {
+        "dev1_perspective": "New app/trash.py with one lock: trash(kind, ids, cid, by, reason) -> entry, entries(), entry(eid), restore(eid, ids=None, standalone=False), purge(eid). dataset.delete_session (dataset.py:727, rmtree today) -> kind=session; FEAT-015 collection.delete -> kind=collection; FEAT-016 delete_runs -> kind=runs. Internal undo paths (collection.remove_run :376, discard_if_empty :385) keep hard delete via private dataset._rmtree_session. Layout per operation uploads/_trash/<ts>-<sid|cid>/ with manifest.json {eid, kind, deleted_by, deleted_at, reason, cid, collection_snapshot{name, source, source_is_run, children, next_index}, items[{id, name, owner_id, collection{id,index}, restored_at}], restored_at}, sessions/<sid>/, collection/<cid>/; uploads/_trash/deletions.jsonl logs delete/restore/purge. _trash is ignored by list_sessions, activity._folders, config.session_paths, collection._all (DATASET_ID_RE rejects leading _). Routes require_admin + _not_while_running: GET /api/admin/trash, GET /api/admin/trash/{eid}, POST /api/admin/trash/{eid}/restore {ids?, standalone?}, DELETE /api/admin/trash/{eid} {confirm: eid}; eid strict regex + resolved parent == _trash. Restore: same id only (409 if taken); collection entry restores collection folder first then members; run re-appended to existing parent children at its original index; parent missing -> 409 naming the trash entry holding the parent, or standalone=true drops the collection marker; never activates a restored session; hold collection._eval_lock. UI: top-level admin Trash tab (#/trash, hidden for non-admins like Prompts), renderTrash list with per-item checkboxes, Restore, Purge (typed confirm), disk usage; refresh lists after restore.,",
+        "dev2_perspective": "No LLM involvement. Locked ground truth: restore by os.rename back to uploads/<same id> keeps every byte (GT csv, dated copy, sha in session.json); never restore under a new id (uploaded clips are absolute file:// URIs into the session folder, ids referenced by children, decisions, activity, assignees); recompute and return GT sha after restore. Ids are microsecond timestamps / col-...-%f so conflicts are rare but checked (409, nothing changed). FEAT-016 removed_runs entries are marked restored_at/restored_by, never erased (evaluation audit trail). Parent at MAX_CHILDREN -> 409. Owner deleted since: restore anyway, show 'owner missing'. Assignees kept in session.json; deleted testers already fail is_assigned; preview lists them. Prompt version adopted by a trashed session may have been deleted meanwhile (_active_in_sessions scans live sessions only): restore warns and active_in falls back to system_default. 409 while a job runs or a collection test runs (test_summary.json); harness resume can refill missing children, so restore must not race it. Purge admin only, typed confirm, audit line, rmtree only on a resolved path under _trash. Brands keep deleting their own sessions (now soft) but cannot see the trash; UI tells them an admin can recover.,",
+        "qa_perspective": "Module tests/test_trash_restore_offline.py with the tmp uploads fixture (conftest cleanup ignores _ folders) and as_user overrides so 403/401 are real (module not on the strict-auth allow list). Update existing tests that expect the folder gone after DELETE /api/sessions/{id}. Criteria: single delete soft + audit + gone from /api/sessions; trash list fields; restore byte-identical incl. locked GT still locked (409 on edit); run re-attached at original index; parent missing -> 409 or standalone; collection restore with members; id conflict 409 nothing changed; purge typed confirm 422 else permanent + audit; brand/tester 403, unauth 401; 409 while job runs; traversal eids rejected; restored session back in activity; brand owner delete still 200 and soft.",
+        "agreed_strategy": "Unify all user deletes (single session, FEAT-016 runs, FEAT-015 collection) on app/trash.py: one folder per delete operation under uploads/_trash/ with manifest.json, audit in deletions.jsonl. Admin-only Trash screen (#/trash) and routes to list, inspect, restore (all or selected ids) and purge (typed confirm). Restore moves folders back by rename to their original ids (409 on conflict), re-attaches runs to an existing parent at their original index, refuses when the parent is missing unless the admin chooses standalone (collection marker removed), marks removed_runs entries restored, never activates a session, and is blocked while a job or collection test runs. Kept forever until manual purge; screen shows disk usage. Brands' deletes also go to trash but only admins see or restore it. Depends on FEAT-015/FEAT-016 (shared trash layout); build in the same sprint or right after."
+      },
+      "acceptance_criteria": [
+        "Every user delete (single session by admin or brand, bulk runs, whole collection) moves folders to uploads/_trash/<ts>-<id>/ with a manifest and an audit line; nothing user-created is removed permanently except by purge",
+        "Admins have a top-level Trash screen listing entries with kind, names, member ids, deleted by, deleted at, reason, and total disk usage; brands and testers do not see it",
+        "Restore brings back every file byte for byte under the original id; locked ground truth stays locked (edits 409) and the restored session reappears in sessions and activity lists",
+        "Restoring a run re-attaches it to its existing parent at its original index and marks its removed_runs entry restored; if the parent is missing the restore is refused naming the trash entry holding the parent, unless the admin chooses standalone (collection marker removed)",
+        "Restoring a collection entry restores the collection and its selected members; an id already in use returns 409 and nothing changes",
+        "Purge requires typing the entry id (422 otherwise), removes the entry permanently and writes an audit line; entries are never purged automatically",
+        "Trash routes are admin only (brand/tester 403, unauthenticated 401), return 409 while a job or collection test runs, and reject malformed or traversal entry ids"
+      ],
+      "test_plan": [
+        "tests/test_trash_restore_offline.py: test_single_delete_moves_to_trash_not_rmtree, test_brand_owner_delete_still_200_and_soft, test_trash_list_fields_and_disk_usage",
+        "tests/test_trash_restore_offline.py: test_restore_session_sha256_identical_gt_still_locked_409, test_restored_session_reappears_in_sessions_and_activity",
+        "tests/test_trash_restore_offline.py: test_restore_run_reattached_at_original_index_removed_runs_marked, test_restore_run_parent_missing_409_or_standalone, test_restore_collection_with_members, test_restore_id_conflict_409_nothing_changed",
+        "tests/test_trash_restore_offline.py: test_purge_requires_typed_confirm_422, test_purge_removes_permanently_and_audits",
+        "tests/test_trash_restore_offline.py: test_brand_tester_403_unauth_401, test_409_while_job_or_collection_test_running, test_traversal_entry_ids_rejected",
+        "Regression: update existing delete tests (e.g. tests/test_admin_session_parity_offline.py) for soft delete; full suite green"
+      ],
+      "open_questions": [],
+      "sprint_id": "sprint-7",
+      "affected": [
+        "app/trash.py",
+        "app/dataset.py",
+        "app/collection.py",
+        "app/main.py",
+        "app/config.py",
+        "app/static/app.js",
+        "app/static/index.html"
+      ],
+      "related": [
+        "FEAT-015",
+        "FEAT-016"
+      ]
+    },
+    {
+      "id": "FEAT-018",
+      "type": "feature",
+      "priority": "P1",
+      "title": "Admin bulk runs from the Dashboard (multi-session, prompt/model, full or score-only)",
+      "description": "As an admin, on the Dashboard screen I select several sessions and start one bulk job over all of them, choosing the prompt version (P6.x), the provider/model, and the mode: Full (vision + scoring for every video, new run per session) or Score-only (rerun only the P-scoring, rule guard, injection guard and evaluation on cached keyframes/transcript/vision features). Score-only is lightweight: answers are stored like scripts/score_only.py (answers.jsonl per session, no session copies). One job at a time; a busy server returns 409.",
+      "status": "completed",
+      "created_at": "2026-11-27T18:34:22.888418+00:00",
+      "updated_at": "2026-11-27T23:34:11.002209+00:00",
+      "deliberation": {
+        "dev1_perspective": "Reuse the run machinery without switching the open session: split runs._start_job into a session-id version run under config.pinned(paths) (never runs._start_child / dataset._activate). jobs.py gets kind 'bulk' that walks the selected sessions sequentially inside the existing one-job lock. Full mode = one new run per session via runs semantics (in place if no run, child via collection.add_run if completed; vision reused only when provider+model match). Score-only mode = reuse scripts/score_only.py logic moved into an app module: cached preprocess + features.json for the target model required, then pipeline.run_prompt -> scoring.score -> llm.py; answers written to uploads/_bulk/<job_id>/<session_id>/answers.jsonl. Endpoints (require_admin): GET /api/bulk/plan, POST /api/bulk, POST /api/bulk/cancel, bulk block in GET /api/pipeline/status. Queue persisted in uploads/_bulk/<job_id>/job.json so a restart resumes. UI: admin-only Bulk run panel on the Dashboard with session multi-select, prompt picker (P5 excluded), provider/model picker as renderLlmPicker, Full/Score-only toggle, confirm with cost preview, progress banner and Cancel. Found while reading: POST /api/collections and POST /api/collections/{cid}/children have no auth.",
+        "dev2_perspective": "Invariants: admin only; only P6.x (P5 is the fixed baseline, refused like runs.plan does); prompt_sha256 recorded per run/answer; all scoring through pipeline.summary/scoring.score/llm.py so no sampling params, rule guard in code (model verdict kept), injection guard apply; blank stays None; ground truth never written, evaluate.py the only reader. Edge cases: score-only must never call analyse() for missing features (hidden paid vision call) - strict path that fails up front; session without ground truth allowed, evaluation shows not available; unknown/deleted prompt -> 422 at plan, KeyError per video handled; ProviderUnavailable/VisionUnsupported stop the job, RateLimited marks partial and stops new calls; on startup orphaned 'running' runs/jobs become partial; DELETE /api/prompts/{id} returns 409 while a bulk job uses it. Cost: plan shows sessions x videos x (vision unless reused + 1 scoring), disk estimate for full children; paid providers need explicit confirm; claude_code concurrency <= 2; started_by audited.",
+        "qa_perspective": "New tests/test_bulk_runs_offline.py using the tests/test_runs.py env pattern (monkeypatched vision.analyse, scoring.llm.complete, media.transcribe counters), RBAC fixtures brand_nike_client/unauth_client (module added to conftest auto-auth exclusion), provider fakes from tests/test_llm_providers.py. Not offline-testable: real cost/latency, real refusals, confirm dialog look -> live smoke on a separate port with throwaway users file, cached runs or Ollama only.",
+        "agreed_strategy": "Admin-only bulk job on the Dashboard over N selected sessions with one (prompt P6.x, provider, model, mode). Plan endpoint (no model call, writes nothing) previews calls, missing-vision videos, disk and confirm text; start rejects 409 when any job runs or when score-only lacks features for the chosen model (listing videos). Full mode creates one run per session through runs semantics, pinned to that session (open session untouched). Score-only reuses cached preprocess + same-model features and writes lightweight answers.jsonl under uploads/_bulk/<job_id>/<session_id>/ with prompt id+sha, provider, model, verdicts before/after rule guard; evaluation computed against each session's locked ground truth via evaluate.py. Sequential execution in the one-job lock, cancel between videos, persisted job file for resume after restart, partial on provider errors. P5 is not scored in bulk. Also add require_admin to POST /api/collections and POST /api/collections/{cid}/children."
+      },
+      "acceptance_criteria": [
+        "POST /api/bulk, GET /api/bulk/plan and POST /api/bulk/cancel use require_admin: brand/tester -> 403, no token -> 401, and a refused request creates nothing under uploads/.",
+        "Request takes session_ids (>=1, existing), prompt_id, provider, model, mode in {full, score_only}; unknown prompt, P5, unconfigured provider or unknown session -> 422 with nothing created.",
+        "Score-only makes zero vision, Whisper and ffmpeg calls; if any selected session lacks cached features for the chosen provider+model, start returns 409 listing session/video ids before any model call (no fallback to full).",
+        "Score-only writes uploads/_bulk/<job_id>/<session_id>/answers.jsonl and creates no session copies; each answer records prompt_id, prompt_sha256 (matching the library), provider, model, model verdict and final verdict.",
+        "Full mode calls vision once per video per session and records a run (prompt_id, prompt_sha256, provider, model, mode, started_by) per session following runs semantics; answers are cached under llm/<provider>--<model>/ and never reuse another model's cache.",
+        "The admin's open session is unchanged after a bulk job (dataset._activate never called).",
+        "P5 files (app/p5_template.txt, app/flatten.py) and locked ground truth are byte-identical after a bulk job; ground truth edits still return 409; blank metrics stay None and rule-guard videos end DEFER_TO_HUMAN with the model verdict kept.",
+        "A second job start while any job runs returns 409; Cancel stops between videos; a provider error marks the job/session partial and a rerun redoes only missing (session, video) pairs; a job left running by a restart becomes partial and resumable.",
+        "Paid providers (anthropic, openai, gemini) require confirm=true; without it start returns 409 with the cost preview. claude_code and ollama need no confirm. The plan endpoint makes no model call and writes nothing.",
+        "Dashboard shows an admin-only Bulk run panel (session multi-select, prompt, provider/model, Full/Score-only, confirm, progress, Cancel) and per-session results with not available for missing values; non-admins do not see it.",
+        "POST /api/collections and POST /api/collections/{cid}/children require admin."
+      ],
+      "test_plan": [
+        "test_bulk_non_admin_403_and_writes_nothing / test_bulk_unauthenticated_401",
+        "test_bulk_validation_422 (unknown prompt, P5, unknown session, bad mode, unconfigured provider)",
+        "test_score_only_zero_vision_transcribe_calls and test_score_only_no_session_copies_writes_answers_jsonl",
+        "test_score_only_missing_features_409_lists_videos_before_any_call",
+        "test_full_mode_vision_per_video_and_run_record_fields",
+        "test_model_switch_never_reuses_other_model_cache",
+        "test_open_session_unchanged_after_bulk",
+        "test_p5_and_ground_truth_bytes_unchanged; test_blank_metrics_none_and_guard_defers",
+        "test_concurrent_start_409; test_cancel_between_videos; test_provider_error_partial_then_resume_only_missing; test_orphaned_running_job_marked_partial_on_startup",
+        "test_paid_provider_requires_confirm; test_plan_writes_nothing_calls_no_model",
+        "test_no_sampling_params_sent (assert no temperature/top_p/top_k kwargs to complete)",
+        "test_collection_create_and_children_require_admin",
+        "Live smoke on a separate port with throwaway users file: plan + score-only bulk over 2 sessions with cached features"
+      ],
+      "open_questions": [],
+      "sprint_id": "sprint-8"
+    },
+    {
+      "id": "FEAT-019",
+      "type": "feature",
+      "priority": "P1",
+      "title": "Admin: resume stopped runs, choosing Claude API or this machine",
+      "description": "As an admin I see every stopped run on one 'Stopped runs' page (partial bulk jobs and partial single-session runs, incl. collection runs), with why it stopped (cancelled / server restart / provider error / usage limit with reset time), and I resume it choosing the provider: 'Claude API' (anthropic, paid) or 'This machine' (claude_code, subscription). Resume scores only the missing videos. Switching provider keeps the same run (marked mixed) when the model id is the same; a different model id falls back to a new child run. Resume is always manual (no auto-resume at the usage-limit reset).",
+      "status": "completed",
+      "created_at": "2026-11-28T17:03:07.850108+00:00",
+      "updated_at": "2026-11-28T18:20:43.652712+00:00",
+      "deliberation": {
+        "dev1_perspective": "Stopped = session.json run.status partial (video error, cancel, recover_orphans) or job.json status partial (incl. stop_error RateLimited); collection-test runs are session runs. New admin page #/stopped backed by GET /api/admin/stopped scanning uploads/*/session.json and uploads/_bulk/*/job.json (kind, session/collection, prompt, provider/model, scored/videos, reason, resets_at). Badges on the Dashboard bulk table and the session run banner. Resume: POST /api/admin/runs/{sid}/resume {provider?, model?, confirm} runs runs.run_for_session pinned inside a one-session bulk-style job (open session untouched); POST /api/bulk/{job_id}/resume gains optional provider/model. Reuse _bulk_gate for the paid confirm + call estimate. Mixed run (same model id only): run.passes [{provider, model, started_at, videos}], run.mixed=true, same run n; per-video cache resolved from the pass that scored it (stage_file callers in views and evaluate.py); copy finished features.json across provider slugs (vision does not depend on prompt), never copy score answers. Score-only answers.jsonl lines carry provider. Bug alongside: single-session jobs.start does not stop on RateLimited.",
+        "dev2_perspective": "Invariants: a run is one (prompt, provider, model) today (runs._same_setup) - mixed runs are the explicit, recorded exception, same prompt + same model id only, provenance per video; caches stay per provider--model; P6.x only, P5 never rerun; blank != 0, rule guard after the new provider's answer, locked ground truth unchanged; no sampling params; admin only. Paid safety: cost preview + confirm on every paid resume; free models.list() key check before start/resume (catches dead key, not low credit); widen STOP_ERRORS (app/score_only.py) with AuthenticationError, PermissionDeniedError, BadRequestError mentioning credit balance; 529 overloaded retried, not a stop; ANTHROPIC_API_KEY never in claude_code env. claude_code: RateLimited(resets_at) stored in job.json/run record so UI shows 'resumable after HH:MM'; not logged in -> ProviderUnavailable (binary check only; login check needs verification). Three stop reasons shown: cancelled, stop_error, interrupted_at (one video may be redone). One-job slot: resume while busy -> 409, never queued.",
+        "qa_perspective": "Today resume_bulk reuses job settings and BulkResume carries only confirm; run_for_session with another provider makes a child that reruns everything - mixed-run mode is the core change. New tests/test_resume_stopped_runs.py reusing env/real_auth fixtures and fakes from tests/test_bulk_runs_offline.py, plus a recording fake per adapter (fake Anthropic client, fake claude -p subprocess) appending (provider, model, video_id). Not offline-testable: real claude -p login/usage-limit message, real Anthropic 401/billing, UI flow beyond a throwaway-port curl smoke.",
+        "agreed_strategy": "Admin 'Stopped runs' page lists partial bulk jobs and partial session runs with stop reason and resets_at. Resume (manual only) takes an optional provider/model: same provider = plain resume; different provider with the same model id = same run marked mixed (run.passes per provider with their videos, run.mixed=true, features.json copied across slugs, score answers never copied, evaluations/exports labelled mixed and per-video provenance kept); different model id = new child run as today. Paid (anthropic) resume needs confirm with call estimate and a free models.list() key check before taking the one-job slot. Stop errors widened (401, permission, credit balance, rate limit) for bulk and single-session jobs; RateLimited reset time stored and shown. Open session never changes; P5, blank!=0, rule guard and locked ground truth intact."
+      },
+      "acceptance_criteria": [
+        "GET /api/admin/stopped lists partial bulk jobs and partial session runs with kind, prompt, provider/model, scored/videos, reason (cancelled / interrupted / stop_error) and resets_at when known; 401 without token, 403 for brand/tester, writes nothing.",
+        "Resume with the same provider makes model calls only for missing videos (zero for videos already cached) and skips sessions already done.",
+        "Resume switching provider with the same model id keeps the same run number, sets run.mixed=true and appends a pass {provider, model, started_at, videos}; new answers go under runs/<vid>/llm/<new provider>--<model>/, the old provider's cache is unchanged, and each video's result is attributed to the provider that scored it in views, evaluation and export.",
+        "Resume switching to a different model id creates a new child run (current behaviour) and says so in the preview.",
+        "Score-only bulk resume on another provider records provider per answers.jsonl line; if same-model vision features are missing it still returns 409 listing videos (no hidden vision calls).",
+        "Paid (anthropic) resume without confirm=true returns 409 confirm_required with a call estimate and no adapter call; a dead key (fake models.list 401) is rejected before the job takes the slot. claude_code resume needs no confirm.",
+        "AuthenticationError (401), PermissionDeniedError, credit-balance BadRequestError and RateLimited/429 stop a bulk job and a single-session run (status partial, stop_error set, no further video starts); RateLimited stores resets_at and the UI shows 'resumable after HH:MM'; 529 overloaded does not stop the job.",
+        "Resume while any job runs returns 409 busy; resuming a done job returns 409 complete; unknown job/session returns 404. Nothing auto-resumes.",
+        "The admin's open session (config.DATASET_ID and its session.json llm) is byte-identical after any resume; the ANTHROPIC_API_KEY is never passed to the claude_code subprocess.",
+        "Invariants hold: rule guard runs after the new provider's answer with the model verdict kept, blank metrics stay None, P5 files and locked ground truth bytes unchanged, no sampling params, codemap --check passes.",
+        "UI: admin-only 'Stopped runs' page and Resume dialog with a provider choice 'Claude API (paid)' / 'This machine (subscription)', model picker, call estimate and paid confirm; mixed runs labelled in Dashboard/Evaluation."
+      ],
+      "test_plan": [
+        "tests/test_resume_stopped_runs.py: test_list_stopped_admin_only_and_writes_nothing; test_list_shows_reason_and_resets_at",
+        "test_resume_same_provider_calls_only_missing_videos (recorded call list == missing ids)",
+        "test_resume_switch_same_model_is_mixed_same_run_n; test_resume_switch_calls_cc_adapter_not_anthropic (and vice versa)",
+        "test_mixed_run_attribution_in_views_evaluation_export; test_switch_leaves_other_provider_cache_untouched; test_features_copied_scores_not_copied",
+        "test_resume_switch_other_model_creates_child",
+        "test_score_only_resume_records_provider_per_line; test_score_only_switch_missing_features_409",
+        "test_resume_paid_without_confirm_409_zero_calls; test_resume_paid_dead_key_rejected_before_slot; test_resume_claude_code_no_confirm",
+        "test_stop_errors_401_permission_credit_ratelimit_stop_bulk_and_single_session; test_overloaded_529_does_not_stop; test_ratelimited_stores_resets_at; flip tests/test_bulk_qa_sprint8.py::test_dead_key_401_stops_the_bulk_job from xfail to pass",
+        "test_resume_busy_409; test_resume_complete_409; test_resume_unknown_404; test_no_auto_resume",
+        "test_open_session_unchanged_after_resume; test_api_key_not_in_claude_code_env",
+        "test_p5_ground_truth_bytes_unchanged_and_blank_none_after_mixed_resume; static UI test for the Stopped runs page and provider choice",
+        "Live smoke on a throwaway port/users/uploads with fake adapters: stop a claude_code run with a fake RateLimited, resume on anthropic (fake) with confirm, check mixed record"
+      ],
+      "open_questions": [],
+      "sprint_id": "sprint-9"
+    },
+    {
+      "id": "BUG-004",
+      "type": "bug",
+      "priority": "P1",
+      "title": "Stale stopped bulk job re-scores every video after its run was finished elsewhere",
+      "description": "A partial bulk job stays in GET /api/admin/stopped and its resume plans a new child that re-scores every video, even when the target session's run was already completed another way (admin run resume or Start pipeline). On the Claude API this is paid duplicate work.",
+      "status": "completed",
+      "created_at": "2026-11-28T18:22:34.087142+00:00",
+      "updated_at": "2026-11-28T19:16:57.615833+00:00",
+      "deliberation": {
+        "dev1_perspective": "",
+        "dev2_perspective": "",
+        "qa_perspective": "",
+        "agreed_strategy": "Reconcile bulk job sessions with the target session's run record (status done -> mark the bulk session done, persist to job.json) in stopped(), bulk_resume_plan and resume_bulk; a job with every session reconciled becomes done. Keep vision/score caches untouched."
+      },
+      "acceptance_criteria": [
+        "After a bulk job's target run is finished elsewhere, the job is not listed in /api/admin/stopped (or marked done) and its resume plan shows 0 calls / blocking complete",
+        "Resuming such a job makes zero model calls and creates no child",
+        "Jobs whose target run is still partial behave as today"
+      ],
+      "test_plan": [
+        "Flip tests/test_resume_qa_sprint9.py::test_stale_bulk_job_after_its_run_was_resumed_elsewhere from strict xfail to pass",
+        "test_partial_bulk_job_still_listed_when_target_run_partial"
+      ],
+      "open_questions": [],
+      "sprint_id": "sprint-10",
+      "bug": {
+        "severity": "high",
+        "repro_steps": [
+          "claude_code bulk job on session S3 stops partway (usage limit)",
+          "Finish S3's run another way: POST /api/admin/runs/S3/resume, or Start pipeline inside S3",
+          "GET /api/admin/stopped still lists the bulk job",
+          "GET /api/bulk/<job>/resume/plan returns action child with 3 scoring calls; resuming creates a child that re-scores everything"
+        ],
+        "expected": "A bulk session whose target run is already done (by any job) counts as done: the job drops off the stopped list (or shows 0 calls) and resume makes no model calls; run_resume_plan refuses or reconciles a run whose run.job_id points to a partial bulk job",
+        "actual": "jobs.stopped() and bulk_resume_plan only read job.sessions[sid].status, never the target session's run record"
+      },
+      "affected": [
+        "app/jobs.py:392 (bulk_resume_plan, todo :414), app/jobs.py:462 (stopped), app/jobs.py:366 (run_resume_plan)"
+      ],
+      "related": [
+        "FEAT-019"
+      ]
+    },
+    {
+      "id": "BUG-005",
+      "type": "bug",
+      "priority": "P2",
+      "title": "No API key check on a new paid bulk start",
+      "description": "POST /api/bulk with a paid provider (anthropic/openai/gemini) skips llm.check_key; only resume (_resume_gate) runs it. A dead key still stops the job after its first failed call, but the agreed strategy is a free key check before start and resume.",
+      "status": "completed",
+      "created_at": "2026-11-28T18:22:34.147862+00:00",
+      "updated_at": "2026-11-28T19:16:57.693471+00:00",
+      "deliberation": {
+        "dev1_perspective": "",
+        "dev2_perspective": "",
+        "qa_perspective": "",
+        "agreed_strategy": "Call llm.check_key(provider, model) in the POST /api/bulk gate after confirm and before jobs.start_bulk, same 422 key_rejected shape as resume; the plan endpoint stays free of key calls."
+      },
+      "acceptance_criteria": [
+        "Dead key on a paid bulk start -> 422 key_rejected, nothing written under uploads/_bulk, zero messages.create calls",
+        "claude_code/ollama starts unchanged; good key starts as today"
+      ],
+      "test_plan": [
+        "test_bulk_start_paid_dead_key_422_before_slot; test_bulk_start_claude_code_no_key_check"
+      ],
+      "open_questions": [],
+      "sprint_id": "sprint-10",
+      "bug": {
+        "severity": "low",
+        "repro_steps": [
+          "Set a dead ANTHROPIC_API_KEY (or fake models API raising 401)",
+          "POST /api/bulk with provider anthropic, confirm true"
+        ],
+        "expected": "422 key_rejected with the reason before the job takes the one-job slot; zero messages calls",
+        "actual": "Job starts, makes one failing scoring call, then stops partial with ProviderAuthError"
+      },
+      "affected": [
+        "app/main.py:1343 (POST /api/bulk), app/main.py:1406 (_resume_gate)"
+      ],
+      "related": [
+        "FEAT-018"
+      ]
+    },
+    {
+      "id": "TEST-001",
+      "type": "test",
+      "priority": "P2",
+      "title": "Tests write temporary sessions into the real uploads/ folder",
+      "description": "tests/test_admin_session_parity_offline.py (4 folders), tests/test_blind_review_offline.py (5) and tests/test_normal_user_pipeline_offline.py (4) create and delete session folders plus a temporary _trash directly in the real uploads/. They clean up on success, but a failing or interrupted test can leave sessions in real data, and they caused random failures when other processes used uploads/.",
+      "status": "completed",
+      "created_at": "2026-11-28T18:22:34.219707+00:00",
+      "updated_at": "2026-11-28T19:16:57.762656+00:00",
+      "deliberation": {
+        "dev1_perspective": "",
+        "dev2_perspective": "",
+        "qa_perspective": "",
+        "agreed_strategy": "Move these tests onto the tmp uploads fixture pattern (monkeypatch config.UPLOADS and derived paths, as tests/test_runs.py / tests/test_bulk_runs_offline.py do); add a session-scoped guard in conftest that fails if any test writes under the real uploads/."
+      },
+      "acceptance_criteria": [
+        "Full suite leaves the real uploads/ byte-identical (snapshot before/after) and creates nothing there during the run",
+        "The three files pass on tmp uploads with the same assertions"
+      ],
+      "test_plan": [
+        "conftest guard test: real uploads/ untouched during the suite; run the full suite 3x with no flakes"
+      ],
+      "open_questions": [],
+      "sprint_id": "sprint-10",
+      "affected": [
+        "tests/test_admin_session_parity_offline.py, tests/test_blind_review_offline.py, tests/test_normal_user_pipeline_offline.py"
+      ],
+      "related": [
+        "FEAT-019"
+      ]
+    },
+    {
+      "id": "FEAT-020",
+      "type": "feature",
+      "priority": "P1",
+      "title": "Collection Dashboard: scope bulk job list and update top KPI tables from selected bulk job",
+      "description": "On the Collection Dashboard (#/collections/<id>), network_logs/invoice-generated-sri-waiting-not-error-yet.har shows GET /api/bulk returns all bulk jobs globally without indicating whether a job targets the open collection's runs or other sessions, while collectionDashboard() above only renders the collection's own runs against cac_outcome (showing '\u2014' when real CAC is absent, as on Deuna). Selecting a bulk job in Recent bulk jobs only expands #br-detail below instead of updating the KPI summary and per-run tables above. Add collection-overlap labeling/filtering on the bulk job list and allow selecting a bulk job to populate the top KPI tables (Accuracy, Recall, Precision, F1, False SCALE, Winners Caught) with fallback from cac_outcome to expected_verdict/expected_scale.",
+      "status": "in_sprint",
+      "created_at": "2026-12-03T04:18:53.022775+00:00",
+      "updated_at": "2026-12-03T04:24:33.353806+00:00",
+      "deliberation": {
+        "dev1_perspective": "1. Backend (app/main.py, app/jobs.py, app/score_only.py): Extend GET /api/bulk/{job_id} (or add GET /api/bulk/{job_id}/evaluation) to return a job-level aggregate summary (mean/min/max accuracy, precision, recall, F1, mean/total false SCALE, winners caught) computed read-only across finished sessions for both score_only (so.evaluate_answers) and full (evaluate.run(run_missing=False)) modes, plus per-provider breakdown for unmixed vs mixed passes. 2. Frontend (app/static/app.js): In brJobsHtml(), compare each job's settings.session_ids against the open collection's runIds to badge exact match / partial overlap / other sessions and default-filter or toggle 'This collection only' vs 'All jobs'. When the admin selects a bulk job ('Show KPIs above' / clicking a job), re-render collectionDashboard() above with that job's aggregate and per-session KPIs (plus a banner and 'Back to collection runs' button), supporting expected_verdict/expected_scale fallback when cac_outcome has 0 samples.",
+        "dev2_perspective": "Enforce read-only evaluation (zero LLM calls, zero writes to session folders or job.json); preserve blank-is-not-zero by keeping missing cac_outcome, unlocked ground truth, and partial/error sessions as None and rendering 'not available' / '\u2014' (never 0); keep all ground truth reads isolated inside app/evaluate.py (via so.evaluate_answers / evaluate.run); preserve require_admin RBAC on all /api/bulk* endpoints so brand/tester users never access bulk job metadata or cross-session KPIs; clearly flag mixed-provider jobs (mixed: true, providers) and exclude mixed entries from single-provider comparisons.",
+        "qa_perspective": "Verify offline backend aggregation and UI state transitions without network or paid API calls: test exact-match vs partial vs foreign bulk job labeling against collection runIds; test top KPI table update for score_only (Deuna-style expected_verdict fallback with no CAC) and full (XTB-style cac_outcome); verify switching back to collection runs restores the original view; verify null/unlocked metrics stay None/'not available' and non-admin requests return 401/403.",
+        "agreed_strategy": "1. Add read-only job-level KPI aggregation helper in app/jobs.py (calling so.evaluate_answers for score_only and evaluate.run(run_missing=False) for full) exposed on GET /api/bulk/{job_id} under 'aggregate' (with both cac_outcome and expected_verdict/expected_scale measures, None when unavailable). 2. In app/static/app.js renderBulkPanel/brJobsHtml, classify each job in GET /api/bulk against b.runIds (Exact match / N of M runs / Other sessions) and add a 'This collection' filter toggle. 3. Add a 'View KPIs above' / active job selector in brJobsHtml/brDetailHtml that updates state.coll.bulkJob and re-renders collectionDashboard() above with Accuracy, Precision, Recall, F1, False SCALE, and per-run rows (with cac_outcome -> expected_verdict fallback and a 'Back to collection runs' reset). 4. Add offline pytest coverage in tests/test_bulk_kpis_offline.py and Node JS render checks in tests/test_bulk_ui.py."
+      },
+      "acceptance_criteria": [
+        "Recent bulk jobs on #/collections/<id> clearly badges whether each job matches all runs of the open collection, a subset, or other sessions, with a filter toggle for this collection's jobs",
+        "Selecting a bulk job updates the top collectionDashboard() KPI summary table and per-run table with that job's evaluated metrics (Accuracy, Precision, Recall, F1, False SCALE, Winners Caught) and shows a clear banner with a reset button back to the collection's own runs",
+        "KPI tables display cac_outcome metrics when available and automatically fall back to expected_verdict / expected_scale when real CAC outcomes are absent (e.g. Deuna)",
+        "Missing metrics, unscored sessions, and unlocked ground truth remain None on the backend and render as 'not available' or '\u2014' in the UI, never 0",
+        "Viewing or switching bulk job KPIs makes zero LLM/vision calls, writes nothing under uploads/, and keeps /api/bulk* strictly admin-only (401/403 for non-admins)"
+      ],
+      "test_plan": [
+        "tests/test_bulk_kpis_offline.py: Test job-level KPI aggregation for score_only and full bulk jobs, expected_verdict fallback when cac_outcome is absent, unlocked ground truth returning None, mixed-provider attribution, zero session writes, and 401/403 RBAC",
+        "tests/test_bulk_ui.py: Node-based render tests verifying collection-overlap badges/filtering in brJobsHtml, top KPI table re-rendering from a selected bulk job, reset to collection runs, and 'not available'/'\u2014' rendering for null metrics",
+        ".venv/bin/python -m pytest -q tests && .venv/bin/python scripts/codemap.py --check"
+      ],
+      "open_questions": [],
+      "sprint_id": "sprint-11",
+      "affected": [
+        "app/main.py",
+        "app/jobs.py",
+        "app/score_only.py",
+        "app/static/app.js"
+      ],
+      "related": [
+        "FEAT-018",
+        "FEAT-019"
+      ]
+    },
+    {
+      "id": "FEAT-021",
+      "type": "feature",
+      "priority": "P1",
+      "title": "Admin All-Runs Evaluation Metrics Dashboard (sessions, collections, and bulk jobs)",
+      "description": "As an admin user, I want to view the evaluation metrics (Accuracy, Precision, Recall, F1, False SCALE/FP, Winners Caught, Human comparison, and timing) across all runs in the system\u2014individual sessions, collection runs, and score-only bulk jobs\u2014inside the admin #/reports screen (FEAT-013), grouped by campaign with expandable run rows, pagination for 400+ runs, and filters by campaign, prompt version, provider/model, mode, and status.",
+      "status": "in_sprint",
+      "created_at": "2026-12-03T04:23:04.067034+00:00",
+      "updated_at": "2026-12-03T04:24:33.374864+00:00",
+      "deliberation": {
+        "dev1_perspective": "1. Backend (app/main.py, app/evaluate.py, app/jobs.py): Add admin-only GET /api/admin/evaluations (filters: campaign/brand, collection_id, prompt_id, model, mode=all|full|score_only, status, page/limit) evaluating both full pipeline sessions via config.pinned(config.session_paths(sid)) + evaluate.run(run_missing=False) and score_only bulk job runs via so.evaluate_answers(job_id, sid). Aggregate campaign summary groups (mean/min/max across runs, plus human baseline comparison) and paginated campaign groups with expandable per-run rows, backed by an mtime-checked read-through summary cache so 400+ sessions load rapidly without mutating config.DATA. 2. Frontend (app/static/index.html, app/static/app.js): Integrate into the admin #/reports screen planned by FEAT-013 as its default All-Runs Evaluation Dashboard section with campaign header rows, expandable per-run breakdown, filter bar, pagination controls, and export hooks.",
+        "dev2_perspective": "Enforce strictly read-only evaluation (run_missing=False, zero LLM/vision calls, zero sampling parameters, zero writes into session folders). Never call config.activate() from a request; always use config.pinned() under lock so concurrent jobs are unaffected. Preserve blank-is-not-zero end to end: unlocked ground truth, missing CAC outcomes, and undefined precision/F1 remain None on the API and render as 'not available' or '\u2014', never 0. Keep ground truth file access strictly isolated to app/evaluate.py. Gate endpoints with require_admin (401 unauthenticated, 403 non-admin). Clearly mark mixed-provider runs (mixed=true, providers) and exclude them from single-provider averages.",
+        "qa_perspective": "Confirmed placement (#/reports screen from FEAT-013), scope (full pipeline runs + score_only bulk jobs), and table layout (grouped by campaign with expandable run rows + pagination). Offline tests in tests/test_admin_evaluations_offline.py must cover 401/403 RBAC, full + score_only evaluation parity, expected_verdict fallback when real CAC is absent, unlocked ground truth returning None/'not available', mixed-provider attribution, campaign grouping + pagination accuracy, zero LLM calls, and open-session invariance. Node UI tests in tests/test_sessions_ui.py / tests/test_bulk_ui.py must cover admin-only visibility, campaign expand/collapse, blank-is-not-zero rendering, and pagination/filter controls.",
+        "agreed_strategy": "Expose an admin-only GET /api/admin/evaluations endpoint that aggregates campaign-grouped and per-run evaluation metrics across both full pipeline sessions (via config.pinned + evaluate.run(run_missing=False)) and score_only bulk jobs (via so.evaluate_answers), with pagination, multi-facet filtering, mtime-keyed summary caching, and blind human reviewer comparison. Render inside the admin #/reports view (FEAT-013) as campaign summary rows with expandable per-run detail rows, blank-safe formatting, and export."
+      },
+      "acceptance_criteria": [
+        "Admin can view all-runs evaluation metrics (Accuracy, Precision, Recall, F1, False SCALE, Winners Caught, Human comparison) inside the admin #/reports screen (FEAT-013)",
+        "Includes both full pipeline session/collection runs and score_only bulk job runs",
+        "Default view groups runs by campaign with expandable per-run detail rows and server/client pagination suited for 400+ runs",
+        "Supports filtering by campaign/collection, prompt version, provider/model, mode (full vs score_only), and run status",
+        "Uses cac_outcome when present and falls back to expected_verdict / expected_scale when real CAC is absent, keeping missing/unlocked values as None / 'not available' (never 0)",
+        "Strictly read-only (zero LLM calls, zero writes to session folders) and never switches the server's open session (uses config.pinned)",
+        "Admin-only RBAC: non-admin roles receive 403 Forbidden and unauthenticated requests receive 401 Unauthorized; UI entry is hidden for non-admins"
+      ],
+      "test_plan": [
+        "tests/test_admin_evaluations_offline.py: Test 401/403 RBAC, full + score_only aggregation, campaign grouping + pagination, expected_verdict fallback, unlocked ground truth -> None, mixed-provider labeling, filters, zero LLM calls, and open session invariance",
+        "tests/test_sessions_ui.py / tests/test_bulk_ui.py: Node render checks for #/reports all-runs section visibility (admin-only), campaign-grouped expandable rows, blank-is-not-zero rendering, pagination, and filter controls"
+      ],
+      "open_questions": [],
+      "sprint_id": "sprint-11",
+      "affected": [
+        "app/main.py",
+        "app/evaluate.py",
+        "app/collection.py",
+        "app/jobs.py",
+        "app/static/index.html",
+        "app/static/app.js"
+      ],
+      "related": [
+        "FEAT-013",
+        "FEAT-018",
+        "FEAT-020"
+      ]
     }
   ]
 }

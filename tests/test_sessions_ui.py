@@ -99,7 +99,7 @@ def test_open_session_lands_on_results_and_breadcrumb_follows_renames():
     assert 'then === "eval" || scored > 0 ? "eval" : "setup"' in js     # scored -> Evaluation, else Dataset
     assert "+t.dataset.scored || 0" in js
     assert js.count("refreshCrumb()") >= 5 and "function refreshCrumb" in js
-    assert "app.js?v=41" in _static("index.html")
+    assert "app.js?v=42" in _static("index.html")
     if shutil.which("node"):
         p = subprocess.run(["node", "--check", str(STATIC / "app.js")], capture_output=True, text=True)
         assert p.returncode == 0, p.stderr
@@ -390,7 +390,7 @@ def test_two_way_run_on_choice_shows_availability_without_a_model_call_or_a_key(
 
 def test_run_on_choice_renders_disabled_with_reason(tmp_path):
     js = _static("app.js")
-    assert 'name="llm-which"' in js and "saveLlm(ev.target.value)" in js and "app.js?v=41" in _static("index.html")
+    assert 'name="llm-which"' in js and "saveLlm(ev.target.value)" in js and "app.js?v=42" in _static("index.html")
     if not shutil.which("node"):
         pytest.skip("node not installed")
     t = tmp_path / "t.js"
@@ -514,12 +514,12 @@ def test_views_follow_the_runs_prompt_and_the_selector_only_picks_the_next_run()
     assert 'const videosUrl = () => "/api/videos"' in js                       # no ?prompt=: the server defaults to the run's
     assert "?prompt=${encodeURIComponent(state.runPrompt)}" not in js and "&prompt=${encodeURIComponent(state.runPrompt)}" not in js
     assert 'state.runPrompt = ev.target.value; refreshRunLine()' in js and "Prompt for the next run" in js
-    assert "app.js?v=41" in _static("index.html")
+    assert "app.js?v=42" in _static("index.html")
 
 
 def test_evaluation_relabels_p6_rows_with_the_evaluated_version(tmp_path):
     js = _static("app.js")
-    assert "Methods evaluated" in js and "app.js?v=41" in _static("index.html")
+    assert "Methods evaluated" in js and "app.js?v=42" in _static("index.html")
     if not shutil.which("node"):
         pytest.skip("node not installed")
     t = tmp_path / "t.js"
@@ -862,6 +862,7 @@ console.log('OK');
     assert out.stdout.strip().endswith("OK"), out.stdout + out.stderr
 
 
+
 def test_collection_delete_and_bulk_run_delete_ui(tmp_path):
     """FEAT-015/016: an admin gets 'Delete collection' (preview, typed name) and per-run checkboxes with a sticky bulk
     bar (preview incl. refused ids, typed 'delete N runs', required reason); run 001 of an auto-created parent has no
@@ -1083,7 +1084,6 @@ api = async (path, opts = {}) => { calls.push([path, opts]);
     assert out.stdout.strip().endswith("OK"), out.stdout + out.stderr
 
 
-
 def test_recap_language_selector_spanish_default_english_option(tmp_path):
     """The Recap tab has a Spanish / English selector (Spanish selected by default); Generate sends ?language= and
     each language's recap shows on its own; text is escaped."""
@@ -1131,3 +1131,166 @@ const ok = (x, m) => { if (!x) { console.log('FAIL ' + m); process.exit(1); } };
 """)
     out = subprocess.run(["node", str(t), str(STATIC / "app.js")], capture_output=True, text=True)
     assert out.stdout.strip().endswith("OK"), out.stdout + out.stderr
+
+
+def test_reports_nav_admin_only_and_routing(tmp_path):
+    """FEAT-013/021: top-level Reports tab (#/reports) is adminOnly and hidden for brand/tester roles;
+    hash routing and deep links prefill Report Generator without mutating the server's active session."""
+    html, js = _static("index.html"), _static("app.js")
+    top = html.split('id="session-tabs"', 1)[0]
+    assert 'id="tab-reports" class="tab adminOnly" role="tab" hidden>Reports</button>' in top
+    assert top.index('id="tab-prompts"') < top.index('id="tab-reports"')
+    assert 'if (tabReports) tabReports.hidden = !isAdmin;' in js
+    assert 'if (tabReports) tabReports.hidden = true;' in js
+    assert 'querySelectorAll(".adminOnly")' in js
+    assert '$("#tab-reports")?.addEventListener("click", () => openReports());' in js
+    assert "parseReportsRoute(location.hash)" in js
+
+    rep_sec = js[js.index("// --- Admin Reports & All-Runs Evaluation Dashboard"):]
+    assert 'method: "PUT"' not in rep_sec and "openSession(" not in rep_sec and "/api/session/" not in rep_sec
+
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    t = tmp_path / "t.js"
+    t.write_text(r"""
+const src = require('fs').readFileSync(process.argv[2], 'utf8');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const dur = (s) => (s == null ? '—' : `${s}s`);
+const parseDelimited = (t) => t.split('\n').map((l) => l.split(','));
+let currentUser = { role: 'admin' };
+const isAdminUser = () => currentUser?.role === 'admin';
+const state = { view: 'home', timerId: null };
+let homes = 0, calls = [];
+const renderHome = () => { homes++; state.view = 'home'; };
+const setView = (v) => { state.view = v; };
+const main = { innerHTML: '', addEventListener() {} };
+const location = { hash: '' };
+const tabReportsEl = { hidden: true };
+const adminOnlyEls = [tabReportsEl];
+const document = { querySelectorAll: (s) => (s === '.adminOnly' ? adminOnlyEls : []) };
+const $ = (s) => (s === '#tab-reports' ? tabReportsEl : null);
+const api = async (p) => { calls.push(p); return p.startsWith('/api/admin/evaluations') ? { campaigns: [], summary: {}, by_llm: {}, mixed_runs: [], available_filters: {}, pagination: { page: 1, total_pages: 0, total_campaigns: 0, total_runs: 0 } } : p === '/api/prompts' ? { baseline: 'P5', versions: [] } : []; };
+const repSec = src.slice(src.indexOf('// --- Admin Reports & All-Runs Evaluation Dashboard'));
+const updateRoleSrc = src.slice(src.indexOf('function updateRoleUI()'), src.indexOf('async function handleLogin('));
+eval(repSec + '\n' + updateRoleSrc + `;
+  globalThis.F = { parseReportsRoute, reportsRoute, openReports, renderReports, repDefaultState, updateRoleUI };`);
+const ok = (x, m) => { if (!x) { console.log('FAIL ' + m); process.exit(1); } };
+(async () => {
+  ok(F.parseReportsRoute('#/other') === null, 'non-reports null');
+  ok(F.parseReportsRoute('#/reports').scope === '', 'bare reports');
+  const rs = F.parseReportsRoute('#/reports?session=s_1&type=classification&format=csv');
+  ok(rs.scope === 'session' && rs.session === 's_1' && rs.type === 'classification' && rs.format === 'csv', 'session deep link');
+  const rc = F.parseReportsRoute('#/reports?collection=col-1');
+  ok(rc.scope === 'collection' && rc.collection === 'col-1', 'collection deep link');
+  ok(F.reportsRoute({ scope: 'collection', collectionId: 'col-1' }) === '#/reports?collection=col-1', 'reportsRoute collection');
+
+  // Role UI visibility: adminOnly & tabReports hidden for logged-out/brand/tester, visible for admin
+  const badge = {}, userDisplay = {}, btnLogout = {}, tabPrompts = {}, tabUsers = {}, tabTrash = {}, tabStopped = {}, tabEval = {};
+  const roleFn = new Function('currentUser', 'document', 'badge', 'userDisplay', 'btnLogout', 'tabPrompts', 'tabReports', 'tabUsers', 'tabTrash', 'tabStopped', 'tabEval', '$',
+    updateRoleSrc + '; updateRoleUI();');
+  for (const [u, expHidden] of [[null, true], [{ role: 'brand', email: 'b@x' }, true], [{ role: 'tester', email: 't@x' }, true], [{ role: 'admin', email: 'a@x' }, false]]) {
+    tabReportsEl.hidden = !expHidden;
+    roleFn(u, document, badge, userDisplay, btnLogout, tabPrompts, tabReportsEl, tabUsers, tabTrash, tabStopped, tabEval, () => null);
+    ok(tabReportsEl.hidden === expHidden, 'tabReports hidden=' + expHidden + ' for ' + (u?.role || 'anon'));
+  }
+
+  // Non-admins bounce home with zero API calls
+  for (const role of ['brand', 'tester']) {
+    currentUser = { role }; calls = []; const b = homes;
+    await F.openReports(rs);
+    await F.renderReports();
+    ok(homes === b + 2 && calls.length === 0, role + ' bounced without API calls');
+  }
+
+  // Admin opens with deep link -> prefills generator & renders both sections
+  currentUser = { role: 'admin' }; calls = [];
+  await F.openReports(rs);
+  ok(state.view === 'reports', 'view set to reports');
+  ok(state.rep.gen.scope === 'session' && state.rep.gen.sessionId === 's_1', 'deep link prefilled');
+  ok(main.innerHTML.includes('All-Runs Evaluation Dashboard') && main.innerHTML.includes('Report Table Generator'), 'both sections rendered');
+  ok(calls.some((p) => p.startsWith('/api/admin/evaluations?')) && calls.includes('/api/sessions') && calls.includes('/api/collections') && calls.includes('/api/prompts'), 'loaded read-only endpoints');
+  ok(!calls.some((p) => p === '/api/session' || p.includes('/open')), 'never switches active session');
+  console.log('OK');
+})().catch((e) => { console.log('FAIL ' + e.stack); process.exit(1); });
+""")
+    out = subprocess.run(["node", str(t), str(STATIC / "app.js")], capture_output=True, text=True)
+    assert out.stdout.strip().endswith("OK"), out.stdout + out.stderr
+
+
+def test_reports_generator_pickers_inline_preview_and_downloads(tmp_path):
+    """FEAT-013: Report Generator supports session/sessions/collection pickers, excludes P5 baseline,
+    renders inline Markdown/CSV/JSON previews safely escaped, and sends Bearer-authenticated download requests."""
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    t = tmp_path / "t.js"
+    t.write_text(r"""
+const src = require('fs').readFileSync(process.argv[2], 'utf8');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const dur = (s) => (s == null ? '—' : `${s}s`);
+eval(src.slice(src.indexOf('function parseDelimited'), src.indexOf('const parseCsv')) + '; globalThis.parseDelimited = parseDelimited;');
+const currentUser = { role: 'admin' };
+const isAdminUser = () => true;
+const currentAuthToken = 'tok_secret_123';
+const state = { view: 'reports' };
+const els = { '#rep-gen-section': { outerHTML: '' } };
+const $ = (s) => els[s] || null;
+const setView = () => {}; const renderHome = () => {}; const location = { hash: '#/reports' };
+let apiCalls = [], fetchCalls = [], downloaded = [];
+const api = async (p) => { apiCalls.push(p); return '| Metric | Value |\n|:---|---:|\n| Accuracy | 80% |'; };
+const fetch = async (url, opts) => {
+  fetchCalls.push([url, opts]);
+  return { ok: true, headers: { get: (k) => k.toLowerCase() === 'content-disposition' ? 'attachment; filename="report-s1.csv"' : '' }, blob: async () => ({ size: 10 }) };
+};
+const URL = { createObjectURL: () => 'blob:1', revokeObjectURL: () => {} };
+const document = {
+  createElement: () => ({ click() { downloaded.push(this.download); }, remove() {} }),
+  body: { appendChild() {} },
+};
+const main = { innerHTML: '', addEventListener() {} };
+const repSec = src.slice(src.indexOf('// --- Admin Reports & All-Runs Evaluation Dashboard'));
+eval(repSec + ';globalThis.F = { repReportUrl, repGeneratorSectionHtml, repPreviewHtml, repGenerateReport, repDownloadReport, repDefaultState };');
+const ok = (x, m) => { if (!x) { console.log('FAIL ' + m); process.exit(1); } };
+(async () => {
+  const rep = F.repDefaultState();
+  rep.sessions = [{ id: 's1', name: 'Sess <1>' }, { id: 's2', name: 'Sess 2' }];
+  rep.collections = [{ id: 'c1', name: 'Coll 1', children: 3 }];
+  rep.prompts = { baseline: 'P5', versions: [{ id: 'P5', builtin: true }, { id: 'P6', builtin: true }, { id: 'P6.4', is_production: true }] };
+  rep.gen.scope = 'session'; rep.gen.sessionId = 's1'; rep.gen.promptId = 'P6.4'; rep.gen.type = 'classification'; rep.gen.format = 'markdown';
+  state.rep = rep;
+
+  // URL generation for .md / .csv / .json
+  ok(F.repReportUrl(rep.gen) === '/api/reports/session/s1?prompt_id=P6.4&type=classification&format=markdown', 'session url');
+  ok(F.repReportUrl(rep.gen, 'csv', true) === '/api/reports/session/s1?prompt_id=P6.4&type=classification&format=csv&download=1', 'csv download url');
+  ok(F.repReportUrl(rep.gen, 'json', true) === '/api/reports/session/s1?prompt_id=P6.4&type=classification&format=json&download=1', 'json download url');
+  ok(F.repReportUrl({ scope: 'sessions', sessionIds: ['s1', 's2'], type: 'all', format: 'markdown' }, 'markdown', true)
+    === '/api/reports/sessions?ids=s1%2Cs2&type=all&format=markdown&download=1', 'multi-session url');
+  ok(F.repReportUrl({ scope: 'collection', collectionId: 'c1', type: 'all', format: 'json' })
+    === '/api/reports/collection/c1?type=all&format=json', 'collection url');
+
+  // Picker HTML excludes P5 baseline & escapes session names
+  let gh = F.repGeneratorSectionHtml(rep);
+  ok(gh.includes('Sess &lt;1&gt;') && !gh.includes('Sess <1>') && gh.includes('value="P6.4"') && !gh.includes('value="P5"'), 'picker options');
+  ok(gh.includes('data-rep-dl="markdown"') && gh.includes('data-rep-dl="csv"') && gh.includes('data-rep-dl="json"'), 'download buttons');
+
+  // Generate inline Markdown preview
+  await F.repGenerateReport();
+  ok(apiCalls[0] === '/api/reports/session/s1?prompt_id=P6.4&type=classification&format=markdown', 'generate fetched report');
+  ok(els['#rep-gen-section'].outerHTML.includes('<table>') && els['#rep-gen-section'].outerHTML.includes('80%'), 'markdown table preview');
+
+  // Inline CSV & JSON previews (with XSS check)
+  const csvPrev = F.repPreviewHtml({ format: 'csv', outputFormat: 'csv', output: 'Metric,Val\nAcc,<script>1</script>' });
+  ok(csvPrev.includes('<table>') && csvPrev.includes('&lt;script&gt;1&lt;/script&gt;') && !csvPrev.includes('<script>1'), 'csv table preview escaped');
+  const jsonPrev = F.repPreviewHtml({ format: 'json', outputFormat: 'json', output: { ok: true, x: '<b>' } });
+  ok(jsonPrev.includes('&lt;b&gt;') && !jsonPrev.includes('<b>'), 'json preview escaped');
+
+  // Authenticated download triggers Bearer fetch with ?download=1
+  await F.repDownloadReport('csv');
+  ok(fetchCalls.length === 1 && fetchCalls[0][0].endsWith('&format=csv&download=1'), 'download url');
+  ok(fetchCalls[0][1].headers.Authorization === 'Bearer tok_secret_123', 'bearer header sent');
+  ok(downloaded[0] === 'report-s1.csv', 'filename from content-disposition');
+  console.log('OK');
+})().catch((e) => { console.log('FAIL ' + e.stack); process.exit(1); });
+""")
+    out = subprocess.run(["node", str(t), str(STATIC / "app.js")], capture_output=True, text=True)
+    assert out.stdout.strip().endswith("OK"), out.stdout + out.stderr
+
