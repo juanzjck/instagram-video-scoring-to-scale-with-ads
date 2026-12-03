@@ -18,6 +18,27 @@ from . import prompt_versions as pv
 from .ingest import num, val
 
 
+def has_ground_truth(folder=None):
+    """Whether ground_truth.csv exists for the given session folder (default: config.DATA)."""
+    folder = config.DATA if folder is None else folder
+    return folder is not None and (folder / "ground_truth.csv").exists()
+
+
+def is_ground_truth_locked(folder=None):
+    """Whether ground truth is locked (session.json ground_truth.locked_at is truthy) for folder (default config.DATA)."""
+    folder = config.DATA if folder is None else folder
+    if folder is None:
+        return False
+    p = folder / "session.json"
+    if not p.is_file():
+        return False
+    try:
+        s = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return bool((s.get("ground_truth") or {}).get("locked_at"))
+
+
 def _key(name, folder=None):
     folder = config.DATA if folder is None else folder
     if folder is None:

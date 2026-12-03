@@ -29,7 +29,7 @@ def test_route_and_nav_are_admin_only():
         body = SEC[SEC.index(fn):]
         assert body[:200].count("if (!isAdminUser()) return renderHome();") == 1
     assert "trash$|stopped$" in JS                       # setView drops the hash when leaving the page
-    assert 'state.view !== "trash" && state.view !== "stopped") renderHome();' in JS   # reload on #/stopped stays there
+    assert 'state.view !== "trash" && state.view !== "stopped" && state.view !== "reports") renderHome();' in JS   # reload on #/stopped stays there
 
 
 def test_page_never_changes_a_session_model_or_opens_a_session():
@@ -55,7 +55,7 @@ def test_badges_and_mixed_labels_in_other_views():
     assert "not available" in res
     dash = _between("function collectionDashboard", "// Every run")
     assert "x.mixed" in dash and "collByLlm(r)" in dash and "aggregate_by_llm" in dash and "mixed_runs" in dash
-    assert "app.js?v=41" in HTML and "style.css?v=26" in HTML
+    assert "app.js?v=42" in HTML and "style.css?v=26" in HTML
 
 
 NODE = r"""const fs = require("fs");
@@ -80,7 +80,8 @@ const X = m.exports;
 const out = [];
 const ok = (name, cond) => out.push([name, !!cond]);
 (async () => {
-  const now = Date.now();
+  const now = new Date(2026, 10, 28, 12, 0, 0).getTime();
+  Date.now = () => now;
   const soon = Math.floor(now / 1000) + 600, d = new Date(soon * 1000);
   const hh = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   ok("resets future: HH:MM", X.srResets(soon, now).includes(`resumable after <b>${hh}</b>`));

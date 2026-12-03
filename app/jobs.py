@@ -13,13 +13,15 @@ Its state is persisted in uploads/_bulk/<job_id>/job.json so it can be resumed (
 are redone) after a cancel, a provider error or a server restart."""
 
 import copy
+import csv
 import json
+import math
 import threading
 import time
 import uuid
 from datetime import datetime, timezone
 
-from . import config, ingest, llm, pipeline
+from . import config, evaluate, ingest, llm, pipeline
 from . import prompt_versions as pv
 from . import score_only as so
 
@@ -876,3 +878,1113 @@ def recover_bulk_orphans():
         _write_job(j)
         out.append(j["job_id"])
     return out
+
+
+# ---------------------------------------------------------------- read-only job KPI evaluation (FEAT-020)
+
+def _mean(xs):
+    xs = [x for x in xs if x is not None]
+    return round(sum(xs) / len(xs), 3) if xs else None
+
+
+def _kpi_summary(tp, fp, fn, tn, runs=0, accs=None, recalls=None, exact_correct=None, exact_n=None):
+    """Pooled confusion KPIs plus per-session summary stats. Blank is not zero: None when denominator is 0."""
+    n = tp + fp + fn + tn
+    if n == 0:
+        out = {
+            "n": 0, "runs": 0,
+            "tp": None, "fp": None, "fn": None, "tn": None,
+            "accuracy": None, "precision": None, "recall": None, "f1": None,
+            "false_scale": None, "false_scale_rate": None,
+            "winners_caught": None, "winners": None, "winners_caught_rate": None,
+            "mean_accuracy": None, "min_accuracy": None, "max_accuracy": None, "mean_recall": None,
+        }
+    else:
+        winners = tp + fn
+        negatives = fp + tn
+        ratio = lambda a, b: round(a / b, 3) if b else None
+        recall = ratio(tp, winners)
+        accs = [x for x in (accs or []) if x is not None]
+        recalls = [x for x in (recalls or []) if x is not None]
+        acc = ratio(tp + tn, n)
+        out = {
+            "n": n, "runs": runs,
+            "tp": tp, "fp": fp, "fn": fn, "tn": tn,
+            "accuracy": acc,
+            "precision": ratio(tp, tp + fp),
+            "recall": recall,
+            "f1": ratio(2 * tp, 2 * tp + fp + fn),
+            "false_scale": fp,
+            "false_scale_rate": ratio(fp, negatives),
+            "winners_caught": tp,
+            "winners": winners,
+            "winners_caught_rate": recall,
+            "mean_accuracy": _mean(accs) if accs else acc,
+            "min_accuracy": min(accs) if accs else acc,
+            "max_accuracy": max(accs) if accs else acc,
+            "mean_recall": _mean(recalls) if recalls else recall,
+        }
+    if exact_n is not None:
+        if exact_n > 0:
+            out.update(exact_correct=exact_correct, exact_n=exact_n,
+                       exact_accuracy=round(exact_correct / exact_n, 3))
+        else:
+            out.update(exact_correct=None, exact_n=0, exact_accuracy=None)
+    return out
+
+
+def _empty_session_eval(sid, why, target_session=None, answered=0, locked=False, run=None):
+    run = run if isinstance(run, dict) else {}
+    return {
+        "session_id": sid,
+        "target_session": target_session,
+        "answered": answered,
+        "ground_truth_locked": locked,
+        "metrics": None,
+        "why": why,
+        "mixed": bool(run.get("mixed")),
+        "providers": pipeline.run_providers(run) if run else [],
+        "models": [run["model"]] if run.get("model") else [],
+        "video_provider": dict(run.get("video_provider") or {}),
+        "videos": {},
+    }
+
+
+def _evaluate_score_only_session(job_id, sid):
+    try:
+        ev = so.evaluate_answers(job_id, sid)
+    except (so.ScoreOnlyError, OSError, ValueError) as err:
+        return {"session_id": sid, "answered": 0, "ground_truth_locked": False, "metrics": None,
+                "why": str(err), "mixed": False, "providers": [], "models": [], "video_provider": {}, "videos": {}}, None
+    human = None
+    if ev.get("ground_truth_locked") and ev.get("metrics") is not None:
+        try:
+            human = so.human_baseline(sid)
+        except (so.ScoreOnlyError, OSError, ValueError):
+            human = None
+    return ev, human
+
+
+def _evaluate_full_session(job, sid, ent):
+    """Evaluate one full-mode bulk session read-only using config.pinned + evaluate.run(run_missing=False)."""
+    target = ent.get("target_session") or (sid if ent.get("status") in ("done", "partial") else None)
+    if not target or not config.DATASET_ID_RE.match(target):
+        return _empty_session_eval(sid, "session not run yet", target_session=target), None, None
+    sj = _session_json(target)
+    if sj is None:
+        return _empty_session_eval(sid, f"unknown session {target!r}", target_session=target), None, None
+    run_rec = sj.get("run")
+    prompt_id = (job.get("settings") or {}).get("prompt_id")
+    locked = bool((sj.get("ground_truth") or {}).get("locked_at"))
+    if not locked:
+        answered = ent.get("done") or 0
+        if not answered and prompt_id:
+            try:
+                stage = pv.stage(prompt_id)
+                with config.pinned(so.session_paths(target)):
+                    answered = sum(pipeline.stage_path(v, stage, run_rec) is not None for v in ingest.load_inputs()[0])
+            except (KeyError, ValueError, OSError, so.ScoreOnlyError):
+                pass
+        return _empty_session_eval(sid, "ground truth not locked", target_session=target,
+                                   answered=answered, locked=False, run=run_rec), run_rec, None
+    try:
+        with config.pinned(so.session_paths(target)):
+            ev = evaluate.run(run_missing=False, prompt_id=prompt_id)
+            manual_rows = evaluate._manual()
+    except (so.ScoreOnlyError, KeyError, OSError, ValueError) as err:
+        return _empty_session_eval(sid, str(err), target_session=target, locked=True, run=run_rec), run_rec, None
+
+    scored = ev["prompt_info"]["scored"]
+    providers = list(ev.get("providers") or [])
+    models = sorted({r["model"] for r in ev["videos"] if r.get("model")})
+    video_provider = {r["video_id"]: r["provider"] for r in ev["videos"] if r.get("provider")}
+    videos = {
+        r["video_id"]: {
+            "model_verdict": r["p6_model"],
+            "final_verdict": r["p6_final"],
+            "score": r["p6_score"],
+            "rule_override": r["p6_rule_override"],
+        }
+        for r in ev["videos"] if r["p6_final"] is not None
+    }
+    va = ev["verdict_accuracy"]["P6 multimodal, after rule guard"]
+    clf = ev["classification"]
+    exp_scale = clf["expected_verdict"]["all"]["P6 multimodal"]
+    cac_out = clf["cac_outcome"]["all"]["P6 multimodal"]
+    if scored == 0 or (exp_scale["n"] == 0 and cac_out["n"] == 0):
+        metrics, why = None, ("no videos scored" if scored == 0 else "no answered video has ground truth")
+    else:
+        metrics = {
+            "expected_verdict": {"correct": va["correct"], "n": va["n"], "accuracy": va["accuracy"]},
+            "expected_scale": exp_scale,
+            "cac_outcome": cac_out,
+        }
+        why = None
+
+    human = None
+    h_exp = clf["expected_verdict"]["all"]["Human (blind)"]
+    h_cac = clf["cac_outcome"]["all"]["Human (blind)"]
+    if metrics is not None and (h_exp["n"] > 0 or h_cac["n"] > 0):
+        vids = {r["video_id"] for r in ev["videos"]}
+        mins = [x for x in (evaluate.num(m.get("minutes_spent")) for m in manual_rows
+                            if m.get("video_id") in vids and m.get("decision")) if x is not None]
+        human = {
+            "reviewers": list((ev.get("reviewers") or {}).get("selected") or []),
+            "minutes": mins,
+            "expected_scale": h_exp,
+            "cac_outcome": h_cac,
+        }
+
+    out = {
+        "session_id": sid,
+        "target_session": target,
+        "answered": scored,
+        "ground_truth_locked": True,
+        "metrics": metrics,
+        "why": why,
+        "mixed": bool(ev.get("mixed")),
+        "providers": providers,
+        "models": models,
+        "video_provider": video_provider,
+        "videos": videos,
+    }
+    return out, run_rec, human
+
+
+def _aggregate_human(human_sessions, primary_source):
+    items = [h for h in (human_sessions or []) if h]
+    if not items:
+        return None
+    cac_tp = cac_fp = cac_fn = cac_tn = cac_runs = 0
+    exp_tp = exp_fp = exp_fn = exp_tn = exp_runs = 0
+    cac_accs, cac_recalls, exp_accs, exp_recalls = [], [], [], []
+    reviewers, mins = set(), []
+    for h in items:
+        reviewers.update(h.get("reviewers") or [])
+        mins.extend(h.get("minutes") or [])
+        c = h.get("cac_outcome") or {}
+        if c.get("n"):
+            cac_tp += c.get("tp") or 0
+            cac_fp += c.get("fp") or 0
+            cac_fn += c.get("fn") or 0
+            cac_tn += c.get("tn") or 0
+            cac_runs += 1
+            cac_accs.append(c.get("accuracy"))
+            cac_recalls.append(c.get("recall"))
+        x = h.get("expected_scale") or {}
+        if x.get("n"):
+            exp_tp += x.get("tp") or 0
+            exp_fp += x.get("fp") or 0
+            exp_fn += x.get("fn") or 0
+            exp_tn += x.get("tn") or 0
+            exp_runs += 1
+            exp_accs.append(x.get("accuracy"))
+            exp_recalls.append(x.get("recall"))
+    cac_kpis = _kpi_summary(cac_tp, cac_fp, cac_fn, cac_tn, runs=cac_runs, accs=cac_accs, recalls=cac_recalls)
+    exp_kpis = _kpi_summary(exp_tp, exp_fp, exp_fn, exp_tn, runs=exp_runs, accs=exp_accs, recalls=exp_recalls)
+    if cac_kpis["n"] == 0 and exp_kpis["n"] == 0:
+        return None
+    if primary_source == "cac_outcome" and cac_kpis["n"] > 0:
+        h_source = "cac_outcome"
+    elif primary_source == "expected_verdict" and exp_kpis["n"] > 0:
+        h_source = "expected_verdict"
+    else:
+        h_source = "cac_outcome" if cac_kpis["n"] > 0 else "expected_verdict"
+    primary = cac_kpis if h_source == "cac_outcome" else exp_kpis
+    return {
+        "metric_source": h_source,
+        "n": primary["n"],
+        "reviewers": sorted(reviewers),
+        "mean_minutes": round(sum(mins) / len(mins), 1) if mins else None,
+        "tp": primary["tp"], "fp": primary["fp"], "fn": primary["fn"], "tn": primary["tn"],
+        "accuracy": primary["accuracy"],
+        "precision": primary["precision"],
+        "recall": primary["recall"],
+        "f1": primary["f1"],
+        "false_scale": primary["false_scale"],
+        "false_scale_rate": primary["false_scale_rate"],
+        "winners_caught": primary["winners_caught"],
+        "winners": primary["winners"],
+        "winners_caught_rate": primary["winners_caught_rate"],
+        "cac_outcome": cac_kpis,
+        "expected_verdict": exp_kpis,
+    }
+
+
+def aggregate_bulk_kpis(job, human_sessions=None):
+    """Aggregate read-only KPIs across all sessions of a bulk job dict.
+
+    Uses cac_outcome when real CAC samples > 0, otherwise falls back automatically to expected_verdict/expected_scale.
+    Blank is not zero: missing metrics, zero-denominator precision/recall/F1, unscored sessions, and unlocked ground
+    truth remain None (never 0). Never writes to uploads/ or job.json and never calls a model.
+    """
+    settings = job.get("settings") or {}
+    mode = settings.get("mode") or "full"
+    sessions = job.get("sessions") or {}
+    job_id = job.get("job_id")
+
+    evals = []
+    collected_human = [] if human_sessions is None else None
+    for sid, ent in sessions.items():
+        ev = ent.get("evaluation")
+        h = None
+        if ev is None:
+            if mode == "score_only":
+                ev, h = _evaluate_score_only_session(job_id, sid)
+            else:
+                ev, _, h = _evaluate_full_session(job, sid, ent)
+        evals.append(ev)
+        if collected_human is not None and h is not None:
+            collected_human.append(h)
+
+    sessions_total = len(sessions)
+    sessions_evaluated = 0
+    videos_scored = 0
+    scored_providers, scored_models = set(), set()
+    any_mixed = False
+
+    cac_tp = cac_fp = cac_fn = cac_tn = cac_runs = 0
+    exp_tp = exp_fp = exp_fn = exp_tn = exp_runs = 0
+    exact_correct = exact_n = 0
+    cac_accs, cac_recalls, exp_accs, exp_recalls = [], [], [], []
+
+    for ev in evals:
+        videos_scored += ev.get("answered") or 0
+        scored_providers.update(ev.get("providers") or [])
+        scored_models.update(ev.get("models") or [])
+        if ev.get("mixed"):
+            any_mixed = True
+        m = ev.get("metrics")
+        if not m:
+            continue
+        sessions_evaluated += 1
+        c = m.get("cac_outcome") or {}
+        if c.get("n"):
+            cac_tp += c.get("tp") or 0
+            cac_fp += c.get("fp") or 0
+            cac_fn += c.get("fn") or 0
+            cac_tn += c.get("tn") or 0
+            cac_runs += 1
+            cac_accs.append(c.get("accuracy"))
+            cac_recalls.append(c.get("recall"))
+        x = m.get("expected_scale") or {}
+        if x.get("n"):
+            exp_tp += x.get("tp") or 0
+            exp_fp += x.get("fp") or 0
+            exp_fn += x.get("fn") or 0
+            exp_tn += x.get("tn") or 0
+            exp_runs += 1
+            exp_accs.append(x.get("accuracy"))
+            exp_recalls.append(x.get("recall"))
+        exv = m.get("expected_verdict") or {}
+        if exv.get("n"):
+            exact_correct += exv.get("correct") or 0
+            exact_n += exv.get("n") or 0
+
+    cac_kpis = _kpi_summary(cac_tp, cac_fp, cac_fn, cac_tn, runs=cac_runs, accs=cac_accs, recalls=cac_recalls)
+    exp_kpis = _kpi_summary(exp_tp, exp_fp, exp_fn, exp_tn, runs=exp_runs, accs=exp_accs, recalls=exp_recalls,
+                            exact_correct=exact_correct, exact_n=exact_n)
+    metric_source = "cac_outcome" if cac_kpis["n"] > 0 else ("expected_verdict" if exp_kpis["n"] > 0 else None)
+    primary = cac_kpis if metric_source == "cac_outcome" else (
+        exp_kpis if metric_source == "expected_verdict" else _kpi_summary(0, 0, 0, 0)
+    )
+
+    providers = sorted(scored_providers)
+    models = sorted(scored_models)
+    mixed = bool(job.get("mixed")) or any_mixed or len(providers) > 1
+    human_list = human_sessions if human_sessions is not None else collected_human
+
+    return {
+        "metric_source": metric_source,
+        "sessions_total": sessions_total,
+        "sessions_evaluated": sessions_evaluated,
+        "videos_scored": videos_scored,
+        "n": primary["n"],
+        "tp": primary["tp"],
+        "fp": primary["fp"],
+        "fn": primary["fn"],
+        "tn": primary["tn"],
+        "accuracy": primary["accuracy"],
+        "precision": primary["precision"],
+        "recall": primary["recall"],
+        "f1": primary["f1"],
+        "false_scale": primary["false_scale"],
+        "false_scale_rate": primary["false_scale_rate"],
+        "winners_caught": primary["winners_caught"],
+        "winners": primary["winners"],
+        "winners_caught_rate": primary["winners_caught_rate"],
+        "mean_accuracy": primary["mean_accuracy"],
+        "min_accuracy": primary["min_accuracy"],
+        "max_accuracy": primary["max_accuracy"],
+        "mean_recall": primary["mean_recall"],
+        "cac_outcome": cac_kpis,
+        "expected_verdict": exp_kpis,
+        "human": _aggregate_human(human_list, metric_source),
+        "mixed": mixed,
+        "providers": providers,
+        "models": models,
+    }
+
+
+def evaluate_bulk_job(job_id):
+    """Read-only view of one bulk job: job.json plus "running", per-session "evaluation" (and "run" for full),
+    and job-level "aggregate" KPIs. KeyError when the job does not exist. Never writes or calls a model."""
+    job = read_job(job_id)
+    live = snapshot()
+    job["running"] = bool(live["running"] and (live.get("bulk") or {}).get("job_id") == job_id)
+    mode = (job.get("settings") or {}).get("mode") or "full"
+    human_sessions = []
+    for sid, ent in (job.get("sessions") or {}).items():
+        if mode == "score_only":
+            ent["evaluation"], h = _evaluate_score_only_session(job_id, sid)
+        else:
+            ent["evaluation"], ent["run"], h = _evaluate_full_session(job, sid, ent)
+        if h is not None:
+            human_sessions.append(h)
+    job["aggregate"] = aggregate_bulk_kpis(job, human_sessions=human_sessions)
+    return job
+
+
+# ---------------------------------------------------------------- read-only all-runs evaluation aggregator (FEAT-021)
+
+_eval_cache_lock = threading.Lock()
+_eval_cache = {}          # (uploads_root_str, kind, *ids) -> {"sig": tuple, "entry": (run_row, raw_human)}
+_EVAL_CACHE_MAX = 5000
+
+
+def clear_evaluations_cache():
+    """Clear the in-memory all-runs evaluation summary cache."""
+    with _eval_cache_lock:
+        _eval_cache.clear()
+
+
+def _stat_sig(path):
+    try:
+        st = path.stat()
+        return (str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (str(path), None, None)
+
+
+def _prompt_lib_sig():
+    try:
+        return _stat_sig(pv._lib_path())
+    except Exception:
+        return ("_prompts", None, None)
+
+
+def _is_soft_deleted(rec):
+    if not isinstance(rec, dict):
+        return False
+    return bool(rec.get("deleted_at") or rec.get("trashed") or rec.get("trashed_at") or rec.get("deleted"))
+
+
+def _live_collection_meta(sj):
+    """Return (col_meta_dict_or_None, col_file_or_None, collection_soft_deleted_bool)."""
+    mark = sj.get("collection") if isinstance(sj.get("collection"), dict) else None
+    cid = mark.get("id") if mark else None
+    if not cid:
+        return None, None, False
+    col_file = config.UPLOADS / "_collections" / cid / "collection.json"
+    if not col_file.is_file():
+        return None, None, False
+    try:
+        col_rec = json.loads(col_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, col_file, False
+    if _is_soft_deleted(col_rec):
+        return None, col_file, True
+    return {"id": col_rec.get("id") or cid, "name": col_rec.get("name") or mark.get("name"),
+            "index": mark.get("index")}, col_file, False
+
+
+def _campaign_info(sid, sj, col_meta):
+    """Resolve campaign grouping key and display metadata without mutating active session."""
+    folder = config.UPLOADS / sid
+    brand = cid_csv = None
+    cp = folder / "campaigns.csv"
+    if cp.is_file():
+        try:
+            with cp.open("r", encoding="utf-8", newline="") as f:
+                row = next(csv.DictReader(f), None)
+                if row:
+                    brand = (row.get("brand") or "").strip() or None
+                    cid_csv = (row.get("campaign_id") or "").strip() or None
+        except (OSError, ValueError):
+            pass
+    if not (brand or cid_csv):
+        form_rows = ((sj.get("form") or {}).get("campaigns.csv") or [])
+        if form_rows and isinstance(form_rows[0], dict):
+            brand = (str(form_rows[0].get("brand") or "").strip()) or None
+            cid_csv = (str(form_rows[0].get("campaign_id") or "").strip()) or None
+    col_id = col_meta.get("id") if col_meta else None
+    col_name = col_meta.get("name") if col_meta else None
+    session_name = (sj.get("name") or "").strip() or sid
+    if brand and cid_csv:
+        key = f"brand_campaign::{brand.lower()}::{cid_csv.lower()}"
+        label = f"{brand} · {cid_csv}"
+    elif brand:
+        key = f"brand::{brand.lower()}"
+        label = brand
+    elif col_id:
+        key = f"collection::{col_id}"
+        label = col_name or col_id
+    elif cid_csv:
+        key = f"campaign::{cid_csv.lower()}"
+        label = cid_csv
+    else:
+        key = f"session::{sid}"
+        label = session_name
+    return {"campaign_key": key, "campaign_id": cid_csv, "brand": brand, "campaign_name": label}
+
+
+def _parse_iso(ts):
+    if not ts or not isinstance(ts, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _elapsed_s(start_ts, end_ts):
+    t0, t1 = _parse_iso(start_ts), _parse_iso(end_ts)
+    if t0 is None or t1 is None:
+        return None
+    sec = (t1 - t0).total_seconds()
+    return round(sec, 1) if sec >= 0 else None
+
+
+def _confusion_to_kpi(c, exact=None):
+    if not c or not c.get("n"):
+        return _kpi_summary(0, 0, 0, 0,
+                            exact_correct=(exact or {}).get("correct") if exact else None,
+                            exact_n=(exact or {}).get("n") if exact else None)
+    return _kpi_summary(
+        c.get("tp") or 0, c.get("fp") or 0, c.get("fn") or 0, c.get("tn") or 0,
+        runs=1,
+        accs=[c.get("accuracy")] if c.get("accuracy") is not None else [],
+        recalls=[c.get("recall")] if c.get("recall") is not None else [],
+        exact_correct=(exact or {}).get("correct") if exact else None,
+        exact_n=(exact or {}).get("n") if exact else None,
+    )
+
+
+def _run_metrics_payload(raw_metrics):
+    """Normalize per-run confusion metrics with cac_outcome -> expected_verdict fallback and blank-is-not-zero."""
+    if not raw_metrics:
+        return None
+    cac_kpis = _confusion_to_kpi(raw_metrics.get("cac_outcome"))
+    exp_kpis = _confusion_to_kpi(raw_metrics.get("expected_scale"), exact=raw_metrics.get("expected_verdict"))
+    metric_source = "cac_outcome" if cac_kpis["n"] > 0 else ("expected_verdict" if exp_kpis["n"] > 0 else None)
+    if metric_source is None:
+        return None
+    primary = cac_kpis if metric_source == "cac_outcome" else exp_kpis
+    return {
+        "metric_source": metric_source,
+        "n": primary["n"],
+        "tp": primary["tp"], "fp": primary["fp"], "fn": primary["fn"], "tn": primary["tn"],
+        "accuracy": primary["accuracy"],
+        "precision": primary["precision"],
+        "recall": primary["recall"],
+        "f1": primary["f1"],
+        "false_scale": primary["false_scale"],
+        "false_scale_rate": primary["false_scale_rate"],
+        "winners_caught": primary["winners_caught"],
+        "winners": primary["winners"],
+        "winners_caught_rate": primary["winners_caught_rate"],
+        "cac_outcome": cac_kpis,
+        "expected_verdict": exp_kpis,
+        "expected_scale": raw_metrics.get("expected_scale"),
+    }
+
+
+def _spread_stats(vals):
+    xs = [x for x in vals if x is not None]
+    if not xs:
+        return None, None, None
+    return _mean(xs), min(xs), max(xs)
+
+
+def _extend_kpi_spread(base, per_run):
+    """Add mean/min/max across eligible runs for Accuracy, Recall, Precision, F1, False SCALE, Winners Caught."""
+    fields = (
+        ("accuracy", "accuracy"),
+        ("recall", "recall"),
+        ("precision", "precision"),
+        ("f1", "f1"),
+        ("false_scale", "false_scale"),
+        ("winners_caught", "winners_caught"),
+    )
+    out = dict(base)
+    for src_key, dst_key in fields:
+        m, lo, hi = _spread_stats([r.get(src_key) for r in per_run])
+        out[f"mean_{dst_key}"] = m
+        out[f"min_{dst_key}"] = lo
+        out[f"max_{dst_key}"] = hi
+    return out
+
+
+def _aggregate_eval_rows(run_entries):
+    """Aggregate summary KPIs + human baseline across [(run_row, raw_human), ...]."""
+    runs_total = len(run_entries)
+    runs_evaluated = 0
+    videos_scored = 0
+    mixed_runs = 0
+
+    cac_tp = cac_fp = cac_fn = cac_tn = cac_runs = 0
+    exp_tp = exp_fp = exp_fn = exp_tn = exp_runs = 0
+    exact_correct = exact_n = 0
+    cac_per_run, exp_per_run = [], []
+    human_by_sid = {}
+
+    for r, raw_h in run_entries:
+        videos_scored += r.get("videos_scored") or 0
+        if r.get("mixed"):
+            mixed_runs += 1
+        m = r.get("metrics")
+        if not m:
+            continue
+        runs_evaluated += 1
+        if raw_h is not None and r["session_id"] not in human_by_sid:
+            human_by_sid[r["session_id"]] = raw_h
+        c = m.get("cac_outcome") or {}
+        if c.get("n"):
+            cac_tp += c.get("tp") or 0
+            cac_fp += c.get("fp") or 0
+            cac_fn += c.get("fn") or 0
+            cac_tn += c.get("tn") or 0
+            cac_runs += 1
+            cac_per_run.append(c)
+        x = m.get("expected_verdict") or {}
+        if x.get("n"):
+            exp_tp += x.get("tp") or 0
+            exp_fp += x.get("fp") or 0
+            exp_fn += x.get("fn") or 0
+            exp_tn += x.get("tn") or 0
+            exp_runs += 1
+            exp_per_run.append(x)
+            if x.get("exact_n"):
+                exact_correct += x.get("exact_correct") or 0
+                exact_n += x.get("exact_n") or 0
+
+    cac_kpis = _extend_kpi_spread(
+        _kpi_summary(cac_tp, cac_fp, cac_fn, cac_tn, runs=cac_runs,
+                     accs=[c.get("accuracy") for c in cac_per_run],
+                     recalls=[c.get("recall") for c in cac_per_run]),
+        cac_per_run,
+    )
+    exp_kpis = _extend_kpi_spread(
+        _kpi_summary(exp_tp, exp_fp, exp_fn, exp_tn, runs=exp_runs,
+                     accs=[x.get("accuracy") for x in exp_per_run],
+                     recalls=[x.get("recall") for x in exp_per_run],
+                     exact_correct=exact_correct, exact_n=exact_n),
+        exp_per_run,
+    )
+    metric_source = "cac_outcome" if cac_kpis["n"] > 0 else ("expected_verdict" if exp_kpis["n"] > 0 else None)
+    primary = cac_kpis if metric_source == "cac_outcome" else (
+        exp_kpis if metric_source == "expected_verdict" else _extend_kpi_spread(_kpi_summary(0, 0, 0, 0), [])
+    )
+    return {
+        "metric_source": metric_source,
+        "runs_total": runs_total,
+        "runs_evaluated": runs_evaluated,
+        "videos_scored": videos_scored,
+        "mixed_runs": mixed_runs,
+        "n": primary["n"],
+        "runs": primary["runs"],
+        "tp": primary["tp"], "fp": primary["fp"], "fn": primary["fn"], "tn": primary["tn"],
+        "accuracy": primary["accuracy"],
+        "precision": primary["precision"],
+        "recall": primary["recall"],
+        "f1": primary["f1"],
+        "false_scale": primary["false_scale"],
+        "false_scale_rate": primary["false_scale_rate"],
+        "winners_caught": primary["winners_caught"],
+        "winners": primary["winners"],
+        "winners_caught_rate": primary["winners_caught_rate"],
+        "mean_accuracy": primary["mean_accuracy"],
+        "min_accuracy": primary["min_accuracy"],
+        "max_accuracy": primary["max_accuracy"],
+        "mean_recall": primary["mean_recall"],
+        "min_recall": primary["min_recall"],
+        "max_recall": primary["max_recall"],
+        "mean_precision": primary["mean_precision"],
+        "min_precision": primary["min_precision"],
+        "max_precision": primary["max_precision"],
+        "mean_f1": primary["mean_f1"],
+        "min_f1": primary["min_f1"],
+        "max_f1": primary["max_f1"],
+        "mean_false_scale": primary["mean_false_scale"],
+        "min_false_scale": primary["min_false_scale"],
+        "max_false_scale": primary["max_false_scale"],
+        "mean_winners_caught": primary["mean_winners_caught"],
+        "min_winners_caught": primary["min_winners_caught"],
+        "max_winners_caught": primary["max_winners_caught"],
+        "cac_outcome": cac_kpis,
+        "expected_verdict": exp_kpis,
+        "human": _aggregate_human(list(human_by_sid.values()), metric_source),
+    }
+
+
+def _cache_get(key, sig):
+    with _eval_cache_lock:
+        hit = _eval_cache.get(key)
+        if hit is not None and hit["sig"] == sig:
+            return copy.deepcopy(hit["entry"])
+    return None
+
+
+def _cache_put(key, sig, entry):
+    with _eval_cache_lock:
+        if len(_eval_cache) >= _EVAL_CACHE_MAX and key not in _eval_cache:
+            _eval_cache.pop(next(iter(_eval_cache)), None)
+        _eval_cache[key] = {"sig": sig, "entry": copy.deepcopy(entry)}
+
+
+def _full_run_sig(folder, col_file):
+    runs_dir = folder / "runs"
+    run_files = []
+    if runs_dir.is_dir():
+        for pattern in ("*/timing.json", "*/score_p6*.json", "*/llm/*/score_p6*.json"):
+            for p in runs_dir.glob(pattern):
+                run_files.append(_stat_sig(p))
+        run_files.sort()
+    return (
+        _stat_sig(folder / "session.json"),
+        _stat_sig(folder / "campaigns.csv"),
+        _stat_sig(folder / "videos.csv"),
+        _stat_sig(folder / "ground_truth.csv"),
+        _stat_sig(folder / "ground_truth_media.csv"),
+        _stat_sig(folder / "manual_review.csv"),
+        _stat_sig(col_file) if col_file is not None else None,
+        _prompt_lib_sig(),
+        tuple(run_files),
+    )
+
+
+def _eval_full_session_entry(sid, live):
+    """Read-only evaluation of one full session/collection run under uploads/<sid>/, using mtime cache."""
+    folder = config.UPLOADS / sid
+    sj = _session_json(sid) or {}
+    if _is_soft_deleted(sj):
+        return None
+    col_meta, col_file, col_deleted = _live_collection_meta(sj)
+    if col_deleted:
+        return None
+
+    rec = sj.get("run") if isinstance(sj.get("run"), dict) else None
+    if rec is None:
+        runs_dir = folder / "runs"
+        has_scores = (folder / "videos.csv").is_file() and runs_dir.is_dir() and (
+            any(runs_dir.glob("*/score_p6*.json")) or any(runs_dir.glob("*/llm/*/score_p6*.json"))
+        )
+        if not has_scores:
+            return None
+        from . import runs as runs_mod
+        ingest.load_inputs.cache_clear()
+        with config.pinned(so.session_paths(sid)):
+            rec = runs_mod.infer()
+        if rec is None:
+            return None
+
+    is_live = bool(live["running"] and live.get("session_id") == sid)
+    cache_key = (str(config.UPLOADS.resolve()), "full", sid)
+    sig = _full_run_sig(folder, col_file)
+    if not is_live:
+        cached = _cache_get(cache_key, sig)
+        if cached is not None:
+            return cached
+
+    ingest.load_inputs.cache_clear()
+    camp = _campaign_info(sid, sj, col_meta)
+    prompt_id = rec.get("prompt_id") or pv.active()
+    locked = evaluate.is_ground_truth_locked(folder)
+    choice = config.resolve_llm(sj.get("llm"))
+    default_provider = rec.get("provider") or choice.get("provider")
+    default_model = rec.get("model") or choice.get("model")
+    rec_mixed = bool(rec.get("mixed"))
+    rec_providers = pipeline.run_providers(rec)
+
+    raw_metrics = None
+    raw_human = None
+    why = None
+    pt = None
+    scored = rec.get("scored")
+    providers = list(rec_providers)
+    models = [default_model] if default_model else []
+    mixed = rec_mixed or len(providers) > 1
+
+    with config.pinned(so.session_paths(sid)):
+        videos_list = list(ingest.load_inputs()[0])
+        videos_total = rec.get("videos") if rec.get("videos") is not None else len(videos_list)
+        if locked:
+            try:
+                ev = evaluate.run(run_missing=False, prompt_id=prompt_id)
+                scored = ev["prompt_info"]["scored"]
+                providers = list(ev.get("providers") or []) or list(rec_providers)
+                models = sorted({r["model"] for r in ev["videos"] if r.get("model")}) or models
+                mixed = bool(ev.get("mixed")) or rec_mixed or len(providers) > 1
+                va = ev["verdict_accuracy"]["P6 multimodal, after rule guard"]
+                clf = ev["classification"]
+                exp_scale = clf["expected_verdict"]["all"]["P6 multimodal"]
+                cac_out = clf["cac_outcome"]["all"]["P6 multimodal"]
+                if scored == 0 or (exp_scale["n"] == 0 and cac_out["n"] == 0):
+                    why = "no videos scored" if scored == 0 else "no answered video has ground truth"
+                else:
+                    raw_metrics = {
+                        "expected_verdict": {"correct": va["correct"], "n": va["n"], "accuracy": va["accuracy"]},
+                        "expected_scale": exp_scale,
+                        "cac_outcome": cac_out,
+                    }
+                    raw_human = so.human_baseline(sid)
+                pt = ev.get("pipeline_timing")
+            except (KeyError, ValueError, OSError, so.ScoreOnlyError) as err:
+                scored = scored or 0
+                why = str(err)
+                pt = evaluate.pipeline_timing(videos_list, [])
+        else:
+            if scored is None:
+                try:
+                    stage = pv.stage(prompt_id)
+                    scored = sum(pipeline.stage_path(v, stage, rec) is not None for v in videos_list)
+                except (KeyError, ValueError, OSError):
+                    scored = 0
+            why = "ground truth not locked"
+            pt = evaluate.pipeline_timing(videos_list, [])
+
+    wall_s = _elapsed_s(rec.get("started_at"), rec.get("finished_at"))
+    e2e_total = ((pt or {}).get("end_to_end") or {}).get("total_s")
+    duration_s = wall_s if wall_s is not None else e2e_total
+    timing = (
+        {"wall_s": wall_s, "end_to_end": (pt or {}).get("end_to_end"), "stages": (pt or {}).get("stages")}
+        if (pt is not None or wall_s is not None) else None
+    )
+    status = "running" if is_live else (rec.get("status") or "done")
+    stop_reason = _reason(rec) if status in ("partial", "stopped") else None
+    run_n = rec.get("n") or 1
+    metrics = _run_metrics_payload(raw_metrics)
+    human_summary = _aggregate_human([raw_human], metrics["metric_source"] if metrics else None) if raw_human else None
+
+    run_row = {
+        "run_id": f"full:{sid}:{run_n}",
+        "session_id": sid,
+        "session_name": sj.get("name") or sid,
+        "collection_id": col_meta["id"] if col_meta else None,
+        "collection_name": col_meta["name"] if col_meta else None,
+        "run_index": (col_meta or {}).get("index") or run_n,
+        "run_n": run_n,
+        "bulk_job_id": rec.get("job_id"),
+        "mode": "full",
+        "inferred": bool(rec.get("inferred")),
+        "prompt_id": prompt_id,
+        "provider": default_provider,
+        "model": default_model,
+        "mixed": bool(mixed),
+        "providers": sorted(set(providers)),
+        "models": sorted(set(models)),
+        "status": status,
+        "stop_reason": stop_reason,
+        "started_at": rec.get("started_at"),
+        "finished_at": rec.get("finished_at"),
+        "updated_at": rec.get("finished_at") or rec.get("interrupted_at") or rec.get("started_at") or sj.get("updated_at"),
+        "duration_s": duration_s,
+        "timing": timing,
+        "videos_total": videos_total,
+        "videos_scored": scored or 0,
+        "ground_truth_locked": locked,
+        "metrics": metrics,
+        "human": human_summary,
+        "why": why,
+        **camp,
+    }
+    entry = (run_row, raw_human)
+    if not is_live:
+        _cache_put(cache_key, sig, entry)
+    return entry
+
+
+def _eval_score_only_entry(job, job_file, sid, ent, live):
+    """Read-only evaluation of one session inside a score_only bulk job, using mtime cache."""
+    folder = config.UPLOADS / sid
+    if not (config.DATASET_ID_RE.match(sid or "") and folder.is_dir()):
+        return None
+    sj = _session_json(sid) or {}
+    if _is_soft_deleted(sj):
+        return None
+    col_meta, col_file, col_deleted = _live_collection_meta(sj)
+    if col_deleted:
+        return None
+
+    job_id = job.get("job_id")
+    if not config.DATASET_ID_RE.match(job_id or ""):
+        return None
+    is_live = bool(live["running"] and (live.get("bulk") or {}).get("job_id") == job_id)
+    ans_path = so.answers_path(job_id, sid)
+    cache_key = (str(config.UPLOADS.resolve()), "score_only", job_id, sid)
+    sig = (
+        _stat_sig(job_file),
+        _stat_sig(ans_path),
+        _stat_sig(folder / "session.json"),
+        _stat_sig(folder / "campaigns.csv"),
+        _stat_sig(folder / "videos.csv"),
+        _stat_sig(folder / "ground_truth.csv"),
+        _stat_sig(folder / "ground_truth_media.csv"),
+        _stat_sig(folder / "manual_review.csv"),
+        _stat_sig(col_file) if col_file is not None else None,
+        _prompt_lib_sig(),
+    )
+    if not is_live:
+        cached = _cache_get(cache_key, sig)
+        if cached is not None:
+            return cached
+
+    ingest.load_inputs.cache_clear()
+    camp = _campaign_info(sid, sj, col_meta)
+    settings = job.get("settings") or {}
+    ev, raw_human = _evaluate_score_only_session(job_id, sid)
+    metrics = _run_metrics_payload(ev.get("metrics"))
+    human_summary = _aggregate_human([raw_human], metrics["metric_source"] if metrics else None) if raw_human else None
+    providers = list(ev.get("providers") or []) or ([settings["provider"]] if settings.get("provider") else [])
+    models = list(ev.get("models") or []) or ([settings["model"]] if settings.get("model") else [])
+    mixed = bool(ev.get("mixed")) or len(providers) > 1
+
+    answers = so.read_answers(ans_path)
+    ans_times = [a.get("at") for a in answers if a.get("at")]
+    first_at = min(ans_times) if ans_times else job.get("started_at")
+    last_at = max(ans_times) if ans_times else job.get("finished_at")
+    wall_s = (
+        _elapsed_s(first_at, last_at) if len(ans_times) >= 2
+        else (_elapsed_s(job.get("started_at"), job.get("finished_at")) if len(job.get("sessions") or {}) == 1 else None)
+    )
+    timing = {"wall_s": wall_s, "end_to_end": {"n": ev.get("answered") or 0, "total_s": wall_s}} if wall_s is not None else None
+
+    ent_status = ent.get("status") or job.get("status") or "done"
+    if is_live and job.get("current_session") == sid:
+        ent_status = "running"
+    passes = job.get("passes") or []
+    stop_reason = _reason(job, (passes[-1] if passes else {}).get("started_at")) if ent_status in ("partial", "stopped") else None
+
+    videos_total = ent.get("videos")
+    if videos_total is None:
+        try:
+            videos_total = len(_session_videos(sid))
+        except Exception:
+            videos_total = ev.get("answered") or 0
+
+    run_row = {
+        "run_id": f"score_only:{job_id}:{sid}",
+        "session_id": sid,
+        "session_name": sj.get("name") or sid,
+        "collection_id": col_meta["id"] if col_meta else None,
+        "collection_name": col_meta["name"] if col_meta else None,
+        "run_index": (col_meta or {}).get("index"),
+        "run_n": None,
+        "bulk_job_id": job_id,
+        "mode": "score_only",
+        "inferred": False,
+        "prompt_id": settings.get("prompt_id"),
+        "provider": settings.get("provider") or (providers[0] if providers else None),
+        "model": settings.get("model") or (models[0] if models else None),
+        "mixed": bool(mixed),
+        "providers": sorted(set(providers)),
+        "models": sorted(set(models)),
+        "status": ent_status,
+        "stop_reason": stop_reason,
+        "started_at": first_at,
+        "finished_at": last_at,
+        "updated_at": last_at or job.get("finished_at") or job.get("interrupted_at") or job.get("started_at") or job.get("created_at"),
+        "duration_s": wall_s,
+        "timing": timing,
+        "videos_total": videos_total,
+        "videos_scored": ev.get("answered") or 0,
+        "ground_truth_locked": bool(ev.get("ground_truth_locked")),
+        "metrics": metrics,
+        "human": human_summary,
+        "why": ev.get("why"),
+        **camp,
+    }
+    entry = (run_row, raw_human)
+    if not is_live:
+        _cache_put(cache_key, sig, entry)
+    return entry
+
+
+def _matches_eval_filters(r, campaign, collection_id, prompt_id, model, mode, status):
+    if mode and mode != "all" and r.get("mode") != mode:
+        return False
+    if collection_id:
+        if r.get("collection_id") != collection_id.strip():
+            return False
+    if prompt_id:
+        if r.get("prompt_id") != prompt_id.strip():
+            return False
+    if status:
+        sq = status.strip().lower()
+        rs = (r.get("status") or "").lower()
+        if sq == "stopped":
+            if rs not in ("stopped", "partial"):
+                return False
+        elif rs != sq:
+            return False
+    if campaign:
+        cq = campaign.strip().lower()
+        hay = [r.get("campaign_name"), r.get("campaign_id"), r.get("brand"), r.get("collection_id"),
+               r.get("collection_name"), r.get("session_id"), r.get("session_name")]
+        if not any(cq in str(x).lower() for x in hay if x):
+            return False
+    if model:
+        mq = model.strip().lower()
+        hay = [r.get("provider"), *(r.get("providers") or []), r.get("model"), *(r.get("models") or []),
+               f"{r.get('provider') or ''} / {r.get('model') or ''}"]
+        if not any(mq in str(x).lower() for x in hay if x):
+            return False
+    return True
+
+
+def all_evaluations(campaign=None, collection_id=None, prompt_id=None, model=None, mode="all", status=None,
+                    page=1, limit=25):
+    """Strictly read-only aggregator of all full pipeline sessions/collection runs and score_only bulk job runs,
+    grouped by campaign with summary KPIs, provider/model breakdown (excluding mixed=True runs), filters,
+    mtime-checked in-memory summary caching, and campaign pagination. Never writes or calls a model."""
+    mode = (mode or "all").strip()
+    if mode not in ("all", "full", "score_only"):
+        raise ValueError(f"mode must be one of all, full, score_only (got {mode!r})")
+    page = int(page)
+    limit = int(limit)
+    if page < 1:
+        raise ValueError("page must be >= 1")
+    if limit < 1 or limit > 200:
+        raise ValueError("limit must be between 1 and 200")
+
+    live = snapshot()
+    all_entries = []
+
+    if config.UPLOADS.is_dir():
+        for d in sorted(config.UPLOADS.iterdir()):
+            if not (d.is_dir() and config.DATASET_ID_RE.match(d.name)):
+                continue
+            entry = _eval_full_session_entry(d.name, live)
+            if entry is not None:
+                all_entries.append(entry)
+
+    broot = bulk_root()
+    if broot.is_dir():
+        for jf in sorted(broot.glob(f"*/{JOB_FILE}"), reverse=True):
+            try:
+                job = json.loads(jf.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if (job.get("settings") or {}).get("mode") != "score_only":
+                continue
+            for sid, ent in (job.get("sessions") or {}).items():
+                entry = _eval_score_only_entry(job, jf, sid, ent or {}, live)
+                if entry is not None:
+                    all_entries.append(entry)
+
+    col_map = {}
+    for r, _ in all_entries:
+        if r.get("collection_id"):
+            col_map.setdefault(r["collection_id"], r.get("collection_name") or r["collection_id"])
+    available_filters = {
+        "prompts": sorted({r["prompt_id"] for r, _ in all_entries if r.get("prompt_id")}),
+        "providers": sorted({p for r, _ in all_entries for p in ([r.get("provider")] + (r.get("providers") or [])) if p}),
+        "models": sorted({m for r, _ in all_entries for m in ([r.get("model")] + (r.get("models") or [])) if m}),
+        "collections": [{"id": k, "name": v} for k, v in sorted(col_map.items(), key=lambda kv: (kv[1].lower(), kv[0]))],
+        "statuses": sorted({r["status"] for r, _ in all_entries if r.get("status")}),
+        "modes": ["full", "score_only"],
+    }
+
+    filtered = [
+        (r, h) for r, h in all_entries
+        if _matches_eval_filters(r, campaign, collection_id, prompt_id, model, mode, status)
+    ]
+
+    grouped = {}
+    for r, h in filtered:
+        grouped.setdefault(r["campaign_key"], []).append((r, h))
+
+    campaigns_list = []
+    for key, entries in grouped.items():
+        entries.sort(
+            key=lambda e: (e[0].get("updated_at") or "", e[0].get("started_at") or "",
+                           e[0].get("run_index") or 0, e[0].get("run_id") or ""),
+            reverse=True,
+        )
+        first = entries[0][0]
+        camp_summary = _aggregate_eval_rows(entries)
+        campaigns_list.append({
+            "campaign_key": key,
+            "campaign_id": first["campaign_id"],
+            "brand": first["brand"],
+            "campaign_name": first["campaign_name"],
+            "collection_ids": sorted({r["collection_id"] for r, _ in entries if r.get("collection_id")}),
+            "session_ids": sorted({r["session_id"] for r, _ in entries}),
+            "runs_total": len(entries),
+            "runs_evaluated": camp_summary["runs_evaluated"],
+            "videos_scored": camp_summary["videos_scored"],
+            "mixed_runs": camp_summary["mixed_runs"],
+            "providers": sorted({p for r, _ in entries for p in (r.get("providers") or []) if p}),
+            "models": sorted({m for r, _ in entries for m in (r.get("models") or []) if m}),
+            "prompts": sorted({r["prompt_id"] for r, _ in entries if r.get("prompt_id")}),
+            "modes": sorted({r["mode"] for r, _ in entries if r.get("mode")}),
+            "statuses": sorted({r["status"] for r, _ in entries if r.get("status")}),
+            "latest_at": max((r.get("updated_at") or "" for r, _ in entries), default=""),
+            "summary": camp_summary,
+            "runs": [r for r, _ in entries],
+        })
+
+    campaigns_list.sort(key=lambda c: c["campaign_name"].lower())
+    campaigns_list.sort(key=lambda c: c["latest_at"], reverse=True)
+
+    summary = _aggregate_eval_rows(filtered)
+    by_llm_groups = {}
+    for r, h in filtered:
+        if r.get("mixed"):
+            continue
+        prov = r.get("provider") or (r["providers"][0] if len(r.get("providers") or []) == 1 else None)
+        mod = r.get("model") or (r["models"][0] if len(r.get("models") or []) == 1 else None)
+        if prov and mod:
+            by_llm_groups.setdefault((prov, mod), []).append((r, h))
+    by_llm = {
+        f"{prov} / {mod}": {"provider": prov, "model": mod, **_aggregate_eval_rows(ents)}
+        for (prov, mod), ents in sorted(by_llm_groups.items())
+    }
+    mixed_runs = [r["run_id"] for r, _ in filtered if r.get("mixed")]
+
+    total_campaigns = len(campaigns_list)
+    total_runs = len(filtered)
+    total_pages = math.ceil(total_campaigns / limit) if total_campaigns else 0
+    start = (page - 1) * limit
+    paged = campaigns_list[start:start + limit]
+
+    return {
+        "campaigns": paged,
+        "summary": summary,
+        "by_llm": by_llm,
+        "mixed_runs": mixed_runs,
+        "filters": {
+            "campaign": campaign,
+            "collection_id": collection_id,
+            "prompt_id": prompt_id,
+            "model": model,
+            "mode": mode,
+            "status": status,
+        },
+        "available_filters": available_filters,
+        "pagination": {
+            "page": page,
+            "limit": limit,
+            "total_campaigns": total_campaigns,
+            "total_pages": total_pages,
+            "total_runs": total_runs,
+            "has_next": page < total_pages,
+            "has_prev": page > 1 and total_pages > 0,
+        },
+        "page": page,
+        "limit": limit,
+        "total_campaigns": total_campaigns,
+        "total_pages": total_pages,
+        "total_runs": total_runs,
+    }
