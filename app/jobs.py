@@ -1091,11 +1091,18 @@ def _aggregate_human(human_sessions, primary_source):
     else:
         h_source = "cac_outcome" if cac_kpis["n"] > 0 else "expected_verdict"
     primary = cac_kpis if h_source == "cac_outcome" else exp_kpis
+    mean_minutes = round(sum(mins) / len(mins), 1) if mins else None
+    mean_s = (
+        items[0]["mean_s"]
+        if (len(items) == 1 and items[0].get("mean_s") is not None)
+        else (round(mean_minutes * 60, 1) if mean_minutes is not None else None)
+    )
     return {
         "metric_source": h_source,
         "n": primary["n"],
         "reviewers": sorted(reviewers),
-        "mean_minutes": round(sum(mins) / len(mins), 1) if mins else None,
+        "mean_minutes": mean_minutes,
+        "mean_s": mean_s,
         "tp": primary["tp"], "fp": primary["fp"], "fn": primary["fn"], "tn": primary["tn"],
         "accuracy": primary["accuracy"],
         "precision": primary["precision"],
@@ -1426,8 +1433,26 @@ def _extend_kpi_spread(base, per_run):
     return out
 
 
+def _run_mean_per_video_s(timing):
+    e2e = (timing or {}).get("end_to_end")
+    return e2e.get("mean_s") if isinstance(e2e, dict) else None
+
+
+def _duration_summary(runs):
+    """Null-safe AI execution duration aggregates across run rows (blank is not zero)."""
+    ds = [r["duration_s"] for r in runs if r.get("duration_s") is not None]
+    pvs = [r["mean_per_video_s"] for r in runs if r.get("mean_per_video_s") is not None]
+    return {
+        "timed_runs": len(ds),
+        "mean_duration_s": round(sum(ds) / len(ds), 1) if ds else None,
+        "min_duration_s": round(min(ds), 1) if ds else None,
+        "max_duration_s": round(max(ds), 1) if ds else None,
+        "mean_per_video_s": round(sum(pvs) / len(pvs), 1) if pvs else None,
+    }
+
+
 def _aggregate_eval_rows(run_entries):
-    """Aggregate summary KPIs + human baseline across [(run_row, raw_human), ...]."""
+    """Aggregate summary KPIs, AI duration stats, and human baseline across [(run_row, raw_human), ...]."""
     runs_total = len(run_entries)
     runs_evaluated = 0
     videos_scored = 0
@@ -1486,12 +1511,14 @@ def _aggregate_eval_rows(run_entries):
     primary = cac_kpis if metric_source == "cac_outcome" else (
         exp_kpis if metric_source == "expected_verdict" else _extend_kpi_spread(_kpi_summary(0, 0, 0, 0), [])
     )
+    dur_stats = _duration_summary([r for r, _ in run_entries])
     return {
         "metric_source": metric_source,
         "runs_total": runs_total,
         "runs_evaluated": runs_evaluated,
         "videos_scored": videos_scored,
         "mixed_runs": mixed_runs,
+        **dur_stats,
         "n": primary["n"],
         "runs": primary["runs"],
         "tp": primary["tp"], "fp": primary["fp"], "fn": primary["fn"], "tn": primary["tn"],
@@ -1690,6 +1717,7 @@ def _eval_full_session_entry(sid, live):
         "finished_at": rec.get("finished_at"),
         "updated_at": rec.get("finished_at") or rec.get("interrupted_at") or rec.get("started_at") or sj.get("updated_at"),
         "duration_s": duration_s,
+        "mean_per_video_s": _run_mean_per_video_s(timing),
         "timing": timing,
         "videos_total": videos_total,
         "videos_scored": scored or 0,
@@ -1796,6 +1824,7 @@ def _eval_score_only_entry(job, job_file, sid, ent, live):
         "finished_at": last_at,
         "updated_at": last_at or job.get("finished_at") or job.get("interrupted_at") or job.get("started_at") or job.get("created_at"),
         "duration_s": wall_s,
+        "mean_per_video_s": _run_mean_per_video_s(timing),
         "timing": timing,
         "videos_total": videos_total,
         "videos_scored": ev.get("answered") or 0,

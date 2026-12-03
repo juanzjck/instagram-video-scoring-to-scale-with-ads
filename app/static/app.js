@@ -4354,6 +4354,8 @@ const REP_NA = "not available";
 
 function repDefaultState() {
   return {
+    tab: "eval",
+    sort: { key: null, dir: "desc" },
     filters: { campaign: "", collection_id: "", prompt_id: "", model: "", mode: "all", status: "", page: 1, limit: 25 },
     evalData: null,
     evalLoading: false,
@@ -4389,8 +4391,12 @@ function parseReportsRoute(hash) {
   const prompt_id = (p.get("prompt_id") || "").trim();
   const type = (p.get("type") || "").trim();
   const format = (p.get("format") || "").trim();
+  const tabParam = (p.get("tab") || "").trim();
   const scope = collection ? "collection" : sessions.length ? "sessions" : session ? "session" : "";
-  return { scope, session, collection, sessions, prompt_id, type, format };
+  const tab = (tabParam === "gen" || tabParam === "eval")
+    ? tabParam
+    : (session || sessions.length || collection ? "gen" : "eval");
+  return { scope, session, collection, sessions, prompt_id, type, format, tab };
 }
 
 function reportsRoute(gen) {
@@ -4499,6 +4505,67 @@ function repStatusBadge(st, reason) {
   return `<span class="chip ${cls}"${tip}>${esc(st)}</span>`;
 }
 
+function repHumanTimeTxt(h) {
+  if (!h || !h.n) return null;
+  const hasMins = h.mean_minutes != null && !Number.isNaN(Number(h.mean_minutes));
+  const hasSecs = h.mean_s != null && !Number.isNaN(Number(h.mean_s));
+  if (!hasMins && !hasSecs) return null;
+  if (hasMins && hasSecs) return `${esc(h.mean_minutes)}m (${esc(dur(h.mean_s))})`;
+  if (hasMins) return `${esc(h.mean_minutes)}m`;
+  return esc(dur(h.mean_s));
+}
+function repTimeCellHtml(aiMeanS, aiMinS, aiMaxS, aiPerVideoS, human) {
+  const aiSpread = aiMinS != null && aiMaxS != null ? ` <span class="hint">(${esc(dur(aiMinS))}–${esc(dur(aiMaxS))})</span>` : "";
+  const aiPerVid = aiPerVideoS != null ? ` <span class="hint">· ${esc(dur(aiPerVideoS))}/vid</span>` : "";
+  const aiLine = `<div><span class="hint">AI</span> ${aiMeanS != null ? `<b>${esc(dur(aiMeanS))}</b>${aiSpread}${aiPerVid}` : repNaSpan()}</div>`;
+  const hTxt = repHumanTimeTxt(human);
+  const humanLine = `<div><span class="hint">Human</span> ${hTxt ? `<b>${hTxt}</b>` : repNaSpan()}</div>`;
+  return `<div class="rep-time-stack">${aiLine}${humanLine}</div>`;
+}
+function repMeterHtml(aiVal, humanVal) {
+  const hasAi = aiVal != null && !Number.isNaN(Number(aiVal));
+  const hasHum = humanVal != null && !Number.isNaN(Number(humanVal));
+  if (!hasAi && !hasHum) return `<div class="cap">AI vs Human: ${repNaSpan()}</div>`;
+  const clampPct = (v) => Math.max(0, Math.min(100, +(Number(v) * 100).toFixed(1)));
+  const tracks = [
+    hasAi ? `<div class="rep-meter-track" title="AI ${esc(repPctNum(aiVal))}"><div class="rep-meter-fill ai" style="width:${clampPct(aiVal)}%"></div></div>` : "",
+    hasHum ? `<div class="rep-meter-track" title="Human ${esc(repPctNum(humanVal))}"><div class="rep-meter-fill human" style="width:${clampPct(humanVal)}%"></div></div>` : "",
+  ].filter(Boolean).join("");
+  return `<div class="rep-meter">${tracks}<div class="rep-meter-legend">
+    <span>AI <b>${hasAi ? esc(repPctNum(aiVal)) : repNaSpan()}</b></span>
+    <span>Human <b>${hasHum ? esc(repPctNum(humanVal)) : repNaSpan()}</b></span>
+  </div></div>`;
+}
+function repSortCampaigns(camps, sort) {
+  const list = [...(camps || [])];
+  if (!sort?.key) return list;
+  const key = sort.key;
+  const dir = sort.dir === "asc" ? 1 : -1;
+  const valOf = (c) => {
+    const s = c?.summary || {};
+    if (key === "campaign") return c?.campaign_name || c?.campaign_key || null;
+    if (key === "accuracy") return s.mean_accuracy ?? s.accuracy ?? null;
+    if (key === "precision") return s.mean_precision ?? s.precision ?? null;
+    if (key === "recall") return s.mean_recall ?? s.recall ?? null;
+    if (key === "f1") return s.mean_f1 ?? s.f1 ?? null;
+    if (key === "false_scale_rate") return s.false_scale_rate ?? null;
+    if (key === "winners_caught_rate") return s.winners_caught_rate ?? null;
+    if (key === "mean_duration_s") return s.mean_duration_s ?? null;
+    return null;
+  };
+  const isNil = (v) => v == null || v === "" || (typeof v === "number" && Number.isNaN(v));
+  list.sort((a, b) => {
+    const va = valOf(a), vb = valOf(b);
+    const na = isNil(va), nb = isNil(vb);
+    if (na && nb) return 0;
+    if (na) return 1;
+    if (nb) return -1;
+    if (key === "campaign") return dir * String(va).localeCompare(String(vb), undefined, { sensitivity: "base" });
+    return dir * (Number(va) - Number(vb));
+  });
+  return list;
+}
+
 function repByLlmHtml(data) {
   const byLlm = data?.by_llm || {};
   const mixedRuns = data?.mixed_runs || [];
@@ -4514,10 +4581,11 @@ function repByLlmHtml(data) {
     <td class="num">${repSpreadPct(m.mean_f1, m.min_f1, m.max_f1)}</td>
     <td class="num">${repFalseScale(m.false_scale, m.false_scale_rate, m.n)}</td>
     <td class="num">${repWinners(m.winners_caught, m.winners, m.winners_caught_rate, m.n)}</td>
+    <td class="num">${m.mean_duration_s != null ? `<b>${esc(dur(m.mean_duration_s))}</b>${m.mean_per_video_s != null ? `<div class="cap">${esc(dur(m.mean_per_video_s))}/vid</div>` : ""}` : repNaSpan("—")}</td>
   </tr>`).join("");
   return `<h4>By Provider / Model (unmixed runs only)</h4>
-    ${rows ? `<div class="tablewrap"><table>
-      <tr><th>Provider / Model</th><th>Runs</th><th>Videos</th><th>Basis</th><th>Mean Acc</th><th>Mean Prec</th><th>Mean Rec</th><th>Mean F1</th><th>False SCALE</th><th>Winners Caught</th></tr>
+    ${rows ? `<div class="rep-table-wrap"><table>
+      <tr><th>Provider / Model</th><th>Runs</th><th>Videos</th><th>Basis</th><th class="num">Mean Acc</th><th class="num">Mean Prec</th><th class="num">Mean Rec</th><th class="num">Mean F1</th><th class="num">False SCALE</th><th class="num">Winners Caught</th><th class="num">Mean Run</th></tr>
       ${rows}</table></div>`
       : `<p class="hint">${repNaSpan("not available")} — no unmixed single-provider runs match the current filters.</p>`}
     ${mixedRuns.length ? `<p class="hint"><span class="chip mixed">mixed</span> <b>${esc(mixedRuns.length)}</b> mixed-provider ${mixedRuns.length === 1 ? "run" : "runs"} kept separate from single-provider/model means: <code>${mixedRuns.slice(0, 8).map(esc).join("</code>, <code>")}</code>${mixedRuns.length > 8 ? ` (+${mixedRuns.length - 8} more)` : ""}.</p>` : ""}`;
@@ -4539,16 +4607,17 @@ function repRunRowHtml(r) {
        <td class="num">${repWinners(m.winners_caught, m.winners, m.winners_caught_rate, m.n)}</td>`
     : `<td colspan="6">${repNaSpan()}${r.why ? ` <span class="hint">(${esc(r.why)})</span>` : ""}</td>`;
   const links = [
-    `<button class="btn ghost small" data-open-session="${esc(r.session_id)}" data-then="eval">Open session</button>`,
+    `<button type="button" class="btn ghost small" data-open-session="${esc(r.session_id)}" data-then="eval">Open session</button>`,
     r.collection_id ? `<a class="btn ghost small" href="#/collections/${esc(encodeURIComponent(r.collection_id))}">Collection</a>` : "",
   ].filter(Boolean).join(" ");
   return `<tr class="rep-run-row" data-run-id="${esc(r.run_id)}">
     <td><div>${esc(r.session_name || r.session_id)}</div>
       <div class="cap"><code>${esc(r.session_id)}</code> · ${runTag} · ${esc(scoredTxt)} scored</div></td>
     <td>${r.prompt_id ? `<b>${esc(r.prompt_id)}</b>` : repNaSpan()}<div>${repModeBadge(r.mode)} ${repStatusBadge(r.status, r.stop_reason)}</div></td>
-    <td>${repProviderHtml(r)}<div class="cap">${dur(r.duration_s)} · ${repBasisBadge(src)}</div></td>
+    <td>${repProviderHtml(r)}<div class="cap">${repBasisBadge(src)}</div></td>
     ${metricCells}
     <td>${repHumanCell(r.human)}</td>
+    <td>${repTimeCellHtml(r.duration_s, null, null, r.mean_per_video_s, r.human)}</td>
     <td><div class="pv-actions">${links}</div></td>
   </tr>`;
 }
@@ -4559,8 +4628,8 @@ function repCampaignGroupHtml(c, expanded) {
   const prompts = c.prompts?.length ? c.prompts.map(esc).join(", ") : repNaSpan();
   const modes = c.modes?.length ? c.modes.map(repModeBadge).join(" ") : repNaSpan();
   const mixTag = c.mixed_runs ? ` <span class="chip mixed">${esc(c.mixed_runs)} mixed</span>` : "";
-  const header = `<tr class="rep-camp-row" data-campaign-key="${esc(c.campaign_key)}">
-    <td><button class="rep-toggle" data-rep-toggle="${esc(c.campaign_key)}" aria-expanded="${isOpen}">${isOpen ? "▾" : "▸"}</button>
+  const header = `<tr class="rep-camp-row${isOpen ? " is-open" : ""}" data-campaign-key="${esc(c.campaign_key)}">
+    <td><button type="button" class="rep-toggle" data-rep-toggle="${esc(c.campaign_key)}" aria-expanded="${isOpen}">${isOpen ? "▾" : "▸"}</button>
       <b>${esc(c.campaign_name || c.campaign_key)}</b>
       <div class="cap">${esc(c.runs_evaluated ?? 0)} / ${esc(c.runs_total ?? 0)} runs evaluated · ${c.videos_scored == null ? repNaSpan() : esc(c.videos_scored)} videos${mixTag}</div></td>
     <td><div>${prompts}</div><div class="cap">${modes}</div></td>
@@ -4572,10 +4641,28 @@ function repCampaignGroupHtml(c, expanded) {
     <td class="num">${s.n && s.false_scale != null ? `${repFalseScale(s.false_scale, s.false_scale_rate, s.n)}<div class="cap">mean ${repSpreadCount(s.mean_false_scale, s.min_false_scale, s.max_false_scale)}</div>` : repNaSpan("—")}</td>
     <td class="num">${s.n && s.winners ? `${repWinners(s.winners_caught, s.winners, s.winners_caught_rate, s.n)}<div class="cap">mean ${repSpreadCount(s.mean_winners_caught, s.min_winners_caught, s.max_winners_caught)}</div>` : repNaSpan("—")}</td>
     <td>${repHumanCell(s.human)}</td>
+    <td>${repTimeCellHtml(s.mean_duration_s, s.min_duration_s, s.max_duration_s, s.mean_per_video_s, s.human)}</td>
     <td>${c.collection_ids?.length ? `<a class="btn ghost small" href="#/collections/${esc(encodeURIComponent(c.collection_ids[0]))}">Collection</a>` : ""}</td>
   </tr>`;
   const runRows = isOpen ? (c.runs || []).map(repRunRowHtml).join("") : "";
   return header + runRows;
+}
+
+function repActiveFilterChipsHtml(rep) {
+  const f = rep.filters || {};
+  const colls = rep.evalData?.available_filters?.collections || [];
+  const collName = (id) => colls.find((c) => c.id === id)?.name || id;
+  const chips = [];
+  if (f.campaign && String(f.campaign).trim()) chips.push(["campaign", "Campaign", String(f.campaign).trim()]);
+  if (f.collection_id) chips.push(["collection_id", "Collection", collName(f.collection_id)]);
+  if (f.prompt_id) chips.push(["prompt_id", "Prompt", f.prompt_id]);
+  if (f.model) chips.push(["model", "Provider/Model", f.model]);
+  if (f.mode && f.mode !== "all") chips.push(["mode", "Mode", f.mode === "score_only" ? "Score-only" : f.mode === "full" ? "Full" : f.mode]);
+  if (f.status) chips.push(["status", "Status", f.status]);
+  if (!chips.length) return '<div class="rep-active-chips"></div>';
+  return `<div class="rep-active-chips" aria-label="Active filters">${chips.map(([k, lbl, val]) =>
+    `<span class="rep-filter-chip"><span>${esc(lbl)}: <b>${esc(val)}</b></span><button type="button" data-rep-clear-filter="${esc(k)}" aria-label="Clear ${esc(lbl)} filter" title="Clear ${esc(lbl)}">&times;</button></span>`
+  ).join("")}</div>`;
 }
 
 function repEvalSectionHtml(rep) {
@@ -4630,11 +4717,11 @@ function repEvalSectionHtml(rep) {
         ${[10, 25, 50, 100].map((n) => opt(n, `${n} campaigns`, f.limit || 25)).join("")}
       </select>
     </label>
-    <div class="row">
-      <button class="btn small" id="rep-filter-apply">Apply</button>
-      <button class="btn ghost small" id="rep-filter-reset">Reset</button>
+    <div class="rep-filter-actions">
+      <button type="button" class="btn small" id="rep-filter-apply">Apply</button>
+      <button type="button" class="btn ghost small" id="rep-filter-reset">Reset</button>
     </div>
-  </div>`;
+  </div>${repActiveFilterChipsHtml(rep)}`;
 
   let bodyHtml = "";
   if (rep.evalLoading && !d) {
@@ -4644,25 +4731,75 @@ function repEvalSectionHtml(rep) {
   } else if (d) {
     const s = d.summary || {};
     const pg = d.pagination || { page: d.page || 1, total_pages: d.total_pages || 0, total_campaigns: d.total_campaigns || 0, total_runs: d.total_runs || 0 };
+    const hTimeTxt = repHumanTimeTxt(s.human);
+    const aiSpreadTxt = s.min_duration_s != null && s.max_duration_s != null ? `${esc(dur(s.min_duration_s))}–${esc(dur(s.max_duration_s))}` : null;
+    const aiTimedTxt = s.timed_runs ? `${esc(s.timed_runs)} timed ${s.timed_runs === 1 ? "run" : "runs"}` : null;
+    const revCountTxt = s.human?.reviewers?.length ? `${esc(s.human.reviewers.length)} reviewer${s.human.reviewers.length === 1 ? "" : "s"}` : null;
+    const timeCap = [aiSpreadTxt, aiTimedTxt, revCountTxt].filter(Boolean).join(" · ") || repNaSpan();
+
     const cards = `<div class="rep-kpis">
-      <div class="rep-kpi"><div class="k">Campaigns · Runs</div><div class="v">${esc(pg.total_campaigns)} · ${esc(pg.total_runs)}</div><div class="cap">${esc(s.runs_evaluated ?? 0)} evaluated · ${s.videos_scored == null ? repNaSpan() : esc(s.videos_scored)} videos</div></div>
-      <div class="rep-kpi"><div class="k">Accuracy</div><div class="v">${repPctCell(s.accuracy, REP_NA)}</div><div class="cap">${s.mean_accuracy != null ? `mean ${repPctNum(s.mean_accuracy)} (${repPctNum(s.min_accuracy)}–${repPctNum(s.max_accuracy)})` : repNaSpan()}</div></div>
-      <div class="rep-kpi"><div class="k">Precision · Recall · F1</div><div class="v">${repPctCell(s.precision)} · ${repPctCell(s.recall)} · ${repPctCell(s.f1)}</div><div class="cap">${repBasisBadge(s.metric_source)}</div></div>
-      <div class="rep-kpi"><div class="k">False SCALE · Winners</div><div class="v">${repFalseScale(s.false_scale, s.false_scale_rate, s.n)} · ${repWinners(s.winners_caught, s.winners, s.winners_caught_rate, s.n)}</div><div class="cap">mixed runs: ${esc(s.mixed_runs ?? d.mixed_runs?.length ?? 0)}</div></div>
-      <div class="rep-kpi"><div class="k">Human (blind)</div><div class="v">${s.human?.n ? repPctCell(s.human.accuracy) : repNaSpan()}</div><div class="cap">${s.human?.n ? `Rec ${repPctNum(s.human.recall) ?? "—"} · ${esc((s.human.reviewers || []).join(", "))}` : "no submitted review"}</div></div>
+      <div class="rep-kpi">
+        <div class="rep-kpi-head"><span class="k">Campaigns &amp; Runs</span></div>
+        <div class="v">${esc(pg.total_campaigns)} · ${esc(pg.total_runs)}</div>
+        <div class="cap">${esc(s.runs_evaluated ?? 0)} evaluated · ${s.videos_scored == null ? repNaSpan() : esc(s.videos_scored)} videos · ${esc(s.mixed_runs ?? d.mixed_runs?.length ?? 0)} mixed</div>
+      </div>
+      <div class="rep-kpi rep-kpi-accent">
+        <div class="rep-kpi-head"><span class="k">Accuracy (AI vs Human)</span>${repBasisBadge(s.metric_source)}</div>
+        <div class="v">${repPctCell(s.accuracy, REP_NA)}</div>
+        <div class="cap">${s.mean_accuracy != null ? `mean ${esc(repPctNum(s.mean_accuracy))} (${esc(repPctNum(s.min_accuracy))}–${esc(repPctNum(s.max_accuracy))})` : repNaSpan()}</div>
+        ${repMeterHtml(s.accuracy, s.human?.accuracy ?? null)}
+      </div>
+      <div class="rep-kpi">
+        <div class="rep-kpi-head"><span class="k">Precision · Recall · F1</span>${repBasisBadge(s.metric_source)}</div>
+        <div class="v">${repPctCell(s.precision)} · ${repPctCell(s.recall)} · ${repPctCell(s.f1)}</div>
+        <div class="cap">${s.mean_recall != null ? `Recall mean ${esc(repPctNum(s.mean_recall))} (${esc(repPctNum(s.min_recall))}–${esc(repPctNum(s.max_recall))})` : repNaSpan()}</div>
+        ${repMeterHtml(s.recall, s.human?.recall ?? null)}
+      </div>
+      <div class="rep-kpi">
+        <div class="rep-kpi-head"><span class="k">False SCALE &amp; Winners</span></div>
+        <div class="v">${repFalseScale(s.false_scale, s.false_scale_rate, s.n)} · ${repWinners(s.winners_caught, s.winners, s.winners_caught_rate, s.n)}</div>
+        <div class="cap">Human blind FS: ${s.human?.n && s.human.false_scale != null ? esc(s.human.false_scale) : repNaSpan("—")} · mixed: ${esc(s.mixed_runs ?? d.mixed_runs?.length ?? 0)}</div>
+      </div>
+      <div class="rep-kpi">
+        <div class="rep-kpi-head"><span class="k">Review Time &amp; Run Duration</span></div>
+        <div class="rep-time-stack">
+          <div><span class="hint">AI mean run</span> ${s.mean_duration_s != null ? `<b>${esc(dur(s.mean_duration_s))}</b>${s.mean_per_video_s != null ? ` <span class="hint">(${esc(dur(s.mean_per_video_s))}/vid)</span>` : ""}` : repNaSpan()}</div>
+          <div><span class="hint">Human blind</span> ${hTimeTxt ? `<b>${hTimeTxt}</b>` : repNaSpan()}</div>
+        </div>
+        <div class="cap">${timeCap}</div>
+      </div>
     </div>`;
 
-    const camps = d.campaigns || [];
+    const sort = rep.sort || { key: null, dir: "desc" };
+    const sortTh = (label, key, num = false) => {
+      const active = sort.key === key;
+      const aria = active ? (sort.dir === "asc" ? "ascending" : "descending") : "none";
+      return `<th${num ? ' class="num"' : ""}><button type="button" class="rep-sort" data-rep-sort="${esc(key)}" aria-sort="${aria}">${esc(label)}</button></th>`;
+    };
+    const camps = repSortCampaigns(d.campaigns || [], sort);
     const campTable = camps.length
       ? `<div class="row" style="justify-content:space-between;margin:12px 0 6px">
            <h4 style="margin:0">Campaigns &amp; Runs (${esc(pg.total_campaigns)} campaigns · ${esc(pg.total_runs)} runs)</h4>
            <div class="row">
-             <button class="btn ghost small" id="rep-expand-all">Expand all</button>
-             <button class="btn ghost small" id="rep-collapse-all">Collapse all</button>
+             <button type="button" class="btn ghost small" id="rep-expand-all">Expand all</button>
+             <button type="button" class="btn ghost small" id="rep-collapse-all">Collapse all</button>
            </div>
          </div>
-         <div class="tablewrap"><table>
-           <tr><th>Campaign / Run</th><th>Prompt · Mode</th><th>Basis · Provider / Model</th><th>Accuracy</th><th>Precision</th><th>Recall</th><th>F1</th><th>False SCALE</th><th>Winners Caught</th><th>Human (blind)</th><th></th></tr>
+         <div class="rep-table-wrap"><table>
+           <tr>
+             ${sortTh("Campaign / Run", "campaign")}
+             <th>Prompt · Mode</th>
+             <th>Basis · Provider / Model</th>
+             ${sortTh("Accuracy", "accuracy", true)}
+             ${sortTh("Precision", "precision", true)}
+             ${sortTh("Recall", "recall", true)}
+             ${sortTh("F1", "f1", true)}
+             ${sortTh("False SCALE", "false_scale_rate", true)}
+             ${sortTh("Winners Caught", "winners_caught_rate", true)}
+             <th>Human (blind)</th>
+             ${sortTh("Review Time / Duration", "mean_duration_s")}
+             <th></th>
+           </tr>
            ${camps.map((c) => repCampaignGroupHtml(c, rep.expanded)).join("")}
          </table></div>`
       : '<p class="hint">No runs match the current filters.</p>';
@@ -4670,8 +4807,8 @@ function repEvalSectionHtml(rep) {
     const pager = `<div class="rep-pager">
       <span class="hint" style="margin:0">Page ${esc(pg.total_pages ? pg.page : 0)} of ${esc(pg.total_pages)} · ${esc(pg.total_campaigns)} campaigns · ${esc(pg.total_runs)} runs</span>
       <div class="row">
-        <button class="btn ghost small" id="rep-page-prev"${pg.has_prev ? "" : " disabled"}>Prev</button>
-        <button class="btn ghost small" id="rep-page-next"${pg.has_next ? "" : " disabled"}>Next</button>
+        <button type="button" class="btn ghost small" id="rep-page-prev"${pg.has_prev ? "" : " disabled"}>Prev</button>
+        <button type="button" class="btn ghost small" id="rep-page-next"${pg.has_next ? "" : " disabled"}>Next</button>
       </div>
     </div>`;
 
@@ -4683,8 +4820,8 @@ function repEvalSectionHtml(rep) {
       <div><h3>All-Runs Evaluation Dashboard <span class="chip admin">admin</span></h3>
         <p class="hint" style="margin:4px 0 0">Read-only evaluation across full pipeline runs and score-only bulk jobs. Blank or unlocked ground truth stays <code>not available</code> / <code>—</code>, never <code>0</code>.</p></div>
       <div class="row">
-        <button class="btn ghost small" id="rep-export-csv"${d ? "" : " disabled"}>Download All-Runs CSV</button>
-        <button class="btn ghost small" id="rep-export-md"${d ? "" : " disabled"}>Download All-Runs Markdown</button>
+        <button type="button" class="btn ghost small" id="rep-export-csv"${d ? "" : " disabled"}>Download All-Runs CSV</button>
+        <button type="button" class="btn ghost small" id="rep-export-md"${d ? "" : " disabled"}>Download All-Runs Markdown</button>
       </div>
     </div>
     ${filterBar}
@@ -4795,17 +4932,27 @@ function repGeneratorSectionHtml(rep) {
     : "";
 
   const needTarget = (g.scope === "session" && !g.sessionId) || (g.scope === "collection" && !g.collectionId);
+  const scopeOpts = [
+    ["session", "Single session"],
+    ["sessions", "Multiple sessions"],
+    ["collection", "Collection"],
+  ];
   return `<section class="panel" id="rep-gen-section">
     <h3>Report Table Generator <span class="chip admin">admin</span></h3>
     <p class="hint" style="margin:4px 0 0">Generate read-only evaluation tables for a session, multi-session comparison, or collection without switching the active session.</p>
+    <div style="margin-top:12px">
+      <div class="hint" style="margin:0 0 6px;font-weight:600;color:var(--heading)">Scope</div>
+      <div class="rep-seg" role="group" aria-label="Report scope">
+        ${scopeOpts.map(([k, lbl]) => {
+          const active = (g.scope || "session") === k;
+          return `<button type="button" class="rep-seg-btn${active ? " active" : ""}" data-rep-gen-scope="${k}" aria-pressed="${active ? "true" : "false"}">${lbl}</button>`;
+        }).join("")}
+      </div>
+      <select id="rep-gen-scope" hidden aria-hidden="true">
+        ${scopeOpts.map(([k, lbl]) => opt(k, lbl, g.scope || "session")).join("")}
+      </select>
+    </div>
     <div class="rep-gen-form">
-      <label>Scope
-        <select id="rep-gen-scope">
-          ${opt("session", "Single session", g.scope || "session")}
-          ${opt("sessions", "Multiple sessions", g.scope)}
-          ${opt("collection", "Collection", g.scope)}
-        </select>
-      </label>
       ${targetControl}
       <label>Prompt version
         <select id="rep-gen-prompt">
@@ -4825,18 +4972,32 @@ function repGeneratorSectionHtml(rep) {
       </label>
     </div>
     ${multiSessBlock}
-    <div class="row">
-      <button class="btn small" id="rep-gen-run"${needTarget || g.loading ? " disabled" : ""}>Generate</button>
-      <button class="btn ghost small" data-rep-dl="markdown"${needTarget ? " disabled" : ""}>Download .md</button>
-      <button class="btn ghost small" data-rep-dl="csv"${needTarget ? " disabled" : ""}>Download .csv</button>
-      <button class="btn ghost small" data-rep-dl="json"${needTarget ? " disabled" : ""}>Download .json</button>
+    <div class="rep-gen-actions">
+      <button type="button" class="btn small" id="rep-gen-run"${needTarget || g.loading ? " disabled" : ""}>Generate</button>
+      <button type="button" class="btn ghost small" data-rep-dl="markdown"${needTarget ? " disabled" : ""}>Download .md</button>
+      <button type="button" class="btn ghost small" data-rep-dl="csv"${needTarget ? " disabled" : ""}>Download .csv</button>
+      <button type="button" class="btn ghost small" data-rep-dl="json"${needTarget ? " disabled" : ""}>Download .json</button>
     </div>
     <div id="rep-gen-preview">${repPreviewHtml(g)}</div>
   </section>`;
 }
 
 function reportsPageHtml(rep) {
-  return `<div id="rep-root">${repEvalSectionHtml(rep)}${repGeneratorSectionHtml(rep)}</div>`;
+  const tab = rep?.tab === "gen" ? "gen" : "eval";
+  return `<div id="rep-root">
+    <div class="rep-workspace-head">
+      <div>
+        <span class="rep-eyebrow">Admin · Evaluations &amp; Reports</span>
+        <h2>Evaluations &amp; Reports <span class="chip admin">admin</span></h2>
+        <p class="hint" style="margin:4px 0 0">Compare AI scoring against blind human review across campaigns and runs, or build read-only report exports.</p>
+      </div>
+    </div>
+    <div class="rep-subtabs" role="tablist" aria-label="Reports workspace">
+      <button type="button" class="rep-subtab${tab === "eval" ? " active" : ""}" data-rep-tab="eval" role="tab" aria-selected="${tab === "eval" ? "true" : "false"}">All-Runs Evaluation</button>
+      <button type="button" class="rep-subtab${tab === "gen" ? " active" : ""}" data-rep-tab="gen" role="tab" aria-selected="${tab === "gen" ? "true" : "false"}">Report Builder</button>
+    </div>
+    <div id="rep-workspace" role="tabpanel">${tab === "gen" ? repGeneratorSectionHtml(rep) : repEvalSectionHtml(rep)}</div>
+  </div>`;
 }
 
 function repCsvEscape(val) {
@@ -4850,7 +5011,7 @@ function repAllRunsCsv(data) {
     "mode", "status", "prompt_id", "providers", "models", "mixed", "metric_source",
     "videos_scored", "videos_total", "accuracy", "precision", "recall", "f1",
     "false_scale", "false_scale_rate", "winners_caught", "winners", "winners_caught_rate",
-    "human_accuracy", "human_recall", "duration_s", "why",
+    "human_accuracy", "human_recall", "human_mean_minutes", "duration_s", "mean_duration_s", "mean_per_video_s", "why",
   ];
   const rows = [hdr];
   for (const c of (data?.campaigns || [])) {
@@ -4863,7 +5024,8 @@ function repAllRunsCsv(data) {
         r.mixed ? "true" : "false", m?.metric_source ?? null,
         r.videos_scored, r.videos_total, m?.accuracy ?? null, m?.precision ?? null, m?.recall ?? null, m?.f1 ?? null,
         m?.false_scale ?? null, m?.false_scale_rate ?? null, m?.winners_caught ?? null, m?.winners ?? null, m?.winners_caught_rate ?? null,
-        h?.accuracy ?? null, h?.recall ?? null, r.duration_s ?? null, r.why ?? null,
+        h?.accuracy ?? null, h?.recall ?? null, h?.mean_minutes ?? null,
+        r.duration_s ?? null, r.mean_duration_s ?? c.summary?.mean_duration_s ?? null, r.mean_per_video_s ?? null, r.why ?? null,
       ]);
     }
   }
@@ -4874,21 +5036,24 @@ function repAllRunsMarkdown(data) {
   const s = data?.summary || {};
   const na = (v) => (v == null ? REP_NA : String(v));
   const pc = (v) => (repPctNum(v) ?? REP_NA);
+  const durTxt = (v) => (v == null ? REP_NA : dur(v));
+  const minTxt = (v) => (v == null ? REP_NA : `${v}m`);
   const lines = [
     "# All-Runs Evaluation Dashboard",
     "",
     `- Campaigns: ${data?.total_campaigns ?? 0} · Runs: ${data?.total_runs ?? 0} · Evaluated: ${s.runs_evaluated ?? 0} · Videos scored: ${na(s.videos_scored)}`,
     `- Basis: ${na(s.metric_source)} · Accuracy: ${pc(s.accuracy)} · Precision: ${pc(s.precision)} · Recall: ${pc(s.recall)} · F1: ${pc(s.f1)}`,
+    `- Timing: mean_duration_s=${durTxt(s.mean_duration_s)} · mean_per_video_s=${durTxt(s.mean_per_video_s)} · human_mean_minutes=${minTxt(s.human?.mean_minutes)}`,
     `- Mixed runs (excluded from by_llm means): ${data?.mixed_runs?.length ?? 0}`,
     "",
-    "| Campaign | Run | Mode | Status | Prompt | Provider / Model | Basis | Accuracy | Precision | Recall | F1 | False SCALE | Winners Caught |",
-    "|:---|:---|:---|:---|:---|:---|:---|---:|---:|---:|---:|---:|---:|",
+    "| Campaign | Run | Mode | Status | Prompt | Provider / Model | Basis | Accuracy | Precision | Recall | F1 | False SCALE | Winners Caught | duration_s | mean_duration_s | mean_per_video_s | human_mean_minutes |",
+    "|:---|:---|:---|:---|:---|:---|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
   ];
   for (const c of (data?.campaigns || [])) {
     for (const r of (c.runs || [])) {
       const m = r.metrics;
       const pm = `${(r.providers || []).join(" + ") || na(r.provider)} / ${(r.models || []).join(", ") || na(r.model)}${r.mixed ? " (mixed)" : ""}`;
-      lines.push(`| ${c.campaign_name || c.campaign_key} | ${r.run_id} | ${na(r.mode)} | ${na(r.status)} | ${na(r.prompt_id)} | ${pm} | ${na(m?.metric_source)} | ${pc(m?.accuracy)} | ${pc(m?.precision)} | ${pc(m?.recall)} | ${pc(m?.f1)} | ${na(m?.false_scale)} | ${m?.winners ? `${na(m?.winners_caught)}/${m.winners}` : REP_NA} |`);
+      lines.push(`| ${c.campaign_name || c.campaign_key} | ${r.run_id} | ${na(r.mode)} | ${na(r.status)} | ${na(r.prompt_id)} | ${pm} | ${na(m?.metric_source)} | ${pc(m?.accuracy)} | ${pc(m?.precision)} | ${pc(m?.recall)} | ${pc(m?.f1)} | ${na(m?.false_scale)} | ${m?.winners ? `${na(m?.winners_caught)}/${m.winners}` : REP_NA} | ${durTxt(r.duration_s)} | ${durTxt(r.mean_duration_s ?? c.summary?.mean_duration_s)} | ${durTxt(r.mean_per_video_s)} | ${minTxt(r.human?.mean_minutes)} |`);
     }
   }
   return lines.join("\n");
@@ -4906,6 +5071,12 @@ function repTriggerBlobDownload(content, filename, mimeType) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function repRedrawRoot() {
+  if (!state.rep) return;
+  const root = $("#rep-root");
+  if (root) root.outerHTML = reportsPageHtml(state.rep);
+  else if (typeof main !== "undefined" && main) main.innerHTML = reportsPageHtml(state.rep);
+}
 function repRedrawEval() {
   const el = $("#rep-eval-section");
   if (el && state.rep) el.outerHTML = repEvalSectionHtml(state.rep);
@@ -5006,6 +5177,39 @@ function repHandleChange(t) {
 async function repHandleClick(t) {
   const rep = state.rep;
   if (!rep) return false;
+  if (t.dataset.repTab === "eval" || t.dataset.repTab === "gen") {
+    rep.tab = t.dataset.repTab;
+    repRedrawRoot();
+    return true;
+  }
+  if (t.dataset.repClearFilter) {
+    const key = t.dataset.repClearFilter;
+    if (key === "mode") rep.filters.mode = "all";
+    else if (key in rep.filters) rep.filters[key] = "";
+    rep.filters.page = 1;
+    await repFetchEvaluations();
+    return true;
+  }
+  if (t.dataset.repSort) {
+    const key = t.dataset.repSort;
+    const cur = rep.sort || { key: null, dir: "desc" };
+    const firstDir = key === "campaign" ? "asc" : "desc";
+    if (cur.key !== key) rep.sort = { key, dir: firstDir };
+    else if (cur.dir === firstDir) rep.sort = { key, dir: firstDir === "desc" ? "asc" : "desc" };
+    else rep.sort = { key: null, dir: "desc" };
+    repRedrawEval();
+    return true;
+  }
+  if (t.dataset.repGenScope) {
+    const sc = t.dataset.repGenScope;
+    if (sc === "session" || sc === "sessions" || sc === "collection") {
+      rep.gen.scope = sc;
+      rep.gen.error = "";
+      rep.gen.output = null;
+      repRedrawGen();
+      return true;
+    }
+  }
   if (t.id === "rep-filter-apply") { rep.filters.page = 1; await repFetchEvaluations(); return true; }
   if (t.id === "rep-filter-reset") {
     rep.filters = { campaign: "", collection_id: "", prompt_id: "", model: "", mode: "all", status: "", page: 1, limit: rep.filters.limit || 25 };
@@ -5069,6 +5273,11 @@ async function openReports(routeOpts = null) {
     if (routeOpts.prompt_id) g.promptId = routeOpts.prompt_id;
     if (routeOpts.type) g.type = routeOpts.type;
     if (routeOpts.format) g.format = routeOpts.format;
+    state.rep.tab = (routeOpts.tab === "gen" || routeOpts.session || routeOpts.sessions?.length || routeOpts.collection)
+      ? "gen"
+      : "eval";
+  } else {
+    state.rep.tab = "eval";
   }
   setView("reports");
   clearInterval(state.timerId);
