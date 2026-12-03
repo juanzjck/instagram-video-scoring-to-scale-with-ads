@@ -1,6 +1,6 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-12-03T04:24:33.374906+00:00*
+*Last updated: 2026-12-03T04:54:48.360089+00:00*
 
 ## Summary
 
@@ -20,7 +20,7 @@
 | **BUG-001** | bug | P1 | Sessions list blocked while a pipeline runs: user cannot open a session to check its status | `in_sprint` | sprint-5 | 5 criteria |
 | **FEAT-012** | feature | P2 | Admin assigns sessions to tester accounts and reviews each tester's inputs | `in_sprint` | sprint-6 | 6 criteria |
 | **BUG-002** | bug | P1 | Brand users cannot see (and may not get) the admin-chosen production prompt | `in_sprint` | sprint-5 | 5 criteria |
-| **FEAT-013** | feature | P2 | Admin Reports screen (separate from sessions) to generate evaluation tables via report_runs logic | `in_sprint` | sprint-11 | 7 criteria |
+| **FEAT-013** | feature | P2 | Admin Reports screen (separate from sessions) to generate evaluation tables via report_runs logic | `completed` | sprint-11 | 7 criteria |
 | **BUG-003** | bug | P1 | Campaign recap video fails to generate from the app | `needs_clarification` | - | 4 criteria |
 | **FEAT-014** | feature | P2 | Admin per-user overview: each user's sessions and the choices they made | `in_sprint` | sprint-6 | 6 criteria |
 | **FEAT-015** | feature | P2 | Admin deletes a whole collection (parent + all child runs) via soft delete to trash | `in_sprint` | sprint-7 | 7 criteria |
@@ -31,8 +31,8 @@
 | **BUG-004** | bug | P1 | Stale stopped bulk job re-scores every video after its run was finished elsewhere | `completed` | sprint-10 | 3 criteria |
 | **BUG-005** | bug | P2 | No API key check on a new paid bulk start | `completed` | sprint-10 | 2 criteria |
 | **TEST-001** | test | P2 | Tests write temporary sessions into the real uploads/ folder | `completed` | sprint-10 | 2 criteria |
-| **FEAT-020** | feature | P1 | Collection Dashboard: scope bulk job list and update top KPI tables from selected bulk job | `in_sprint` | sprint-11 | 5 criteria |
-| **FEAT-021** | feature | P1 | Admin All-Runs Evaluation Metrics Dashboard (sessions, collections, and bulk jobs) | `in_sprint` | sprint-11 | 7 criteria |
+| **FEAT-020** | feature | P1 | Collection Dashboard: scope bulk job list and update top KPI tables from selected bulk job | `completed` | sprint-11 | 5 criteria |
+| **FEAT-021** | feature | P1 | Admin All-Runs Evaluation Metrics Dashboard (sessions, collections, and bulk jobs) | `completed` | sprint-11 | 7 criteria |
 
 ## Ticket Details
 
@@ -491,7 +491,7 @@
 ### FEAT-013: Admin Reports screen (separate from sessions) to generate evaluation tables via report_runs logic
 - **Type:** feature
 - **Priority:** P2
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-11
 - **Description:** As a super admin I want a dedicated top-level Reports screen, separate from the sessions (like Prompts, route #/reports), where I pick one or more sessions or a collection, a prompt version, a table type and a format, and generate the evaluation tables (classification metrics, per-video breakdown, content-feature accuracy, timing, cross-session comparison, collection aggregate) reusing the logic in scripts/report_runs.py (FEAT-007); view them in-page and download as Markdown, CSV or JSON. The screen never opens or switches the server's active session.
 - **Affected:** scripts/report_runs.py, app/report.py, app/main.py, app/evaluate.py, app/collection.py, app/static/app.js, app/static/index.html, app/config.py
@@ -875,7 +875,7 @@
 ### FEAT-020: Collection Dashboard: scope bulk job list and update top KPI tables from selected bulk job
 - **Type:** feature
 - **Priority:** P1
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-11
 - **Description:** On the Collection Dashboard (#/collections/<id>), network_logs/invoice-generated-sri-waiting-not-error-yet.har shows GET /api/bulk returns all bulk jobs globally without indicating whether a job targets the open collection's runs or other sessions, while collectionDashboard() above only renders the collection's own runs against cac_outcome (showing '—' when real CAC is absent, as on Deuna). Selecting a bulk job in Recent bulk jobs only expands #br-detail below instead of updating the KPI summary and per-run tables above. Add collection-overlap labeling/filtering on the bulk job list and allow selecting a bulk job to populate the top KPI tables (Accuracy, Recall, Precision, F1, False SCALE, Winners Caught) with fallback from cac_outcome to expected_verdict/expected_scale.
 - **Affected:** app/main.py, app/jobs.py, app/score_only.py, app/static/app.js
@@ -904,7 +904,7 @@
 ### FEAT-021: Admin All-Runs Evaluation Metrics Dashboard (sessions, collections, and bulk jobs)
 - **Type:** feature
 - **Priority:** P1
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-11
 - **Description:** As an admin user, I want to view the evaluation metrics (Accuracy, Precision, Recall, F1, False SCALE/FP, Winners Caught, Human comparison, and timing) across all runs in the system—individual sessions, collection runs, and score-only bulk jobs—inside the admin #/reports screen (FEAT-013), grouped by campaign with expandable run rows, pagination for 400+ runs, and filters by campaign, prompt version, provider/model, mode, and status.
 - **Affected:** app/main.py, app/evaluate.py, app/collection.py, app/jobs.py, app/static/index.html, app/static/app.js

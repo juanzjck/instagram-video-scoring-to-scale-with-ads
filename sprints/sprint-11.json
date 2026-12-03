@@ -2,10 +2,10 @@
   "sprint_id": "sprint-11",
   "title": "Admin Reports Screen, All-Runs Evaluations & Collection Bulk-Job KPI Dashboard",
   "goal": "Deliver the admin #/reports screen with report_runs evaluation tables and a paginated campaign-grouped All-Runs dashboard (sessions, collections, score_only bulk jobs), plus collection-level bulk-job KPI inspection.",
-  "status": "qa_review",
+  "status": "completed",
   "branch": "sprint/sprint-11",
   "created_at": "2026-12-03T04:24:33.320286+00:00",
-  "updated_at": "2026-12-03T04:50:37.419004+00:00",
+  "updated_at": "2026-12-03T04:55:37.876983+00:00",
   "features": [
     "FEAT-013",
     "FEAT-020",
@@ -18,7 +18,7 @@
       "title": "Extract importable app/report.py from scripts/report_runs.py without global state mutation",
       "description": "Move the pure report builders (generate_session_report, generate_sessions_report, generate_collection_report, list_sessions_and_collections, and table/Markdown/CSV/JSON formatters) from scripts/report_runs.py into importable app/report.py, leaving scripts/report_runs.py as a thin argparse CLI wrapper with byte-identical output. Replace config.activate in server-callable paths with config.pinned(config.session_paths(sid)) + evaluate.run(run_missing=False), keep all ground-truth file reads isolated inside app/evaluate.py, and enforce blank-is-not-zero (None / 'not available').",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/report.py",
         "scripts/report_runs.py",
@@ -40,7 +40,7 @@
       "title": "Add admin-only /api/reports/* endpoints for session, multi-session, and collection reports",
       "description": "Expose admin-only routes in app/main.py using require_admin (401 unauthenticated, 403 brand/tester): GET /api/reports/session/{sid}, GET /api/reports/sessions?ids=&limit=&prompt_id=, and GET /api/reports/collection/{cid}, supporting prompt_id, type=all|classification|videos|features|timing, format=markdown|json|csv, and download=1 (Content-Disposition attachment). Read cached scores only (run_missing=False) via app.report with config.pinned so the open session is never switched and nothing is written under uploads/.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/main.py",
         "tests/test_report_api_offline.py"
@@ -62,7 +62,7 @@
       "title": "Add read-only bulk job aggregate KPI evaluation to app/jobs.py and GET /api/bulk/{job_id}",
       "description": "Implement a read-only job-level KPI aggregator in app/jobs.py (calling score_only.evaluate_answers(job_id, sid) for score_only sessions and config.pinned + evaluate.run(run_missing=False) for full sessions) and expose it under 'aggregate' on GET /api/bulk/{job_id}. Compute Accuracy, Precision, Recall, F1, False SCALE, Winners Caught, TP/FP/FN/TN, Human comparison, metric source (cac_outcome with automatic expected_verdict/expected_scale fallback), plus mixed and providers attribution flags. Preserve None for missing/unlocked metrics (never 0).",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/jobs.py",
         "app/main.py",
@@ -84,7 +84,7 @@
       "title": "Scope bulk jobs to open collection and update #/collections/<id> top KPI tables",
       "description": "In app/static/app.js (renderBulkPanel, brJobsHtml, brDetailHtml, collectionDashboard), classify each bulk job from GET /api/bulk against the open collection's runIds (Exact match, N of M runs, Other sessions), add a 'This collection' filter toggle, and add a job selector ('View KPIs above') storing state.coll.bulkJob so collectionDashboard() re-renders the top KPI summary and per-run tables from that bulk job's aggregate/per-session metrics (with cac_outcome -> expected_verdict fallback, context banner, and 'Back to collection runs' reset button). Render null/unavailable metrics as 'not available' or '\u2014'.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/static/app.js",
         "tests/test_bulk_ui.py"
@@ -106,7 +106,7 @@
       "title": "Implement read-only GET /api/admin/evaluations all-runs aggregator with caching & pagination",
       "description": "Add admin-only (require_admin) GET /api/admin/evaluations in app/main.py backed by helpers in app/evaluate.py and app/jobs.py. Aggregate both full pipeline sessions (uploads/<sid>/ evaluated via config.pinned + evaluate.run(run_missing=False)) and score_only bulk job runs (uploads/_bulk/<job_id>/ via score_only.evaluate_answers), grouped by campaign (with mean/min/max KPIs and human baseline comparison) plus per-run rows. Support filters (campaign, collection_id, prompt_id, model, mode=all|full|score_only, status) and campaign pagination (page, limit) with an mtime-checked in-memory summary cache for 400+ runs. Mark mixed-provider runs (mixed=true, providers) and exclude them from single-provider averages.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/evaluate.py",
         "app/jobs.py",
@@ -130,7 +130,7 @@
       "title": "Build #/reports admin UI screen with report generator and All-Runs Evaluation Dashboard",
       "description": "Add an admin-only top-level 'Reports' nav tab in app/static/index.html and hash route #/reports (renderReports in app/static/app.js, hidden for non-admins). Include: (1) FEAT-021 All-Runs Evaluation Metrics Dashboard (campaign/collection/prompt/model/mode/status filters, campaign summary rows with human comparison and mean/min/max KPIs, expandable per-run rows for full + score_only runs, pagination controls for 400+ runs, and CSV/Markdown export), and (2) FEAT-013 Report Table Generator (pickers for session(s)/collection, prompt version, table type, and format; inline Markdown preview, download buttons for .md/.csv/.json, and deep-link prefill #/reports?session=..|collection=..). Enforce blank-is-not-zero formatting and bump ?v= on script tag.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/static/index.html",
         "app/static/app.js",
@@ -152,15 +152,22 @@
     }
   ],
   "qa_results": {
-    "verdict": null,
-    "pytest_summary": "",
-    "invariants_checked": [],
+    "verdict": "PASS",
+    "pytest_summary": "593 passed, 3 pre-existing xfailed (45.79s); codemap & node --check clean; TestClient route/RBAC & all invariants verified; zero bugs found.",
+    "invariants_checked": [
+      "P5 baseline unchanged (app/p5_template.txt)",
+      "Blank is not zero (None values preserved)",
+      "Rule guard active (< 48h, reach < 1k)",
+      "Ground truth locked (SHA-256)",
+      "All LLM calls via app/llm.py"
+    ],
     "bugs": []
   },
   "deployment": {
-    "needed": false,
-    "deployed": false,
-    "endpoint_checked": "",
-    "status": "pending"
+    "needed": true,
+    "deployed": true,
+    "endpoint_checked": "http://localhost:8000",
+    "status": "healthy (HTTP 200)",
+    "timestamp": "2026-12-03T04:55:37.876801+00:00"
   }
 }
