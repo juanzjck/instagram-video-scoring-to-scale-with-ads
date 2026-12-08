@@ -4597,7 +4597,8 @@ function repRunRowHtml(r) {
   const scoredTxt = r.videos_total != null ? `${r.videos_scored ?? repNaSpan()} / ${r.videos_total}` : (r.videos_scored != null ? String(r.videos_scored) : repNaSpan());
   const runTag = r.mode === "score_only"
     ? (r.bulk_job_id ? `<code>${esc(r.bulk_job_id)}</code>` : "score-only")
-    : (r.run_n != null ? `run ${String(r.run_n).padStart(3, "0")}` : "full");
+    : (r.run_n != null ? `run ${String(r.run_n).padStart(3, "0")}` : "full")
+      + (r.companion ? ` <span class="hint" title="Answers cached in the same session, scored next to the run's own prompt">(also scored in this run)</span>` : "");
   const metricCells = m
     ? `<td class="num">${repPctCell(m.accuracy)}</td>
        <td class="num">${repPctCell(m.precision)}</td>

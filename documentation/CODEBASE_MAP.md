@@ -40,7 +40,7 @@
 | [`app/llm.py`](#appllmpy) | 670 | Every LLM call goes through complete(). The provider and model come from config.llm_choice() | config | dataset, genmedia, jobs, main, recap, score_only, scoring, vision |
 | [`app/guard.py`](#appguardpy) | 66 | Step 7 - injection guard. | — | flatten, main, pipeline, recap, score_only, vision |
 | [`app/pipeline.py`](#apppipelinepy) | 399 | Orchestrates steps 1-8 for one video and caches each stage as JSON under runs/<video_id>/. | config, fetch, flatten, guard, ingest, media, prompt_versions, runs, scoring, vision | activity, dataset, evaluate, export, iterations, jobs, main, recap, runs, score_only |
-| [`app/jobs.py`](#appjobspy) | 2020 | The "Start pipeline" job: runs every video of the active dataset in a background thread | collection, config, evaluate, ingest, llm, pipeline, prompt_versions, runs, score_only | collection, dataset, iterations, main, prompt_versions, runs |
+| [`app/jobs.py`](#appjobspy) | 2104 | The "Start pipeline" job: runs every video of the active dataset in a background thread | collection, config, evaluate, ingest, llm, pipeline, prompt_versions, runs, score_only | collection, dataset, iterations, main, prompt_versions, runs |
 | [`app/runs.py`](#apprunspy) | 564 | Runs: one pipeline execution with a fixed (prompt version, provider, model), recorded on the session. | collection, config, dataset, ingest, jobs, pipeline, prompt_versions, score_only | collection, jobs, main, pipeline, recap, report |
 | [`app/iterations.py`](#appiterationspy) | 120 | Iterations: run one prompt version over the whole campaign, next to the P5 baseline, and freeze the result. | config, evaluate, ingest, jobs, pipeline, prompt_versions | main |
 | [`app/recap.py`](#apprecappy) | 620 | Step 10 - campaign recap video: a ~45 second mp4 for the brand, one per campaign. | config, flatten, genmedia, guard, ingest, llm, media, pipeline, prompt_versions, runs | main |
@@ -423,7 +423,7 @@ Tested by: test_admin_evaluations_offline.py, test_bulk_kpis_offline.py, test_bu
 
 ### app/jobs.py
 
-The "Start pipeline" job: runs every video of the active dataset in a background thread — 2020 lines.
+The "Start pipeline" job: runs every video of the active dataset in a background thread — 2104 lines.
 
 Tested by: conftest.py, test_admin_evaluations_offline.py, test_bulk_kpis_offline.py, test_bulk_qa_sprint8.py, test_bulk_reconcile.py, test_bulk_runs_offline.py, test_bulk_start_key_check.py, test_claude_code.py, test_collection_bulk_delete_offline.py, test_collection_delete_permissions_offline.py, test_collection_evaluation.py, test_mandated_prompt_offline.py, test_model_governance_offline.py, test_prompt_versions.py, test_qa_sprint10.py, test_resume_qa_sprint9.py, test_resume_stopped_runs.py, test_runs.py, test_runs_pinned.py, test_score_only.py, test_session_pinning_offline.py, test_sessions_ui.py, test_sprint5_qa_offline.py, test_stop_errors.py, test_trash_restore_offline.py, test_uploads_guard.py
 
@@ -503,9 +503,11 @@ Tested by: conftest.py, test_admin_evaluations_offline.py, test_bulk_kpis_offlin
 - `_cache_put(key, sig, entry)` `app/jobs.py:1566`
 - `_full_run_sig(folder, col_file)` `app/jobs.py:1573`
 - `_eval_full_session_entry(sid, live)` `app/jobs.py:1594` — Read-only evaluation of one full session/collection run under uploads/<sid>/, using mtime cache.
-- `_eval_score_only_entry(job, job_file, sid, ent, live)` `app/jobs.py:1736` — Read-only evaluation of one session inside a score_only bulk job, using mtime cache.
-- `_matches_eval_filters(r, campaign, collection_id, prompt_id, model, mode, status)` `app/jobs.py:1843`
-- `all_evaluations(campaign, collection_id, prompt_id, model, mode, status, page, limit)` `app/jobs.py:1875` — Strictly read-only aggregator of all full pipeline sessions/collection runs and score_only bulk job runs,
+- `_companion_variants(ev, run_prompt, videos, locked)` `app/jobs.py:1767` — The other prompts with answers in the pinned session, besides the run's own: the P5 baseline (read from the
+- `_variant_from_eval(ev, pid, scored, va_key, clf_key, llm)` `app/jobs.py:1805`
+- `_eval_score_only_entry(job, job_file, sid, ent, live)` `app/jobs.py:1820` — Read-only evaluation of one session inside a score_only bulk job, using mtime cache.
+- `_matches_eval_filters(r, campaign, collection_id, prompt_id, model, mode, status)` `app/jobs.py:1927`
+- `all_evaluations(campaign, collection_id, prompt_id, model, mode, status, page, limit)` `app/jobs.py:1959` — Strictly read-only aggregator of all full pipeline sessions/collection runs and score_only bulk job runs,
 
 ### app/runs.py
 
@@ -1054,7 +1056,7 @@ Tested by: conftest.py, test_admin_evaluations_offline.py, test_admin_session_pa
 
 - Entry pages: `app/static/blind_review.html`, `app/static/index.html`
 
-### app/static/app.js (5313 lines)
+### app/static/app.js (5314 lines)
 
 - **(top)** (`app/static/app.js:1`): `$`:4, `esc`:9, `mode`:11, `fmtTs`:12, `pct`:13, `int`:14, `label`:15, `chip`:16, `showLoginModal`:21, `api`:31, `linkTs`:62, `seek`:65
 - **sidebar** (`app/static/app.js:72`): `videosUrl`:75, `listVideos`:76, `loadList`:77
@@ -1068,7 +1070,7 @@ Tested by: conftest.py, test_admin_evaluations_offline.py, test_admin_session_pa
 - **manual review (blind human baseline)** (`app/static/app.js:2814`): `reviewerName`:2815, `blindSignals`:2819, `mrCell`:2828, `mrUrl`:2842, `mrShown`:2843, `renderManual`:2845, `saveManual`:2904, `flushManual`:2910, `submitManual`:2923, `importManual`:2940
 - **campaign recap (step 10)** (`app/static/app.js:2957`): `recapsOf`:2962, `recapPanel`:2964, `renderRecap`:2988, `makeRecap`:3020
 - **stopped runs (admin, FEAT-019)** (`app/static/app.js:3037`): `srNa`:3051, `hhmm`:3052, `srResets`:3054, `srKind`:3060, `srMixed`:3061, `srCount`:3062, `srRowKey`:3063, `srKey`:3064, `srPaid`:3065, `srCanResume`:3066, `srRow`:3068, `openStoppedRuns`:3070, `renderStopped`:3078, `srListHtml`:3099, `srPickerHtml`:3116, `srPlanHtml`:3133, `srDialogHtml`:3150, `srRedrawPlan`:3164, `srOpen`:3170, `srModels`:3183, `srChanged`:3195, `srBase`:3197, `srPreview`:3199, `srErrorText`:3216, `srResume`:3222, `srPoll`:3249
-- **events** (`app/static/app.js:3263`): `refreshCrumb`:3530, `setView`:3534, `savedName`:3565, `createCollection`:3578, `openUsersView`:3592, `renderUsers`:3602, `agreeRate`:3709, `activitySummary`:3711, `verdictCounts`:3718, `inferredMark`:3723, `agreeCell`:3724, `elapsedCell`:3725, `activityRunRows`:3727, `activitySession`:3736, `openActivityDrawer`:3754, `openUserModal`:3774, `closeUserModal`:3814, `handleUserFormSubmit`:3819, `assigneeControl`:3879, `assignTester`:3898, `unassignTester`:3910, `testerInputsTable`:3920, `testerInputsPanel`:3936, `toggleTesterInputs`:3941, `testerSessionRow`:3951, `renderTesterHome`:3959, `openTesterReview`:3975, `authBlobUrl`:3984, `openTesterCard`:3991, `fmtBytes`:4026, `trashNames`:4028, `trashList`:4035, `trashParent`:4053, `trashDetail`:4061, `openTrash`:4099, `renderTrash`:4107, `trashSelected`:4122, `refreshLists`:4125, `restoreTrash`:4133, `purgeTrash`:4154, `initAuth`:4169, `repDefaultState`:4355, `parseReportsRoute`:4384, `reportsRoute`:4402, `repEvalQuery`:4411, `repReportUrl`:4425, `repNaSpan`:4446, `repPctNum`:4447, `repPctCell`:4448, `repSpreadPct`:4452, `repSpreadCount`:4458, `repBasisBadge`:4464, `repFalseScale`:4469, `repWinners`:4474, `repHumanCell`:4479, `repProviderHtml`:4488, `repModeBadge`:4496, `repStatusBadge`:4501, `repHumanTimeTxt`:4508, `repTimeCellHtml`:4517, `repMeterHtml`:4525, `repSortCampaigns`:4539, `repByLlmHtml`:4569, `repRunRowHtml`:4594, `repCampaignGroupHtml`:4625, `repActiveFilterChipsHtml`:4651, `repEvalSectionHtml`:4668, `repParseMarkdown`:4832, `repPreviewHtml`:4867, `repGeneratorSectionHtml`:4889, `reportsPageHtml`:4985, `repCsvEscape`:5003, `repAllRunsCsv`:5008, `repAllRunsMarkdown`:5035, `repTriggerBlobDownload`:5062, `repRedrawRoot`:5074, `repRedrawEval`:5080, `repRedrawGen`:5084, `repFetchEvaluations`:5089, `repGenerateReport`:5105, `repDownloadReport`:5126, `repHandleChange`:5150, `repHandleClick`:5177, `openReports`:5261, `renderReports`:5290
+- **events** (`app/static/app.js:3263`): `refreshCrumb`:3530, `setView`:3534, `savedName`:3565, `createCollection`:3578, `openUsersView`:3592, `renderUsers`:3602, `agreeRate`:3709, `activitySummary`:3711, `verdictCounts`:3718, `inferredMark`:3723, `agreeCell`:3724, `elapsedCell`:3725, `activityRunRows`:3727, `activitySession`:3736, `openActivityDrawer`:3754, `openUserModal`:3774, `closeUserModal`:3814, `handleUserFormSubmit`:3819, `assigneeControl`:3879, `assignTester`:3898, `unassignTester`:3910, `testerInputsTable`:3920, `testerInputsPanel`:3936, `toggleTesterInputs`:3941, `testerSessionRow`:3951, `renderTesterHome`:3959, `openTesterReview`:3975, `authBlobUrl`:3984, `openTesterCard`:3991, `fmtBytes`:4026, `trashNames`:4028, `trashList`:4035, `trashParent`:4053, `trashDetail`:4061, `openTrash`:4099, `renderTrash`:4107, `trashSelected`:4122, `refreshLists`:4125, `restoreTrash`:4133, `purgeTrash`:4154, `initAuth`:4169, `repDefaultState`:4355, `parseReportsRoute`:4384, `reportsRoute`:4402, `repEvalQuery`:4411, `repReportUrl`:4425, `repNaSpan`:4446, `repPctNum`:4447, `repPctCell`:4448, `repSpreadPct`:4452, `repSpreadCount`:4458, `repBasisBadge`:4464, `repFalseScale`:4469, `repWinners`:4474, `repHumanCell`:4479, `repProviderHtml`:4488, `repModeBadge`:4496, `repStatusBadge`:4501, `repHumanTimeTxt`:4508, `repTimeCellHtml`:4517, `repMeterHtml`:4525, `repSortCampaigns`:4539, `repByLlmHtml`:4569, `repRunRowHtml`:4594, `repCampaignGroupHtml`:4626, `repActiveFilterChipsHtml`:4652, `repEvalSectionHtml`:4669, `repParseMarkdown`:4833, `repPreviewHtml`:4868, `repGeneratorSectionHtml`:4890, `reportsPageHtml`:4986, `repCsvEscape`:5004, `repAllRunsCsv`:5009, `repAllRunsMarkdown`:5036, `repTriggerBlobDownload`:5063, `repRedrawRoot`:5075, `repRedrawEval`:5081, `repRedrawGen`:5085, `repFetchEvaluations`:5090, `repGenerateReport`:5106, `repDownloadReport`:5127, `repHandleChange`:5151, `repHandleClick`:5178, `openReports`:5262, `renderReports`:5291
 
 #### UI → API
 
@@ -1133,7 +1135,7 @@ Tested by: conftest.py, test_admin_evaluations_offline.py, test_admin_session_pa
 | File | Tests | Purpose | App modules imported |
 | :--- | ---: | :--- | :--- |
 | `tests/conftest.py` | 0 | Pytest configuration and shared test fixtures for PartGram tests. | auth, collection, config, jobs, main, prompt_versions, trash |
-| `tests/test_admin_evaluations_offline.py` | 9 | Offline tests for FEAT-021 / TASK-11-05: read-only GET /api/admin/evaluations all-runs aggregator | collection, config, evaluate, jobs, llm, main, pipeline, prompt_versions, prompts, trash |
+| `tests/test_admin_evaluations_offline.py` | 10 | Offline tests for FEAT-021 / TASK-11-05: read-only GET /api/admin/evaluations all-runs aggregator | collection, config, evaluate, jobs, llm, main, pipeline, prompt_versions, prompts, trash |
 | `tests/test_admin_session_parity_offline.py` | 3 | Offline tests for Admin Superuser Session Lifecycle Parity (TASK-2-04 / FEAT-002). | auth, config, dataset, trash |
 | `tests/test_auth_login_ui_offline.py` | 4 | Offline tests for Interactive Login Gateway & Session Logout (FEAT-008 / TASK-3-01 / TASK-3-03). | auth, main |
 | `tests/test_auth_rbac_offline.py` | 14 | Offline unit and integration tests for Authentication and RBAC (TASK-1-01). | auth, config, dataset, main |

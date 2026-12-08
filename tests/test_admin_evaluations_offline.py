@@ -594,3 +594,36 @@ def test_zero_timed_runs_and_by_llm_mixed_timing_exclusion(env, monkeypatch):
         monkeypatch.setitem(llm._ADAPTERS, "claude_code", orig_cc)
 
 
+
+
+def test_every_prompt_with_answers_gets_its_own_row(env):
+    """A session scored by P5 (baseline), P6 and another version shows one row per prompt, so the
+    prompt filter on #/reports offers P5 and every P6-family version, not only the run's prompt."""
+    default_choice = config.default_llm()
+    v2 = pv.create("P6", pv.text("P6") + "\nExtra line.", note="test")["id"]
+    for v in VIDEOS:
+        d = env.up / S1 / "runs" / v / "llm" / pipeline.llm_slug(default_choice)
+        d.mkdir(parents=True, exist_ok=True)
+        for stage, pid in (("score_p6", "P6"), ("score_p5", "P5"), (pv.stage(v2), v2)):
+            (d / f"{stage}.json").write_text(json.dumps({
+                "video_id": v, "verdict": "SCALE", "model_verdict": "SCALE",
+                "score": 80, "prompt_sha256": pv.get(pid)["sha256"], "reasons": ["a", "b", "c"],
+                "raw_output": _reply("SCALE", 80),
+            }))
+    before_tree = _tree(env.up)
+
+    body = TestClient(app).get("/api/admin/evaluations").json()
+    rows = {r["prompt_id"]: r for c in body["campaigns"] for r in c["runs"]}
+    assert set(rows) == {"P5", "P6", v2}
+    assert set(body["available_filters"]["prompts"]) == {"P5", "P6", v2}
+    assert rows["P6"]["run_id"] == f"full:{S1}:1" and not rows["P6"].get("companion")
+    for pid in ("P5", v2):
+        r = rows[pid]
+        assert r["companion"] is True and r["run_id"] == f"full:{S1}:1:{pid}"
+        assert r["session_id"] == S1 and r["videos_scored"] == 3 and r["metrics"] is not None
+        assert r["timing"] is None and r["duration_s"] is None
+
+    only_p5 = TestClient(app).get("/api/admin/evaluations?prompt_id=P5").json()
+    assert only_p5["total_runs"] == 1
+    assert only_p5["campaigns"][0]["runs"][0]["prompt_id"] == "P5"
+    assert _tree(env.up) == before_tree
