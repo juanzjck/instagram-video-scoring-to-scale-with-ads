@@ -1574,7 +1574,7 @@ def _full_run_sig(folder, col_file):
     runs_dir = folder / "runs"
     run_files = []
     if runs_dir.is_dir():
-        for pattern in ("*/timing.json", "*/score_p6*.json", "*/llm/*/score_p6*.json"):
+        for pattern in ("*/timing.json", "*/score_p*.json", "*/llm/*/score_p*.json"):
             for p in runs_dir.glob(pattern):
                 run_files.append(_stat_sig(p))
         run_files.sort()
@@ -1592,7 +1592,12 @@ def _full_run_sig(folder, col_file):
 
 
 def _eval_full_session_entry(sid, live):
-    """Read-only evaluation of one full session/collection run under uploads/<sid>/, using mtime cache."""
+    """Read-only evaluation of one full session/collection run under uploads/<sid>/, using mtime cache.
+
+    Returns a list of (run_row, raw_human) entries, one per prompt that has answers in the session: the run's own
+    prompt first (run_id "full:<sid>:<n>"), then the P5 baseline scored alongside it and any other P6-family version
+    cached on the session's model (run_id "full:<sid>:<n>:<prompt_id>", "companion": true, no timing of its own).
+    None when the session has no run."""
     folder = config.UPLOADS / sid
     sj = _session_json(sid) or {}
     if _is_soft_deleted(sj):
@@ -1642,6 +1647,7 @@ def _eval_full_session_entry(sid, live):
     providers = list(rec_providers)
     models = [default_model] if default_model else []
     mixed = rec_mixed or len(providers) > 1
+    extras = []
 
     with config.pinned(so.session_paths(sid)):
         videos_list = list(ingest.load_inputs()[0])
@@ -1667,6 +1673,7 @@ def _eval_full_session_entry(sid, live):
                     }
                     raw_human = so.human_baseline(sid)
                 pt = ev.get("pipeline_timing")
+                extras = _companion_variants(ev, prompt_id, videos_list, locked=True)
             except (KeyError, ValueError, OSError, so.ScoreOnlyError) as err:
                 scored = scored or 0
                 why = str(err)
@@ -1680,6 +1687,7 @@ def _eval_full_session_entry(sid, live):
                     scored = 0
             why = "ground truth not locked"
             pt = evaluate.pipeline_timing(videos_list, [])
+            extras = _companion_variants(None, prompt_id, videos_list, locked=False)
 
     wall_s = _elapsed_s(rec.get("started_at"), rec.get("finished_at"))
     e2e_total = ((pt or {}).get("end_to_end") or {}).get("total_s")
@@ -1727,10 +1735,86 @@ def _eval_full_session_entry(sid, live):
         "why": why,
         **camp,
     }
-    entry = (run_row, raw_human)
+    entries = [(run_row, raw_human)]
+    for x in extras:
+        x_metrics = _run_metrics_payload(x["raw_metrics"])
+        x_human = raw_human if x["raw_metrics"] else None
+        entries.append((dict(
+            run_row,
+            run_id=f"{run_row['run_id']}:{x['prompt_id']}",
+            companion=True,
+            prompt_id=x["prompt_id"],
+            provider=x["provider"],
+            model=x["model"],
+            mixed=False,
+            providers=[x["provider"]] if x["provider"] else [],
+            models=[x["model"]] if x["model"] else [],
+            status="done" if x["scored"] >= (videos_total or 0) else "partial",
+            stop_reason=None,
+            duration_s=None,
+            mean_per_video_s=None,
+            timing=None,
+            videos_scored=x["scored"],
+            metrics=x_metrics,
+            human=_aggregate_human([x_human], x_metrics["metric_source"] if x_metrics else None) if x_human else None,
+            why=x["why"],
+        ), x_human))
     if not is_live:
-        _cache_put(cache_key, sig, entry)
-    return entry
+        _cache_put(cache_key, sig, entries)
+    return entries
+
+
+def _companion_variants(ev, run_prompt, videos, locked):
+    """The other prompts with answers in the pinned session, besides the run's own: the P5 baseline (read from the
+    run prompt's evaluation `ev`, it is scored next to every run) and each other P6-family version cached on the
+    session's model. [{prompt_id, scored, raw_metrics, why, provider, model}]. Read only, never calls a model."""
+    llm = config.llm_choice()
+    out = []
+    if locked and ev is not None:
+        p5_scored = sum(1 for r in ev["videos"] if r.get("p5_final") is not None)
+        if p5_scored:
+            out.append(_variant_from_eval(ev, pv.BASELINE, p5_scored, "P5 text-only, after rule guard",
+                                          "P5 text-only", llm))
+    else:
+        p5_scored = sum(pipeline.load(v, pv.stage(pv.BASELINE)) is not None for v in videos)
+        if p5_scored:
+            out.append({"prompt_id": pv.BASELINE, "scored": p5_scored, "raw_metrics": None,
+                        "why": "ground truth not locked", "provider": llm["provider"], "model": llm["model"]})
+    for v in pv.listing()["versions"]:
+        pid = v["id"]
+        if pid in (pv.BASELINE, run_prompt):
+            continue
+        n = sum(pipeline._exists(vid, pv.stage(pid)) for vid in videos)
+        if not n:
+            continue
+        if not locked:
+            out.append({"prompt_id": pid, "scored": n, "raw_metrics": None, "why": "ground truth not locked",
+                        "provider": llm["provider"], "model": llm["model"]})
+            continue
+        try:
+            ev2 = evaluate.run(run_missing=False, prompt_id=pid)
+        except (KeyError, ValueError, OSError) as err:
+            out.append({"prompt_id": pid, "scored": n, "raw_metrics": None, "why": str(err),
+                        "provider": llm["provider"], "model": llm["model"]})
+            continue
+        out.append(_variant_from_eval(ev2, pid, ev2["prompt_info"]["scored"], "P6 multimodal, after rule guard",
+                                      "P6 multimodal", llm))
+    return out
+
+
+def _variant_from_eval(ev, pid, scored, va_key, clf_key, llm):
+    va = ev["verdict_accuracy"][va_key]
+    clf = ev["classification"]
+    exp_scale = clf["expected_verdict"]["all"][clf_key]
+    cac_out = clf["cac_outcome"]["all"][clf_key]
+    raw = why = None
+    if scored == 0 or (exp_scale["n"] == 0 and cac_out["n"] == 0):
+        why = "no videos scored" if scored == 0 else "no answered video has ground truth"
+    else:
+        raw = {"expected_verdict": {"correct": va["correct"], "n": va["n"], "accuracy": va["accuracy"]},
+               "expected_scale": exp_scale, "cac_outcome": cac_out}
+    return {"prompt_id": pid, "scored": scored, "raw_metrics": raw, "why": why,
+            "provider": llm["provider"], "model": llm["model"]}
 
 
 def _eval_score_only_entry(job, job_file, sid, ent, live):
@@ -1894,9 +1978,9 @@ def all_evaluations(campaign=None, collection_id=None, prompt_id=None, model=Non
         for d in sorted(config.UPLOADS.iterdir()):
             if not (d.is_dir() and config.DATASET_ID_RE.match(d.name)):
                 continue
-            entry = _eval_full_session_entry(d.name, live)
-            if entry is not None:
-                all_entries.append(entry)
+            entries = _eval_full_session_entry(d.name, live)
+            if entries:
+                all_entries.extend(entries)
 
     broot = bulk_root()
     if broot.is_dir():
