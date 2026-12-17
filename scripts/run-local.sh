@@ -24,8 +24,11 @@ check_port "$PARTGRAM_DB_PORT" "Postgres" PARTGRAM_DB_PORT
 check_port "$PARTGRAM_S3_PORT" "S3" PARTGRAM_S3_PORT
 
 # Docker's disk grows on the Mac's own disk; a full disk would stop Postgres in the middle of a write.
+# The first run copies everything, so it needs more room than a normal start.
+if [[ -f "$PARTGRAM_STATE_DIR/import-verified" ]]; then min_gb=1; else min_gb=4; fi
+min_gb="${PARTGRAM_MIN_FREE_GB:-$min_gb}"
 free_gb="$(df -g "$HOME" | awk 'NR==2 {print $4}')"
-(( free_gb >= ${PARTGRAM_MIN_FREE_GB:-4} )) || die "only ${free_gb} GB free on this Mac; free some space first"
+(( free_gb >= min_gb )) || die "only ${free_gb} GB free on this Mac (needs ${min_gb}); free some space first"
 
 # --- secrets: only missing keys are appended, existing lines are never touched
 umask 077

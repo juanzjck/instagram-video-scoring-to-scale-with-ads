@@ -1,6 +1,6 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-12-17T04:12:32.737552+00:00*
+*Last updated: 2026-12-17T04:23:41.587240+00:00*
 
 ## Summary
 
@@ -36,12 +36,13 @@
 | **FEAT-022** | feature | P2 | Redesign /reports Admin Screen for Visual Hierarchy, Scannability & Usability | `completed` | sprint-12 | 5 criteria |
 | **FEAT-023** | feature | P2 | Add Mean Run Duration and Human Review Time to #/reports All-Runs Dashboard | `completed` | sprint-12 | 5 criteria |
 | **CHORE-001** | chore | P0 | Encrypted, verified backup of uploads/ on the external drive | `in_sprint` | sprint-13 | 5 criteria |
-| **FEAT-024** | feature | P1 | Local Docker stack (Postgres, mock S3, app) started by /run-local | `in_sprint` | sprint-13 | 5 criteria |
-| **FEAT-025** | feature | P1 | Storage layer: users and session data in Postgres, media in S3 | `in_sprint` | sprint-13 | 5 criteria |
-| **CHORE-002** | chore | P1 | Import existing sessions and users, then verify every file | `in_sprint` | sprint-13 | 4 criteria |
-| **SEC-001** | security | P1 | Replace the hard-coded default JWT secret | `in_sprint` | sprint-13 | 3 criteria |
+| **FEAT-024** | feature | P1 | Local Docker stack (Postgres, mock S3, app) started by /run-local | `completed` | sprint-13 | 5 criteria |
+| **FEAT-025** | feature | P1 | Storage layer: users and session data in Postgres, media in S3 | `completed` | sprint-13 | 5 criteria |
+| **CHORE-002** | chore | P1 | Import existing sessions and users, then verify every file | `completed` | sprint-13 | 4 criteria |
+| **SEC-001** | security | P1 | Replace the hard-coded default JWT secret | `completed` | sprint-13 | 3 criteria |
 | **CHORE-003** | chore | P2 | Cutover: password document on the Desktop, then remove uploads/ from the Mac | `in_sprint` | sprint-13 | 4 criteria |
 | **SEC-002** | security | P1 | Deleted or demoted users keep access until their token expires | `ready_for_sprint` | - | 2 criteria |
+| **SEC-003** | security | P1 | GET /api/auth/users lists every account without login | `ready_for_sprint` | - | 1 criteria |
 
 ## Ticket Details
 
@@ -1027,7 +1028,7 @@
 ### FEAT-024: Local Docker stack (Postgres, mock S3, app) started by /run-local
 - **Type:** feature
 - **Priority:** P1
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-13
 - **Description:** One Claude command starts Postgres 16, an S3-compatible store (MinIO) and the FastAPI app, imports data on first run, waits for health and prints the URL. Ports 5434, 9000/9001 and 8080 avoid the other PartGram containers.
 - **Affected:** app/recap.py, app/genmedia.py, .claude/commands/run-local.md
@@ -1058,7 +1059,7 @@
 ### FEAT-025: Storage layer: users and session data in Postgres, media in S3
 - **Type:** feature
 - **Priority:** P1
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-13
 - **Description:** Users are read and written directly in Postgres. Sessions, runs, scores, jobs, collections, decisions, logs and report data go to Postgres; clips, frames, audio and recaps to S3, each unique file once by SHA-256. The app keeps a working folder, because ffmpeg and Whisper need files.
 - **Affected:** app/auth.py, app/main.py, app/media.py, app/config.py
@@ -1087,7 +1088,7 @@
 ### CHORE-002: Import existing sessions and users, then verify every file
 - **Type:** chore
 - **Priority:** P1
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-13
 - **Description:** Import all ~400 sessions, shared folders and the user accounts into Postgres/S3. Managing users in the database was requested by the user.
 - **Affected:** uploads/ (read only), data/users.json (read only)
@@ -1115,7 +1116,7 @@
 ### SEC-001: Replace the hard-coded default JWT secret
 - **Type:** security
 - **Priority:** P1
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-13
 - **Description:** app/auth.py falls back to a JWT secret written in the source when JWT_SECRET is not set.
 - **Affected:** app/auth.py
@@ -1202,5 +1203,35 @@
 
 #### Test Plan
 - Regression test: delete the user, then call an authenticated endpoint
+
+---
+
+### SEC-003: GET /api/auth/users lists every account without login
+- **Type:** security
+- **Priority:** P1
+- **Status:** `ready_for_sprint`
+- **Sprint:** Unassigned
+- **Description:** The route was made for the old demo role switcher, but returns auth.load_users(): id, email, name, role and brand of every real account, without a token. No password hashes. Found by QA in sprint-13; existing behaviour. Only reachable from this Mac today; must be fixed before any deployment.
+- **Affected:** app/main.py
+- **Related:** SEC-001, SEC-002
+
+#### Bug Report
+- **Severity:** high
+- **Expected:** 401
+- **Actual:** 200 with the details of every account
+- **Steps to reproduce:**
+  1. curl http://127.0.0.1:8080/api/auth/users without a token
+
+#### Deliberation Summary
+- **Dev 1 (Architecture & Strategy):** app/main.py list_auth_users: require admin, or remove the route (app.js has no reference to it).
+- **Dev 2 (Invariants & Edge Cases):** tests/test_auth_rbac_offline.py::test_auth_users_seed_list calls it without a token and must change.
+- **QA (Testability & Acceptance):** No token: 401. Brand token: 403.
+- **Agreed Technical Strategy:** Remove the unused route or protect it with auth.require_admin.
+
+#### Acceptance Criteria
+- [ ] No account data is returned without an admin login
+
+#### Test Plan
+- Regression test for no token and brand token
 
 ---

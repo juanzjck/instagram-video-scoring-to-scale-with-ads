@@ -5,7 +5,7 @@
   "status": "in_progress",
   "branch": "sprint/sprint-13",
   "created_at": "2026-12-17T03:39:14.164214+00:00",
-  "updated_at": "2026-12-17T04:12:32.658637+00:00",
+  "updated_at": "2026-12-17T04:24:03.030855+00:00",
   "features": [
     "CHORE-001",
     "FEAT-024",
@@ -42,7 +42,7 @@
       "title": "Compose stack, image and secrets",
       "description": "Confirm an S3 image; Postgres, S3 and app services; generated secrets; Linux fonts and voice.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "compose.yaml",
         "Dockerfile",
@@ -67,7 +67,7 @@
       "title": "Random JWT secret, no public default in Docker",
       "description": "Generate the secret and fail fast when it is missing.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/auth.py",
         "tests/test_jwt_secret_offline.py"
@@ -89,7 +89,7 @@
       "title": "Schema and storage module",
       "description": "Tables, views, content-addressed objects, restore and change sync.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/store.py",
         "app/main.py",
@@ -115,7 +115,7 @@
       "title": "Users in Postgres",
       "description": "load_users / save_users use Postgres when configured; no seed fallback on failure.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "app/auth.py",
         "tests/test_store_offline.py"
@@ -139,7 +139,7 @@
       "title": "Import and independent verify commands",
       "description": "Read-only import of uploads/ and users; verify reads back from both stores.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "scripts/storage.py"
       ],
@@ -164,7 +164,7 @@
       "title": "/run-local command",
       "description": "Start, first-run import, health wait, URL; matching stop command and docs.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "qa_passed",
       "target_files": [
         "scripts/run-local.sh",
         ".claude/commands/run-local.md",
@@ -191,7 +191,7 @@
       "title": "QA: full suite and live smoke test",
       "description": "Offline suite, then PAKA and one XTB session in the Docker app: clip, frames, report, login.",
       "assigned_role": "qa",
-      "status": "pending",
+      "status": "qa_passed",
       "target_files": [
         "tests/"
       ],
@@ -214,7 +214,7 @@
       "title": "Password document on the Desktop",
       "description": "One owner-only document with the archive, Postgres and MinIO passwords, outside the repo.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "pending",
+      "status": "dev_complete",
       "target_files": [],
       "dependencies": [
         "TASK-13-08"
@@ -251,15 +251,34 @@
     }
   ],
   "qa_results": {
-    "verdict": null,
-    "pytest_summary": "",
-    "invariants_checked": [],
-    "bugs": []
+    "verdict": "PASS",
+    "pytest_summary": "655 passed, 3 skipped, 3 xfailed; live store tests 3 passed; import verified: 167,262 files, 5 users, 0 differences",
+    "invariants_checked": [
+      "P5 template and flatten.py unchanged",
+      "Blank is not zero",
+      "Rule guard active",
+      "Ground truth bytes and lock preserved"
+    ],
+    "bugs": [
+      {
+        "id": "SEC-003",
+        "severity": "high",
+        "description": "Pre-existing: GET /api/auth/users is public",
+        "ticket": "SEC-003"
+      },
+      {
+        "id": "SEC-002",
+        "severity": "high",
+        "description": "Pre-existing: deleted users keep access until token expiry",
+        "ticket": "SEC-002"
+      }
+    ]
   },
   "deployment": {
-    "needed": false,
-    "deployed": false,
-    "endpoint_checked": "",
-    "status": "pending"
+    "needed": true,
+    "deployed": true,
+    "endpoint_checked": "http://127.0.0.1:8080/healthz",
+    "status": "healthy",
+    "timestamp": "2026-12-17T04:24:03.030457+00:00"
   }
 }

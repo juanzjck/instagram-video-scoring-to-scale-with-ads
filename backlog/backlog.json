@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-17T04:12:32.737552+00:00",
+  "updated_at": "2026-12-17T04:23:41.587240+00:00",
   "features": [
     {
       "id": "FEAT-001",
@@ -1204,9 +1204,9 @@
       "priority": "P1",
       "title": "Local Docker stack (Postgres, mock S3, app) started by /run-local",
       "description": "One Claude command starts Postgres 16, an S3-compatible store (MinIO) and the FastAPI app, imports data on first run, waits for health and prints the URL. Ports 5434, 9000/9001 and 8080 avoid the other PartGram containers.",
-      "status": "in_sprint",
+      "status": "completed",
       "created_at": "2026-12-17T03:39:14.153206+00:00",
-      "updated_at": "2026-12-17T03:39:14.166516+00:00",
+      "updated_at": "2026-12-17T04:23:41.304714+00:00",
       "deliberation": {
         "dev1_perspective": "compose.yaml, Dockerfile, scripts/run-local.sh and .claude/commands/run-local.md. App runs at the same absolute path as the repo, since saved data can hold file:// URLs. Database and object data live in a Mac folder outside the repo, not in a Docker volume.",
         "dev2_perspective": "Generated secrets in a gitignored env file; .env never copied into the image. Recap fonts and the `say` voice are macOS-only and need Linux replacements. The Mac's Claude Code login is not available in the container (API key or setup-token).",
@@ -1241,9 +1241,9 @@
       "priority": "P1",
       "title": "Storage layer: users and session data in Postgres, media in S3",
       "description": "Users are read and written directly in Postgres. Sessions, runs, scores, jobs, collections, decisions, logs and report data go to Postgres; clips, frames, audio and recaps to S3, each unique file once by SHA-256. The app keeps a working folder, because ffmpeg and Whisper need files.",
-      "status": "in_sprint",
+      "status": "completed",
       "created_at": "2026-12-17T03:39:14.155417+00:00",
-      "updated_at": "2026-12-17T03:39:14.168613+00:00",
+      "updated_at": "2026-12-17T04:23:41.402331+00:00",
       "deliberation": {
         "dev1_perspective": "New app/store.py: schema, content-addressed objects, restore on start, change sync with retry, flush on shutdown, SQL views for sessions, scores, jobs and decisions. Without DATABASE_URL the app behaves as today.",
         "dev2_perspective": "P5 baseline untouched, blank is not zero, ground-truth bytes and lock preserved. Keep raw bytes next to JSONB. Never fall back to seed users when the database fails. Unlink hard-linked frames/audio before ffmpeg overwrites them. Purging trash also removes unreferenced objects.",
@@ -1280,9 +1280,9 @@
       "priority": "P1",
       "title": "Import existing sessions and users, then verify every file",
       "description": "Import all ~400 sessions, shared folders and the user accounts into Postgres/S3. Managing users in the database was requested by the user.",
-      "status": "in_sprint",
+      "status": "completed",
       "created_at": "2026-12-17T03:39:14.157166+00:00",
-      "updated_at": "2026-12-17T03:39:14.170800+00:00",
+      "updated_at": "2026-12-17T04:23:41.493499+00:00",
       "deliberation": {
         "dev1_perspective": "Run from the host: reading 167k files through a Docker mount is slow. Hash, upload unique media (about 310 MB, estimated by name and size), bulk load rows.",
         "dev2_perspective": "data/users.json is only read, never edited, moved or committed. Import refuses to overwrite a database that already has data.",
@@ -1318,9 +1318,9 @@
       "priority": "P1",
       "title": "Replace the hard-coded default JWT secret",
       "description": "app/auth.py falls back to a JWT secret written in the source when JWT_SECRET is not set.",
-      "status": "in_sprint",
+      "status": "completed",
       "created_at": "2026-12-17T03:39:14.159608+00:00",
-      "updated_at": "2026-12-17T03:39:14.172568+00:00",
+      "updated_at": "2026-12-17T04:23:41.586881+00:00",
       "deliberation": {
         "dev1_perspective": "Root cause: hard-coded default in os.environ.get. /run-local generates a random JWT_SECRET.",
         "dev2_perspective": "Changing the secret signs everyone out and invalidates existing blind review links.",
@@ -1425,6 +1425,45 @@
       },
       "affected": [
         "app/auth.py"
+      ]
+    },
+    {
+      "id": "SEC-003",
+      "type": "security",
+      "priority": "P1",
+      "title": "GET /api/auth/users lists every account without login",
+      "description": "The route was made for the old demo role switcher, but returns auth.load_users(): id, email, name, role and brand of every real account, without a token. No password hashes. Found by QA in sprint-13; existing behaviour. Only reachable from this Mac today; must be fixed before any deployment.",
+      "status": "ready_for_sprint",
+      "created_at": "2026-12-17T04:23:40.443539+00:00",
+      "updated_at": "2026-12-17T04:23:40.443539+00:00",
+      "deliberation": {
+        "dev1_perspective": "app/main.py list_auth_users: require admin, or remove the route (app.js has no reference to it).",
+        "dev2_perspective": "tests/test_auth_rbac_offline.py::test_auth_users_seed_list calls it without a token and must change.",
+        "qa_perspective": "No token: 401. Brand token: 403.",
+        "agreed_strategy": "Remove the unused route or protect it with auth.require_admin."
+      },
+      "acceptance_criteria": [
+        "No account data is returned without an admin login"
+      ],
+      "test_plan": [
+        "Regression test for no token and brand token"
+      ],
+      "open_questions": [],
+      "sprint_id": null,
+      "bug": {
+        "severity": "high",
+        "repro_steps": [
+          "curl http://127.0.0.1:8080/api/auth/users without a token"
+        ],
+        "expected": "401",
+        "actual": "200 with the details of every account"
+      },
+      "affected": [
+        "app/main.py"
+      ],
+      "related": [
+        "SEC-001",
+        "SEC-002"
       ]
     }
   ]
