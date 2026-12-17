@@ -16,7 +16,7 @@ import time
 from datetime import datetime, timezone
 
 from . import flatten as fl
-from . import config, fetch, guard, ingest, media, scoring, vision
+from . import auth, config, fetch, guard, ingest, media, scoring, vision
 from . import prompt_versions as pv
 from .config import NA
 from .ingest import num, val
@@ -310,7 +310,7 @@ def _frame_url(video_id, file):
         return None
     p = config.RUNS / video_id / "frames" / file
     v = int(p.stat().st_mtime) if p.exists() else 0
-    return f"/artifacts/{video_id}/frames/{file}?v={v}"
+    return auth.sign_media_url(f"/artifacts/{video_id}/frames/{file}?v={v}", config.DATASET_ID)
 
 
 def card(video_id, prompt_id=None):
@@ -339,8 +339,10 @@ def card(video_id, prompt_id=None):
         "creator": row.get("handle"),
         "hours_since_post": num(row.get("hours_since_post")),
         # ?v= so the browser does not replay a cached clip after the URL changes
-        "video_url": f"/api/videos/{video_id}/clip?v={int(clip.stat().st_mtime)}" if clip else None,
-        "captions_url": f"/api/videos/{video_id}/captions.vtt" if pre.get("transcript") else None,
+        "video_url": auth.sign_media_url(f"/api/videos/{video_id}/clip?v={int(clip.stat().st_mtime)}", config.DATASET_ID)
+                     if clip else None,
+        "captions_url": auth.sign_media_url(f"/api/videos/{video_id}/captions.vtt", config.DATASET_ID)
+                        if pre.get("transcript") else None,
         "media_source": pre.get("source"),
         "duration_s": pre.get("duration_s"),
         "language": pre.get("language"),

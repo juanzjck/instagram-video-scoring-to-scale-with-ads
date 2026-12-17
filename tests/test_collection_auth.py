@@ -10,13 +10,14 @@ from fastapi.testclient import TestClient
 from app import auth, collection, config
 from app.auth import Role, User
 from app.main import app
+from tests.conftest import login_headers
 from tests.test_claude_code import SRC, uploads  # noqa: F401
 
 
 def _client(user: User | None) -> TestClient:
     if user is None:
         return TestClient(app)
-    return TestClient(app, headers={"Authorization": f"Bearer {auth.create_access_token(user)}"})
+    return TestClient(app, headers=login_headers(user))
 
 
 def _uploads_digest():

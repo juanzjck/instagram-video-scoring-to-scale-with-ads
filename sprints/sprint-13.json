@@ -2,10 +2,10 @@
   "sprint_id": "sprint-13",
   "title": "Local data migration: Postgres, mock S3 and Docker",
   "goal": "Back up uploads/ encrypted on the external drive, run the app locally on Postgres and S3 through /run-local, verify every imported file, and remove the Mac originals only after the user confirms.",
-  "status": "in_progress",
+  "status": "qa_review",
   "branch": "sprint/sprint-13",
   "created_at": "2026-12-17T03:39:14.164214+00:00",
-  "updated_at": "2026-12-17T07:52:23.788369+00:00",
+  "updated_at": "2026-12-17T16:18:29.683495+00:00",
   "features": [
     "CHORE-001",
     "FEAT-024",
@@ -234,7 +234,7 @@
       "title": "USER CONFIRMATION REQUIRED: remove uploads/ from the Mac",
       "description": "Run only after the user tested the app and archive and explicitly says yes. Verify again first.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "pending",
+      "status": "dev_complete",
       "target_files": [],
       "dependencies": [
         "TASK-13-09"

@@ -23,6 +23,7 @@ from app.auth import Role, User
 from app import prompt_versions as pv
 from app import score_only as so
 from app.main import _lifespan, app
+from tests.conftest import login_headers
 
 ROOT = Path(__file__).resolve().parent.parent
 S1 = "20260404-000000-000001"
@@ -314,7 +315,7 @@ def real_auth():
 def _client(user=None):
     if user is None:
         return TestClient(app)
-    return TestClient(app, headers={"Authorization": f"Bearer {auth.create_access_token(user)}"})
+    return TestClient(app, headers=login_headers(user))
 
 
 def _tree(folder):

@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from app import auth, config, dataset, ingest, llm, report
 from app.auth import Role, User
 from app.main import app
+from tests.conftest import login_headers
 from scripts import report_runs
 from tests.test_claude_code import _csv
 from tests.test_prompt_evidence import CHOICE, VIDEOS, _session
@@ -44,8 +45,7 @@ def real_auth():
 def _client(user=None) -> TestClient:
     if user is None:
         return TestClient(app)
-    token = auth.create_access_token(user)
-    return TestClient(app, headers={"Authorization": f"Bearer {token}"})
+    return TestClient(app, headers=login_headers(user))
 
 
 def _snapshot(root: Path):

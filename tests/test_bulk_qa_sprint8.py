@@ -90,10 +90,7 @@ def test_non_admin_status_hides_other_sessions_of_a_bulk_job(env, real_auth):
         assert st["running"] is True and st["kind"] == "bulk"
         assert set(st["bulk"]) == {"job_id", "mode", "status", "runs_total", "runs_done"}
         assert st["videos"] == {} and st["session_id"] is None
-        anon = _client(None).get("/api/pipeline/status")          # no token: allowed (pre-existing), trimmed too
-        assert anon.status_code == 200
-        assert set(anon.json()["bulk"]) == {"job_id", "mode", "status", "runs_total", "runs_done"}
-        assert anon.json()["videos"] == {} and anon.json()["session_id"] is None
+        assert _client(None).get("/api/pipeline/status").status_code == 401          # needs a login (SEC-005)
     finally:
         env.msgs.gate.set()
         jobs.wait_bulk(10)

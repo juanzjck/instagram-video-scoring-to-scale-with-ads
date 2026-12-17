@@ -1,5 +1,5 @@
 """QA sprint-6 (FEAT-012 / FEAT-014) gap tests: the real (unmocked) blind card through the tester route, the tester
-frame route against path traversal, and two strict xfails documenting access bugs found in review.
+frame route against path traversal, and a strict xfail documenting a bug found in review.
 
 Users live in the isolated users file (conftest isolate_users_file) or are injected; never data/users.json.
 No key or network."""
@@ -78,10 +78,6 @@ def test_tester_frame_route_serves_only_frames(uploads, as_user, users):        
         assert b"SCALE" not in r.content
 
 
-@pytest.mark.xfail(strict=True, reason="BUG: deleting a tester account does not revoke access. "
-                   "auth.get_current_user_optional falls back to the token's claims when the user is no longer in "
-                   "users.json, and the session keeps the assignment, so the deleted tester's unexpired JWT (7 days) "
-                   "still reads and writes the assigned session")
 def test_deleted_tester_token_loses_access(uploads):                                # noqa: F811
     _real_auth([auth.UserInDB(**u.model_dump(), password_hash="salt:x") for u in (ADMIN, TESTER)])
     dataset.assign(SRC, TESTER.id, ADMIN.id)

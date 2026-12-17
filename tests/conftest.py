@@ -42,6 +42,15 @@ def brand_user_adidas() -> User:
     return User(id="user_adidas", email="brand@adidas.la", name="Adidas Brand", role=Role.BRAND, brand_name="Adidas")
 
 
+def login_headers(user: User) -> dict[str, str]:
+    """The Authorization header of `user`. A token counts only while its account exists (SEC-002), so the account is
+    added to the test's temp users file when it is missing."""
+    users = auth.load_users()
+    if user.id not in {u.id for u in users}:
+        auth.save_users(users + [auth.UserInDB(**user.model_dump(), password_hash="salt:x")])
+    return {"Authorization": f"Bearer {auth.create_access_token(user)}"}
+
+
 @pytest.fixture
 def admin_token(admin_user: User) -> str:
     return auth.create_access_token(admin_user)

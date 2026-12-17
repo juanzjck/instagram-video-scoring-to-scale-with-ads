@@ -25,7 +25,7 @@ from pathlib import PurePath
 
 import pandas as pd
 
-from . import config, flatten, ingest, jobs, llm, media, pipeline, store
+from . import auth, config, flatten, ingest, jobs, llm, media, pipeline, store
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")     # video ids become folder names
 MAX_FILE_BYTES = 20 * 1024 * 1024
@@ -801,10 +801,11 @@ def _video_info(row):
 
 
 def _viewer(vid, row):
-    """What the video viewer needs: a link the browser can open (file:// URLs cannot), the clip, the info."""
+    """What the video viewer needs: a link the browser can open (file:// URLs cannot), the clip's signed link, the info."""
     url = ingest.video_url(vid) or ""
     return {"url": url if url.startswith(("http://", "https://")) else None,
-            "clip": ingest.clip_path(vid) is not None, "info": _video_info(row)}
+            "clip": auth.sign_media_url(f"/api/videos/{vid}/clip", config.DATASET_ID)
+                    if ingest.clip_path(vid) is not None else None, "info": _video_info(row)}
 
 
 def ground_truth():
