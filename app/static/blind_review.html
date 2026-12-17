@@ -4,48 +4,80 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>PartGram — Blind Manual Review</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v=28">
   <style>
-    .blind-banner { background: #fef3c7; color: #92400e; border: 1px solid #fde68a; border-radius: 8px; padding: 10px 16px; margin-bottom: 16px; font-size: 13px; font-weight: 500; display: flex; align-items: center; justify-content: space-between; }
-    .timer-badge { background: #e0f2fe; color: #0369a1; padding: 4px 10px; border-radius: 6px; font-weight: 600; font-size: 13px; }
-    .verdict-actions { display: flex; gap: 12px; margin-top: 14px; }
-    .verdict-actions button { flex: 1; padding: 10px 16px; font-size: 14px; font-weight: 600; border-radius: 8px; cursor: pointer; border: none; }
-    .btn-scale { background: #16a34a; color: white; }
-    .btn-scale:hover { background: #15803d; }
-    .btn-dscale { background: #dc2626; color: white; }
-    .btn-dscale:hover { background: #b91c1c; }
-    .btn-defer { background: #f59e0b; color: white; }
-    .btn-defer:hover { background: #d97706; }
-    .video-item { padding: 10px 14px; border-radius: 8px; border: 1px solid var(--border); margin-bottom: 8px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; }
-    .video-item.active { background: #eff6ff; border-color: #3b82f6; font-weight: 600; }
-    .video-item.decided { border-left: 4px solid #16a34a; }
+    .topbar { justify-content: space-between; gap: 8px 24px; }
+    .portal { font-size: 18px; font-weight: 700; color: var(--heading); }
+    .portal small { font-size: 12px; font-weight: 500; color: var(--body); margin-left: 8px; }
+    .who { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; min-width: 0; overflow-wrap: anywhere; }
+    .timer-badge { background: var(--icon-bg); color: var(--heading); padding: 4px 10px; border-radius: 6px; font-weight: 600; font-size: 13px; font-variant-numeric: tabular-nums; }
+    .layout { grid-template-columns: 300px minmax(0, 1fr); }
+    .blind-banner { background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn); border-radius: 8px; padding: 10px 16px; margin-bottom: 16px; font-size: 13px; font-weight: 500; display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; justify-content: space-between; overflow-wrap: anywhere; }
+    .video-item { width: 100%; min-height: 44px; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--muted); background: var(--bg-card); color: var(--body); margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left; overflow-wrap: anywhere; }
+    .video-item:hover { background: var(--bg-mint); }
+    .video-item.decided { border-left: 4px solid var(--accent-text); }
+    .video-item.active { background: var(--bg-mint); color: var(--heading); border-color: var(--accent-text); box-shadow: inset 0 0 0 1px var(--accent-text); font-weight: 600; }
+    .err { color: var(--danger); }
+    .card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 16px; margin-bottom: 16px; }
+    .card-head h2, .done h2 { font-size: 20px; scroll-margin-top: 120px; }
+    .card-head span { font-size: 13px; }
+    #card-panel { overflow-wrap: anywhere; }
+    #card-panel video { max-height: 420px; margin-bottom: 16px; }
+    .no-clip { font-style: italic; }
+    .block { margin-bottom: 16px; }
+    .block p { margin: 4px 0 0; }
+    .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin-top: 8px; }
+    .metrics > div { background: var(--bg-card); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border); }
+    .decide { margin-top: 20px; border-top: 1px solid var(--border); padding-top: 16px; }
+    .decide label { font-weight: 600; display: block; margin-bottom: 6px; }
+    #review-note { display: block; width: 100%; border-radius: 6px; border: 1px solid var(--muted); background: var(--bg-card); color: var(--heading); padding: 8px; font: inherit; }
+    #review-note::placeholder { color: var(--muted); opacity: 1; }
+    /* one shape, size and weight for the three answers; only the hue differs, so none looks like the expected one */
+    .verdict-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+    .verdict-actions button { margin: 0; min-height: 48px; padding: 10px 16px; font-size: 14px; font-weight: 600; border-radius: 8px; border-width: 2px; border-style: solid; }
+    .btn-scale { background: var(--accent-text); color: var(--bg-card); border-color: var(--accent-text); }
+    .btn-scale:hover { background: var(--bg-card); color: var(--accent-text); }
+    .btn-dscale { background: var(--danger); color: var(--bg-card); border-color: var(--danger); }
+    .btn-dscale:hover { background: var(--bg-card); color: var(--danger); }
+    .btn-defer { background: var(--warn); color: var(--bg-card); border-color: var(--warn); }
+    .btn-defer:hover { background: var(--bg-card); color: var(--warn); }
+    .done { text-align: center; padding: 40px 20px; }
+    .done h2 { color: var(--accent-text); }
+    @media (max-width: 700px) {
+      .topbar { padding: 10px 12px; }
+      .layout { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 12px; }
+      .sidebar { position: static; }
+      #video-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; }
+      .video-item { margin: 0; }
+      .verdict-actions { grid-template-columns: minmax(0, 1fr); }
+    }
   </style>
 </head>
 <body>
-  <div class="topbar">
-    <div style="font-size: 18px; font-weight: 700; color: var(--heading);">PartGram <span style="font-size: 12px; font-weight: 500; color: var(--body); margin-left: 8px;">Blind Review Portal</span></div>
-    <div style="display: flex; gap: 12px; align-items: center;">
+  <header class="topbar">
+    <div class="portal">PartGram <small>Blind Review Portal</small></div>
+    <div class="who">
       <span class="timer-badge" id="timer-display">Deciding: 0s</span>
       <span id="reviewer-badge" class="badge">Reviewer</span>
     </div>
-  </div>
+  </header>
 
-  <div class="layout" style="display: flex; gap: 20px; padding: 20px; max-width: 1400px; margin: 0 auto;">
-    <div class="sidebar" style="width: 300px; flex-shrink: 0;">
-      <h3 style="margin-top: 0; font-size: 15px; color: var(--heading);">Videos Queue</h3>
+  <div class="layout">
+    <nav class="sidebar" aria-labelledby="queue-title">
+      <h3 id="queue-title">Videos Queue</h3>
       <div id="video-list">Loading queue...</div>
-    </div>
+    </nav>
 
-    <div class="main-content" style="flex: 1; min-width: 0;">
+    <main>
       <div class="blind-banner">
-        <span>🛡️ <b>Strict Blind Review:</b> AI verdicts, prompt versions, and model scores are withheld to preserve unbiased human judgment.</span>
-        <span id="session-tag" style="font-size: 12px; color: #78350f;"></span>
+        <span><span aria-hidden="true">🛡️</span> <b>Strict Blind Review:</b> AI verdicts, prompt versions, and model scores are withheld to preserve unbiased human judgment.</span>
+        <span id="session-tag"></span>
       </div>
 
       <div id="card-panel" class="panel">
-        <p style="color: var(--body);">Select a video from the queue to review.</p>
+        <p>Select a video from the queue to review.</p>
       </div>
-    </div>
+    </main>
   </div>
 
   <script>
@@ -53,6 +85,9 @@
     let state = { videos: [], currentVideoId: null, card: null, startTime: null, timerId: null };
 
     function esc(s) { return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
+    // blank is not zero: a missing number says so, a real 0 shows 0
+    const num = (v) => v == null || v === "" ? "not available" : esc(v.toLocaleString());
+    const NO_CLIP = '<p class="no-clip">No video clip available.</p>';
 
     async function init() {
       try {
@@ -66,24 +101,37 @@
         const firstUndecided = state.videos.find(v => !v.decided) || state.videos[0];
         if (firstUndecided) selectVideo(firstUndecided.video_id);
       } catch (err) {
-        document.getElementById("video-list").innerHTML = `<p style="color: red;">${esc(err.message)}</p>`;
+        document.getElementById("video-list").innerHTML = `<p class="err" role="alert">${esc(err.message)}</p>`;
       }
     }
 
     function renderList() {
       const container = document.getElementById("video-list");
+      const focused = document.activeElement?.dataset?.videoId;
       container.innerHTML = state.videos.map(v => `
-        <div class="video-item ${v.video_id === state.currentVideoId ? 'active' : ''} ${v.decided ? 'decided' : ''}" data-video-id="${esc(v.video_id)}">
+        <button type="button" class="video-item ${v.decided ? 'decided' : ''} ${v.video_id === state.currentVideoId ? 'active' : ''}" data-video-id="${esc(v.video_id)}" ${v.video_id === state.currentVideoId ? 'aria-current="true"' : ''}>
           <span>${esc(v.video_id)}</span>
-          <span>${v.decided ? '✓' : ''}</span>
-        </div>
+          ${v.decided ? '<span><span aria-hidden="true">✓</span><span class="sr"> decided</span></span>' : ''}
+        </button>
       `).join("");
+      // the buttons were replaced: give the focus back to the one that had it
+      if (focused != null) [...container.querySelectorAll("[data-video-id]")].find(b => b.dataset.videoId === focused)?.focus({ preventScroll: true });
+    }
+
+    // The decision button that was pressed is gone with its card: continue at the heading, not at the top of the page
+    function focusHeading() {
+      if (!document.activeElement || document.activeElement === document.body) document.querySelector("#card-panel h2")?.focus();
     }
 
     document.getElementById("video-list").addEventListener("click", (ev) => {
       const item = ev.target.closest("[data-video-id]");
       if (item) selectVideo(item.dataset.videoId);
     });
+
+    // a clip that cannot be loaded (error events do not bubble, so capture them)
+    document.getElementById("card-panel").addEventListener("error", (ev) => {
+      if (ev.target.tagName === "SOURCE") ev.target.closest("video").outerHTML = NO_CLIP;
+    }, true);
 
     async function selectVideo(videoId) {
       state.currentVideoId = videoId;
@@ -94,11 +142,14 @@
       try {
         const res = await fetch(`/api/blind-review/${token}/videos/${encodeURIComponent(videoId)}/card`);
         if (!res.ok) throw new Error("Failed to load video signals");
-        state.card = await res.json();
+        const card = await res.json();
+        if (videoId !== state.currentVideoId) return;        // a slower answer for a video the reviewer already left
+        state.card = card;
         renderCard(state.card);
         startTimer();
       } catch (err) {
-        panel.innerHTML = `<p style="color: red;">${esc(err.message)}</p>`;
+        if (videoId !== state.currentVideoId) return;
+        panel.innerHTML = `<p class="err" role="alert">${esc(err.message)}</p>`;
       }
     }
 
@@ -120,58 +171,49 @@
       const panel = document.getElementById("card-panel");
       const m = (c.metrics && c.metrics.raw) || {};
       panel.innerHTML = `
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
-          <h2 style="margin: 0; font-size: 20px;">${esc(c.video_id)} — ${esc(c.brand || 'Campaign')}</h2>
-          <span style="font-size: 13px; color: var(--body);">Creator: <b>${esc(c.creator || 'unknown')}</b> (${esc(c.hours_since_post ?? '—')}h since post)</span>
+        <div class="card-head">
+          <h2 tabindex="-1">${esc(c.video_id)} — ${esc(c.brand || 'Campaign')}</h2>
+          <span>Creator: <b>${esc(c.creator || 'unknown')}</b> (${c.hours_since_post == null ? 'hours since post not available' : `${esc(c.hours_since_post)}h since post`})</span>
         </div>
 
-        ${c.video_url ? `<video controls style="width: 100%; max-height: 420px; border-radius: 8px; background: #000; margin-bottom: 16px;">
+        ${c.video_url ? `<video controls>
           <source src="${esc(c.video_url)}" type="video/mp4">
           ${c.captions_url ? `<track default kind="captions" src="${esc(c.captions_url)}">` : ''}
-        </video>` : '<p style="color: var(--body); font-style: italic;">No video clip available.</p>'}
+        </video>` : NO_CLIP}
 
-        <div style="margin-bottom: 16px;">
-          <b>Caption:</b> <p style="margin-top: 4px; color: var(--body);">${esc(c.caption || 'None')}</p>
+        <div class="block">
+          <b>Caption:</b> <p>${esc(c.caption || 'None')}</p>
         </div>
 
-        <div style="margin-bottom: 16px;">
+        <div class="block">
           <b>Metrics:</b>
-          <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 8px;">
-            <div style="background: var(--bg-card); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border);">
-              <small style="color: var(--body);">Reach</small><br><b>${m.reach != null ? m.reach.toLocaleString() : 'not available'}</b>
-            </div>
-            <div style="background: var(--bg-card); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border);">
-              <small style="color: var(--body);">Views</small><br><b>${m.views != null ? m.views.toLocaleString() : 'not available'}</b>
-            </div>
-            <div style="background: var(--bg-card); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border);">
-              <small style="color: var(--body);">Likes</small><br><b>${m.likes != null ? m.likes.toLocaleString() : 'not available'}</b>
-            </div>
-            <div style="background: var(--bg-card); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border);">
-              <small style="color: var(--body);">Comments</small><br><b>${m.comments != null ? m.comments.toLocaleString() : 'not available'}</b>
-            </div>
+          <div class="metrics">
+            ${[["Reach", m.reach], ["Views", m.views], ["Likes", m.likes], ["Comments", m.comments]].map(([name, v]) =>
+              `<div><small>${name}</small><br><b>${num(v)}</b></div>`).join("")}
           </div>
         </div>
 
-        <div style="margin-top: 20px; border-top: 1px solid var(--border); padding-top: 16px;">
-          <label style="font-weight: 600; display: block; margin-bottom: 6px;">Reviewer Notes (Rationale):</label>
-          <textarea id="review-note" rows="3" style="width: 100%; border-radius: 6px; border: 1px solid var(--border); padding: 8px; font-family: inherit;" placeholder="Why did you make this scale decision?"></textarea>
+        <div class="decide">
+          <label for="review-note">Reviewer Notes (Rationale):</label>
+          <textarea id="review-note" rows="3" placeholder="Why did you make this scale decision?"></textarea>
 
           <div class="verdict-actions">
-            <button class="btn-scale" onclick="submitDecision('SCALE')">SCALE</button>
-            <button class="btn-dscale" onclick="submitDecision('DO_NOT_SCALE')">DO NOT SCALE</button>
-            <button class="btn-defer" onclick="submitDecision('DEFER_TO_HUMAN')">DEFER</button>
+            <button type="button" class="btn-scale" onclick="submitDecision('SCALE')">SCALE</button>
+            <button type="button" class="btn-dscale" onclick="submitDecision('DO_NOT_SCALE')">DO NOT SCALE</button>
+            <button type="button" class="btn-defer" onclick="submitDecision('DEFER_TO_HUMAN')">DEFER</button>
           </div>
         </div>
       `;
     }
 
     async function submitDecision(verdict) {
-      if (!state.currentVideoId) return;
+      const videoId = state.currentVideoId;                  // the video decided on, also if another one is opened meanwhile
+      if (!videoId) return;
       const note = document.getElementById("review-note").value.trim();
       const elapsed_ms = Date.now() - state.startTime;
 
       try {
-        const res = await fetch(`/api/blind-review/${token}/videos/${encodeURIComponent(state.currentVideoId)}/decision`, {
+        const res = await fetch(`/api/blind-review/${token}/videos/${encodeURIComponent(videoId)}/decision`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ verdict, note, elapsed_ms })
@@ -180,22 +222,24 @@
           const err = await res.json();
           throw new Error(err.detail || "Submission failed");
         }
-        const vObj = state.videos.find(v => v.video_id === state.currentVideoId);
+        const vObj = state.videos.find(v => v.video_id === videoId);
         if (vObj) vObj.decided = true;
         renderList();
+        if (videoId !== state.currentVideoId) return;        // the reviewer already opened another video: stay there
 
         const next = state.videos.find(v => !v.decided);
         if (next) {
-          selectVideo(next.video_id);
+          await selectVideo(next.video_id);
         } else {
           document.getElementById("card-panel").innerHTML = `
-            <div style="text-align: center; padding: 40px 20px;">
-              <h2 style="color: #16a34a; margin-top: 0;">🎉 All Reviews Complete!</h2>
-              <p style="color: var(--body);">Thank you. Your independent decisions have been recorded into the evaluation pipeline.</p>
+            <div class="done">
+              <h2 tabindex="-1"><span aria-hidden="true">🎉</span> All Reviews Complete!</h2>
+              <p>Thank you. Your independent decisions have been recorded into the evaluation pipeline.</p>
             </div>
           `;
           resetTimer();
         }
+        focusHeading();
       } catch (err) {
         alert("Error submitting decision: " + err.message);
       }
