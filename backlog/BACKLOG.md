@@ -1,6 +1,6 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-12-17T16:18:29.851004+00:00*
+*Last updated: 2026-12-17T16:35:28.865536+00:00*
 
 ## Summary
 
@@ -41,12 +41,12 @@
 | **CHORE-002** | chore | P1 | Import existing sessions and users, then verify every file | `completed` | sprint-13 | 4 criteria |
 | **SEC-001** | security | P1 | Replace the hard-coded default JWT secret | `completed` | sprint-13 | 3 criteria |
 | **CHORE-003** | chore | P2 | Cutover: password document on the Desktop, then remove uploads/ from the Mac | `completed` | sprint-13 | 4 criteria |
-| **SEC-002** | security | P1 | Deleted or demoted users keep access until their token expires | `in_sprint` | sprint-15 | 2 criteria |
-| **SEC-003** | security | P1 | GET /api/auth/users lists every account without login | `in_sprint` | sprint-15 | 1 criteria |
+| **SEC-002** | security | P1 | Deleted or demoted users keep access until their token expires | `completed` | sprint-15 | 2 criteria |
+| **SEC-003** | security | P1 | GET /api/auth/users lists every account without login | `completed` | sprint-15 | 1 criteria |
 | **PERF-001** | perf | P1 | Slow runs list and evaluations: session.json re-read ~41,000 times, results not persisted | `completed` | - | 3 criteria |
 | **FEAT-026** | feature | P2 | Bento redesign of the review card, Evaluation results, collection Dashboard and Recap | `completed` | sprint-14 | 9 criteria |
 | **SEC-004** | security | P1 | Blind review cards send AI notes to the reviewer's browser | `completed` | sprint-14 | 2 criteria |
-| **SEC-005** | security | P1 | Admin routes work without a login | `in_sprint` | sprint-15 | 3 criteria |
+| **SEC-005** | security | P1 | Admin routes work without a login | `completed` | sprint-15 | 3 criteria |
 | **BUG-006** | bug | P0 | Encrypted backup built on the exFAT drive turned into zeros after a remount | `completed` | sprint-15 | 3 criteria |
 
 ## Ticket Details
@@ -1182,7 +1182,7 @@
 ### SEC-002: Deleted or demoted users keep access until their token expires
 - **Type:** security
 - **Priority:** P1
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-15
 - **Description:** get_current_user_optional falls back to the claims inside the token when the user no longer exists, so a deleted account keeps working until the token expires (7 days by default). Found during sprint-13; existing behaviour, not changed there.
 - **Affected:** app/auth.py
@@ -1214,7 +1214,7 @@
 ### SEC-003: GET /api/auth/users lists every account without login
 - **Type:** security
 - **Priority:** P1
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-15
 - **Description:** The route was made for the old demo role switcher, but returns auth.load_users(): id, email, name, role and brand of every real account, without a token. No password hashes. Found by QA in sprint-13; existing behaviour. Only reachable from this Mac today; must be fixed before any deployment.
 - **Affected:** app/main.py
@@ -1337,7 +1337,7 @@
 ### SEC-005: Admin routes work without a login
 - **Type:** security
 - **Priority:** P1
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-15
 - **Description:** NO_TESTER only refuses a logged-in tester; a request with no login passes. 34 routes depend on an optional login only, among them the review card, decisions, export, ground truth, dataset upload and reset, processing and session edits. A blind reviewer can read the AI verdict of the open session this way, and anyone who can reach the server can change its data. Found in TASK-14-01; GET /api/videos and /api/decisions confirmed 200 without login on the local stack, the rest listed from the route dependencies. The Docker stack listens on 127.0.0.1 only, which limits it to this computer.
 - **Affected:** app/main.py, app/auth.py, app/static/app.js

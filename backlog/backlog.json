@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-17T16:18:29.851004+00:00",
+  "updated_at": "2026-12-17T16:35:28.865536+00:00",
   "features": [
     {
       "id": "FEAT-001",
@@ -1395,9 +1395,9 @@
       "priority": "P1",
       "title": "Deleted or demoted users keep access until their token expires",
       "description": "get_current_user_optional falls back to the claims inside the token when the user no longer exists, so a deleted account keeps working until the token expires (7 days by default). Found during sprint-13; existing behaviour, not changed there.",
-      "status": "in_sprint",
+      "status": "completed",
       "created_at": "2026-12-17T04:12:32.736653+00:00",
-      "updated_at": "2026-12-17T16:14:06.594082+00:00",
+      "updated_at": "2026-12-17T16:35:28.653940+00:00",
       "deliberation": {
         "dev1_perspective": "Reject tokens whose user id is not in the user store.",
         "dev2_perspective": "Tests and demo flows may rely on tokens for unknown users; review links use their own token type.",
@@ -1433,9 +1433,9 @@
       "priority": "P1",
       "title": "GET /api/auth/users lists every account without login",
       "description": "The route was made for the old demo role switcher, but returns auth.load_users(): id, email, name, role and brand of every real account, without a token. No password hashes. Found by QA in sprint-13; existing behaviour. Only reachable from this Mac today; must be fixed before any deployment.",
-      "status": "in_sprint",
+      "status": "completed",
       "created_at": "2026-12-17T04:23:40.443539+00:00",
-      "updated_at": "2026-12-17T16:14:06.596464+00:00",
+      "updated_at": "2026-12-17T16:35:28.756462+00:00",
       "deliberation": {
         "dev1_perspective": "app/main.py list_auth_users: require admin, or remove the route (app.js has no reference to it).",
         "dev2_perspective": "tests/test_auth_rbac_offline.py::test_auth_users_seed_list calls it without a token and must change.",
@@ -1594,9 +1594,9 @@
       "priority": "P1",
       "title": "Admin routes work without a login",
       "description": "NO_TESTER only refuses a logged-in tester; a request with no login passes. 34 routes depend on an optional login only, among them the review card, decisions, export, ground truth, dataset upload and reset, processing and session edits. A blind reviewer can read the AI verdict of the open session this way, and anyone who can reach the server can change its data. Found in TASK-14-01; GET /api/videos and /api/decisions confirmed 200 without login on the local stack, the rest listed from the route dependencies. The Docker stack listens on 127.0.0.1 only, which limits it to this computer.",
-      "status": "in_sprint",
+      "status": "completed",
       "created_at": "2026-12-17T04:53:25.099278+00:00",
-      "updated_at": "2026-12-17T16:14:06.598443+00:00",
+      "updated_at": "2026-12-17T16:35:28.864592+00:00",
       "deliberation": {
         "dev1_perspective": "Replace _deny_tester with a dependency that requires a login and refuses testers; keep the blind link, login, health and static routes public.",
         "dev2_perspective": "<img> and <video> cannot send the Authorization header: clips, captions, keyframes and recap media need another way (cookie or short-lived signed URL). Check brand ownership on the open session and the import/collection scripts that call the API.",
@@ -1642,7 +1642,7 @@
       "description": "The archive of CHORE-001 passed its check on 2026-12-16 and was unreadable on 2026-12-17: 2,320 of its 2,425 MB were zeros. The image was built in place on the exFAT drive and checked without a remount, so the check read it from memory. Found by the final verification before removing uploads/ (TASK-13-10); nothing had been deleted.",
       "status": "completed",
       "created_at": "2026-12-17T16:14:06.479041+00:00",
-      "updated_at": "2026-12-17T16:18:29.850220+00:00",
+      "updated_at": "2026-12-17T16:35:28.408988+00:00",
       "deliberation": {
         "dev1_perspective": "",
         "dev2_perspective": "",
