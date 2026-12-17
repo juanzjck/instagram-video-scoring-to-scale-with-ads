@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-17T04:53:25.100170+00:00",
+  "updated_at": "2026-12-17T07:52:23.899911+00:00",
   "features": [
     {
       "id": "FEAT-001",
@@ -1172,9 +1172,9 @@
       "priority": "P0",
       "title": "Encrypted, verified backup of uploads/ on the external drive",
       "description": "Archive uploads/ (167,262 files, 44.7 GB logical) into one encrypted file in the user's chosen folder on the external drive, before any migration. The drive is exFAT with 128 KB blocks, so one image is used instead of a folder copy. Originals stay on the Mac.",
-      "status": "in_sprint",
+      "status": "completed",
       "created_at": "2026-12-17T03:39:14.148885+00:00",
-      "updated_at": "2026-12-17T03:39:14.164873+00:00",
+      "updated_at": "2026-12-17T07:52:23.898887+00:00",
       "deliberation": {
         "dev1_perspective": "Encrypted macOS disk image (hdiutil, AES-256) written straight to the drive: opens natively, no 45 GB staging copy on the Mac (11 GB free). Hash manifest of the originals first.",
         "dev2_perspective": "The password never reaches git, tickets, logs or command arguments (stdin only). App stopped so files do not change.",

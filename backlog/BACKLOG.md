@@ -1,6 +1,6 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-12-17T04:53:25.100170+00:00*
+*Last updated: 2026-12-17T07:52:23.899911+00:00*
 
 ## Summary
 
@@ -35,7 +35,7 @@
 | **FEAT-021** | feature | P1 | Admin All-Runs Evaluation Metrics Dashboard (sessions, collections, and bulk jobs) | `completed` | sprint-11 | 7 criteria |
 | **FEAT-022** | feature | P2 | Redesign /reports Admin Screen for Visual Hierarchy, Scannability & Usability | `completed` | sprint-12 | 5 criteria |
 | **FEAT-023** | feature | P2 | Add Mean Run Duration and Human Review Time to #/reports All-Runs Dashboard | `completed` | sprint-12 | 5 criteria |
-| **CHORE-001** | chore | P0 | Encrypted, verified backup of uploads/ on the external drive | `in_sprint` | sprint-13 | 5 criteria |
+| **CHORE-001** | chore | P0 | Encrypted, verified backup of uploads/ on the external drive | `completed` | sprint-13 | 5 criteria |
 | **FEAT-024** | feature | P1 | Local Docker stack (Postgres, mock S3, app) started by /run-local | `completed` | sprint-13 | 5 criteria |
 | **FEAT-025** | feature | P1 | Storage layer: users and session data in Postgres, media in S3 | `completed` | sprint-13 | 5 criteria |
 | **CHORE-002** | chore | P1 | Import existing sessions and users, then verify every file | `completed` | sprint-13 | 4 criteria |
@@ -1005,7 +1005,7 @@
 ### CHORE-001: Encrypted, verified backup of uploads/ on the external drive
 - **Type:** chore
 - **Priority:** P0
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-13
 - **Description:** Archive uploads/ (167,262 files, 44.7 GB logical) into one encrypted file in the user's chosen folder on the external drive, before any migration. The drive is exFAT with 128 KB blocks, so one image is used instead of a folder copy. Originals stay on the Mac.
 - **Affected:** uploads/

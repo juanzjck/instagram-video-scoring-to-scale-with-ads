@@ -4,7 +4,7 @@
 - **Sprint Goal:** Stop AI content reaching blind reviewers, then give the review card, Evaluation results, collection Dashboard and Recap a readable bento layout without changing scoring.
 - **Features:** SEC-004, FEAT-026
 - **Branch:** `sprint/sprint-14` (branched from `develop`, merges to `develop` only; never merge to `main`/`master`)
-- **Last Updated:** 2026-12-17T04:53:25.207997+00:00
+- **Last Updated:** 2026-12-17T07:53:09.121284+00:00
 
 ## Tasks Breakdown
 
@@ -12,9 +12,9 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **TASK-14-01** | SEC-004 | Blind card returns only factual fields | `senior-ai-system-developer` | `dev_complete` | `app/pipeline.py`, `app/main.py`, `app/static/blind_review.html`, `tests/test_blind_review_offline.py`, `tests/test_tester_assignment_offline.py` |
 | **TASK-14-02** | FEAT-026 | Shared bento grid, ink-on-mint and accessibility base | `senior-ai-system-developer` | `dev_complete` | `app/static/style.css`, `app/static/app.js`, `app/static/index.html`, `tests/test_bento_ui.py`, `tests/test_sessions_ui.py`, `tests/test_resume_ui.py` |
-| **TASK-14-03** | FEAT-026 | Evaluation results: top tiles | `senior-ai-system-developer` | `pending` | `app/static/style.css`, `app/static/app.js`, `app/static/index.html`, `tests/test_bento_ui.py` |
-| **TASK-14-04** | FEAT-026 | Collection Dashboard and Recap tiles | `senior-ai-system-developer` | `pending` | `app/static/style.css`, `app/static/app.js`, `app/static/index.html`, `tests/test_bento_ui.py` |
-| **TASK-14-05** | FEAT-026 | Keep card timings from before and after the redesign apart | `senior-ai-system-developer` | `pending` | `app/evaluate.py`, `app/config.py`, `app/static/app.js`, `tests/test_bento_ui.py` |
+| **TASK-14-03** | FEAT-026 | Evaluation results: top tiles | `senior-ai-system-developer` | `dev_complete` | `app/static/style.css`, `app/static/app.js`, `app/static/index.html`, `tests/test_bento_ui.py` |
+| **TASK-14-04** | FEAT-026 | Collection Dashboard and Recap tiles | `senior-ai-system-developer` | `dev_complete` | `app/static/style.css`, `app/static/app.js`, `app/static/index.html`, `tests/test_bento_ui.py` |
+| **TASK-14-05** | FEAT-026 | Keep card timings from before and after the redesign apart | `senior-ai-system-developer` | `dev_complete` | `app/evaluate.py`, `app/config.py`, `app/static/app.js`, `tests/test_bento_ui.py` |
 | **TASK-14-06** | FEAT-026 | Review card bento | `senior-ai-system-developer` | `pending` | `app/static/style.css`, `app/static/app.js`, `app/static/index.html`, `tests/test_bento_ui.py` |
 | **TASK-14-07** | FEAT-026 | Blind review page: contrast, keyboard and phone layout | `senior-ai-system-developer` | `pending` | `app/static/blind_review.html`, `tests/test_bento_ui.py` |
 | **TASK-14-08** | FEAT-026 | Full check in a real browser | `senior-ai-system-developer` | `pending` | `tests/test_bento_ui.py`, `documentation/CODEBASE_MAP.md` |
@@ -53,7 +53,7 @@
 ---
 
 ### TASK-14-03: Evaluation results: top tiles
-- **Status:** `pending`
+- **Status:** `dev_complete`
 - **Description:** renderResults opens with recall, false SCALE and AI vs human time tiles, then the tables; export, thresholds and answer keys move last.
 
 #### Acceptance Criteria
@@ -67,7 +67,7 @@
 ---
 
 ### TASK-14-04: Collection Dashboard and Recap tiles
-- **Status:** `pending`
+- **Status:** `dev_complete`
 - **Description:** One tile per prompt inside #coll-dashboard with the runs table full width; recap video beside its facts and narration. #br-panel stays outside the refreshed area.
 
 #### Acceptance Criteria
@@ -81,7 +81,7 @@
 ---
 
 ### TASK-14-05: Keep card timings from before and after the redesign apart
-- **Status:** `pending`
+- **Status:** `dev_complete`
 - **Description:** First save the current timing results to a local file outside git, because it can hold reviewer names. Then split reviewer_timing by decision timestamp at the new card's release time and label both groups in Evaluation results. No change to saved decisions.
 
 #### Acceptance Criteria

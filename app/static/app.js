@@ -724,7 +724,7 @@ async function openCollection(cid, tab = "dashboard") {
       ${admin ? `<button class="btn danger small" data-delete-collection="${esc(cid)}" ${state.job?.running ? "disabled" : ""}>Delete collection</button>` : ""}</div>
       ${collectionMenu(cid, tab)}<p class="msg" id="coll-msg"></p>
       ${admin ? '<div class="br-panel" id="br-panel"><h4>Bulk run</h4><p class="hint">Loading…</p></div>' : ""}
-      ${tab === "reviews" ? "" : `<div id="coll-dashboard">${collectionDashboard(r, opts)}</div>`}</section>${tab === "reviews" ? collectionReviews(r) : ""}`;
+      </section>${tab === "reviews" ? collectionReviews(r) : `<div id="coll-dashboard">${collectionDashboard(r, opts)}</div>`}`;
   if (admin) renderBulkPanel(cid, (r.runs || []).map((x) => x.id));
 }
 
@@ -1821,18 +1821,19 @@ const shown = (name, has) => !/^P5/.test(name) || has.p5 ? !/^P6/.test(name) || 
 
 // Precision / recall / F1 / accuracy of the three methods; recall leads, since a missed winner costs most.
 function classificationPanel(c, has) {
-  const pc = (x) => (x == null ? "—" : `${Math.round(x * 100)}%`);
+  const na = '<span class="na">not available</span>';
+  const pc = (x) => (x == null ? na : `${Math.round(x * 100)}%`);
   const basis = evalBasis(c);
   const names = { [basis]: `Measured against the ${evalBasisName[basis]}` };
   const scopes = { all: "Every video each method decided", same: "Only the videos the reviewers decided (same items for all three)" };
-  const table = (m) => `<table class="cls"><tr><th>Method</th><th>Recall</th><th>Precision</th><th>F1</th>
+  const table = (m) => `<div class="tablewrap"><table class="cls"><tr><th>Method</th><th>Recall</th><th>Precision</th><th>F1</th>
       <th title="Misleading when winners are rare">Accuracy ⚠</th><th title="true pos · false pos · missed winners · true neg">TP · FP · FN · TN</th><th>n</th></tr>
     ${Object.entries(scopes).map(([s, title]) => `<tr><td colspan="7" class="cls-scope">${title}</td></tr>
       ${Object.entries(m[s]).filter(([name]) => shown(name, has)).map(([name, x]) => `<tr><td>${esc(pname(name))}</td>
         <td class="num"><b>${pc(x.recall)}</b>${x.winners ? ` <span class="hint">${x.tp}/${x.winners}</span>` : ""}</td>
         <td class="num">${pc(x.precision)}${x.tp + x.fp ? ` <span class="hint">${x.tp}/${x.tp + x.fp}</span>` : ""}</td>
         <td class="num">${pc(x.f1)}</td><td class="num">${pc(x.accuracy)}</td>
-        <td class="num">${x.n ? `${x.tp} · ${x.fp} · ${x.fn} · ${x.tn}` : "—"}</td><td class="num">${x.n}</td></tr>`).join("")}`).join("")}</table>`;
+        <td class="num">${x.n ? `${x.tp} · ${x.fp} · ${x.fn} · ${x.tn}` : na}</td><td class="num">${x.n}</td></tr>`).join("")}`).join("")}</table></div>`;
   return `<section class="panel"><h3>Precision, recall, F1</h3>
     <p style="font-size:13px">"Scale" is the positive class: a <b>winner</b> is a video the truth says to scale.
       An AI verdict other than SCALE (defer, flag) counts as don't scale, as for the reviewers.${has.p5 || has.p6
@@ -1855,23 +1856,29 @@ function classificationPanel(c, has) {
 const STAGE_NAMES = { download: "Download video", preprocess: "Keyframes + transcript", analyse: "Visual analysis",
   score_p6: "P6 multimodal score", score_p5: "P5 text-only score (evaluation only)" };
 
+// "4.0× faster" only when both times were measured; otherwise null and nothing is claimed.
+function aiVsHuman({ end_to_end: ai, human }) {
+  const x = ai.mean_s && human.mean_s ? human.mean_s / ai.mean_s : null;
+  return x == null ? null : x >= 1 ? `${x.toFixed(1)}× faster` : `${(1 / x).toFixed(1)}× slower`;
+}
+
 function timingPanel(pt) {
-  const e2e = pt.end_to_end, h = pt.human;
-  const faster = e2e.mean_s && h.mean_s ? h.mean_s / e2e.mean_s : null;
+  const e2e = pt.end_to_end, h = pt.human, faster = aiVsHuman(pt);
+  const t = (x) => (x == null ? `<span class="na">${NA}</span>` : dur(x));
   return `<section class="panel"><h3>Pipeline time</h3>
-    <div class="stat"><div><b>${dur(e2e.mean_s)}</b> per video, AI pipeline<br><span style="font-size:13px">mean of ${e2e.n} timed
-        video${e2e.n === 1 ? "" : "s"} · median ${dur(e2e.median_s)} · ${dur(e2e.total_s)} in all</span></div>
-      <div><b>${dur(h.mean_s)}</b> per video, blind human review<br><span style="font-size:13px">${h.n
-        ? `mean of ${h.n} decision${h.n === 1 ? "" : "s"} · median ${dur(h.median_s)}` : "no submitted review with minutes yet"}</span></div>
-      ${faster ? `<div><b>${faster >= 1 ? `${faster.toFixed(1)}× faster` : `${(1 / faster).toFixed(1)}× slower`}</b><br>
+    <div class="stat"><div><b>${t(e2e.mean_s)}</b> per video, AI pipeline<br><span style="font-size:13px">mean of ${e2e.n} timed
+        video${e2e.n === 1 ? "" : "s"} · median ${t(e2e.median_s)} · ${t(e2e.total_s)} in all</span></div>
+      <div><b>${t(h.mean_s)}</b> per video, blind human review<br><span style="font-size:13px">${h.n
+        ? `mean of ${h.n} decision${h.n === 1 ? "" : "s"} · median ${t(h.median_s)}` : "no submitted review with minutes yet"}</span></div>
+      ${faster ? `<div><b>${faster}</b><br>
         <span style="font-size:13px">AI vs human, mean per video</span></div>` : ""}</div>
-    <table><tr><th>Stage</th><th>Videos timed</th><th>Mean</th><th>Median</th><th>Total</th></tr>
+    <div class="tablewrap"><table><tr><th>Stage</th><th>Videos timed</th><th>Mean</th><th>Median</th><th>Total</th></tr>
       ${Object.entries(pt.stages).filter(([, s]) => s.n).map(([k, s]) => `<tr><td>${esc(pname(STAGE_NAMES[k] || k))}</td><td class="num">${s.n}</td>
-        <td class="num">${dur(s.mean_s)}</td><td class="num">${dur(s.median_s)}</td><td class="num">${dur(s.total_s)}</td></tr>`).join("")}
+        <td class="num">${t(s.mean_s)}</td><td class="num">${t(s.median_s)}</td><td class="num">${t(s.total_s)}</td></tr>`).join("")}
       ${e2e.n ? `<tr><td><b>End to end</b> <span class="hint">(download + keyframes + vision + ${esc(evalP)})</span></td><td class="num">${e2e.n}</td>
-        <td class="num"><b>${dur(e2e.mean_s)}</b></td><td class="num">${dur(e2e.median_s)}</td><td class="num">${dur(e2e.total_s)}</td></tr>` : ""}</table>
+        <td class="num"><b>${t(e2e.mean_s)}</b></td><td class="num">${t(e2e.median_s)}</td><td class="num">${t(e2e.total_s)}</td></tr>` : ""}</table></div>
     ${Object.keys(pt.per_video).length ? `<p class="hint">Per video: ${Object.entries(pt.per_video).map(([v, s]) =>
-      `${esc(v)} ${dur(s)}`).join(" · ")}</p>` : ""}
+      `${esc(v)} ${t(s)}`).join(" · ")}</p>` : ""}
     <p style="font-size:13px">Wall-clock seconds each step took the last time it actually ran for a video (cached steps
       keep their earlier time); downloads count only for videos fetched from a URL. Videos processed before timing was added
       show no time until they are re-run (Regenerate dataset, or upload a new clip). Human time is the blind reviewers'
@@ -1883,31 +1890,46 @@ function timingPanel(pt) {
 // parent) and the bulk bar; everyone sees the runs removed from the collection.
 function collectionDashboard(r, opts = {}) {
   const bj = opts.bulkJob ?? (typeof state !== "undefined" ? state.coll?.bulkJob : null);
-  if (bj && typeof collBulkDashboard === "function") return collBulkDashboard(r, bj, opts);
-  const pc = (x) => (x == null ? "—" : `${Math.round(x * 100)}%`);
-  const aggRows = Object.entries(r.aggregate).map(([name, m]) => `<tr><td>${esc(name)}</td>
-    ${["cac_outcome"].map((k) => `<td class="num">${m[k].runs ? `<b>${pc(m[k].mean_accuracy)}</b>
-      <span class="hint">${pc(m[k].min_accuracy)}–${pc(m[k].max_accuracy)} · ${plural(m[k].runs, "run")}</span>` : "—"}</td>
-      <td class="num">${pc(m[k].mean_recall)}</td>`).join("")}</tr>`).join("");
-  const cellAcc = (a) => (a && a.n ? `${pc(a.accuracy)} <span class="hint">${a.correct}/${a.n}</span>` : "—");
+  if (bj && typeof collBulkDashboard === "function") return `<section class="panel">${collBulkDashboard(r, bj, opts)}</section>`;
+  const na = '<span class="na">not available</span>';
+  const pc = (x) => (x == null ? na : `${Math.round(x * 100)}%`);
+  // one tile per prompt: "P6.2 multimodal, after rule guard" and "..., model verdict" belong to the same one
+  const prompts = {};
+  for (const [name, m] of Object.entries(r.aggregate)) {
+    const [prompt, kind = ""] = name.split(/, (?=[^,]*$)/);
+    (prompts[prompt] ||= []).push({ kind, m: m.cac_outcome });
+  }
+  const over = (m) => `mean of ${plural(m.runs, "run")}${m.runs > 1 && m.min_accuracy != null ? `, from ${pc(m.min_accuracy)} to ${pc(m.max_accuracy)}` : ""}`;
+  const count = Object.keys(prompts).length, size = count === 1 ? "t-12" : count === 2 || count === 4 ? "t-6" : "t-4";
+  const tiles = Object.entries(prompts).map(([prompt, kinds]) => {
+    const top = kinds.find((x) => x.kind === "after rule guard") || kinds[0];
+    return `<section class="panel tile ${size}"><h3 class="tile-name">${esc(prompt)}</h3>
+      <div class="tile-pair"><div><p class="tile-value">${pc(top.m.mean_accuracy)}</p><p class="tile-note">Accuracy vs CAC outcome${top.m.runs ? `<br>${over(top.m)}` : ""}</p></div>
+        <div><p class="tile-value">${pc(top.m.mean_recall)}</p><p class="tile-note">Recall: winners caught${top.m.mean_recall != null ? "<br>mean of the runs with a winner" : ""}</p></div></div>
+      <p class="tile-note">${top.m.runs ? `${top.kind ? `Verdicts ${esc(top.kind)}.` : ""}${kinds.filter((x) => x !== top && x.m.runs).map((x) =>
+        ` ${esc(x.kind[0].toUpperCase() + x.kind.slice(1))} alone: accuracy ${pc(x.m.mean_accuracy)} (${over(x.m)}), recall ${pc(x.m.mean_recall)}.`).join("")}`
+        : "No run has both a score from this prompt and a real CAC outcome yet."}</p></section>`;
+  }).join("");
+  const cellAcc = (a) => (a && a.n ? `${pc(a.accuracy)} <span class="hint">${a.correct}/${a.n}</span>` : na);
   const names = Object.keys(r.aggregate);
   const sel = opts.admin ? r.runs.filter((x) => !isSourceRun(x.id, opts)).map((x) => x.id) : [];
   const box = (x) => (opts.admin ? `<td>${runCheckbox(opts.cid, x.id, opts)}</td>` : "");
   return `<h4>${esc(r.name)}: ${r.evaluated} of ${r.runs.length} runs evaluated${r.failed ? `, ${r.failed} failed` : ""}</h4>
+    ${tiles && r.runs.length ? `<div class="bento">${tiles}</div>` : ""}
+    <section class="panel"><h3>Runs</h3>
     ${r.removed_count || r.removed_runs?.length ? removedRunsBlock(r) : ""}
     ${opts.admin ? selectAllBox(opts.cid, sel) : ""}
-    ${r.runs.length ? `${aggRows ? `<table><tr><th rowspan="2">Prompt (mean over runs)</th><th colspan="2">vs CAC outcome</th></tr><tr><th>Accuracy</th><th>Recall</th></tr>${aggRows}</table>` : ""}
-      <table><tr>${opts.admin ? '<th><span class="sr">Select</span></th>' : ""}<th>Run</th><th>Prompt · model</th><th>Scored</th>${names.map((n) => `<th>${esc(n)}</th>`).join("")}<th></th></tr>
+    ${r.runs.length ? `<div class="tablewrap"><table><tr>${opts.admin ? '<th><span class="sr">Select</span></th>' : ""}<th>Run</th><th>Prompt · model</th><th>Scored</th>${names.map((n) => `<th>${esc(n)}</th>`).join("")}<th></th></tr>
       ${r.runs.map((x) => `<tr>${box(x)}<td>${esc(x.name ?? x.id)}</td><td>${x.run ? `<b>${esc(x.run.prompt_id)}</b> · ${esc(x.run.provider)} / ${esc(x.run.model)}${x.run.status && x.run.status !== "done" ? ` <span class="hint">${esc(x.run.status)}</span>` : ""}` : esc(x.llm?.model ?? x.llm?.provider ?? "not available")}${x.mixed
           ? ` <span class="chip mixed" title="Resumed on another provider with the same model id">mixed${x.providers?.length ? `: ${x.providers.map(esc).join(" + ")}` : ""}</span>` : ""}${
           opts.admin && x.run?.status === "partial" ? ' <a class="chip stopped" href="#/stopped">Stopped</a>' : ""}</td>
         ${x.error ? `<td colspan="${names.length + 1}" class="bad">${esc(x.error)}</td>`
-          : `<td class="num">${x.scored}/${x.videos}</td>${names.map((n) => `<td class="num">${cellAcc(x.verdict_accuracy[n]?.cac)}</td>`).join("")}`}
-        <td><button class="btn ghost small" data-open-session="${esc(x.id)}" data-then="eval">Open</button></td></tr>`).join("")}</table>
-      <p class="hint">Accuracy against the real CAC outcome (CAC vs target CAC); a blank means that run has not been scored. Averages skip blanks, never count them as 0.</p>
+          : `<td class="num">${x.scored ?? na} / ${x.videos ?? na}</td>${names.map((n) => `<td class="num">${cellAcc(x.verdict_accuracy[n]?.cac)}</td>`).join("")}`}
+        <td><button class="btn ghost small" data-open-session="${esc(x.id)}" data-then="eval">Open</button></td></tr>`).join("")}</table></div>
+      <p class="hint">Accuracy against the real CAC outcome (CAC vs target CAC). "Not available" means that run has no scored video with a real outcome. Averages skip those runs, never count them as 0.</p>
       ${collByLlm(r)}`
       : `<p class="hint">This collection has no runs.</p>`}
-    ${opts.admin ? bulkBar(opts.cid) : ""}`;
+    ${opts.admin ? bulkBar(opts.cid) : ""}</section>`;
 }
 
 // The per provider / model comparison (aggregate_by_llm). Mixed runs span providers, so the server leaves them out of it;
@@ -1920,7 +1942,7 @@ function collByLlm(r) {
     <td class="num">${m.cac_outcome?.runs ? `<b>${pc(m.cac_outcome.mean_accuracy)}</b> <span class="hint">${plural(m.cac_outcome.runs, "run")}</span>` : '<span class="na">not available</span>'}</td>
     <td class="num">${pc(m.cac_outcome?.mean_recall)}</td></tr>`)).join("");
   const name = (id) => esc(r.runs.find((x) => x.id === id)?.name ?? id);
-  return `<h4>By provider / model</h4>${rows ? `<table><tr><th>Provider / model</th><th>Prompt</th><th>Accuracy vs CAC outcome</th><th>Recall</th></tr>${rows}</table>` : '<p class="hint">No unmixed run to compare.</p>'}
+  return `<h4>By provider / model</h4>${rows ? `<div class="tablewrap"><table><tr><th>Provider / model</th><th>Prompt</th><th>Accuracy vs CAC outcome</th><th>Recall</th></tr>${rows}</table></div>` : '<p class="hint">No unmixed run to compare.</p>'}
     ${mixed.length ? `<p class="hint">${plural(mixed.length, "mixed run")} (${mixed.map(name).join(", ")}) left out of this comparison: each spans more than one provider.</p>` : ""}`;
 }
 
@@ -1981,18 +2003,40 @@ async function renderResults(runMissing = false) {
       <a class="btn ghost small" href="/api/sessions/${sid}/export?media=true" download title="Adds clips, audio, keyframes and recap videos (can be large)">Results + media (.zip)</a>
       ${isAdminUser() ? `<a class="btn ghost small" href="#/reports?session=${sid}">Open in Reports</a>` : ""}
     </div></section>`;
-  const cell = (got, exp) => `<td class="${got == null ? "" : got === exp ? "ok" : "bad"}">${esc(label(got))}</td>`;
+  const na = `<span class="na">${NA}</span>`;
+  const text = (v) => (v == null || v === "" ? na : esc(label(v)));
+  const cell = (got, exp) => `<td class="${got == null || exp == null || !gtLocked ? "" : got === exp ? "ok" : "bad"}">${text(got)}</td>`;
   const t = e.reviewer_timing;
-  const accCell = (a) => `<td class="num">${a.n ? `${a.correct} / ${a.n} · ${(a.accuracy * 100).toFixed(0)}%` : "—"}</td>`;
+  const accCell = (a) => `<td class="num">${a.n ? `${a.correct} / ${a.n} · ${(a.accuracy * 100).toFixed(0)}%` : na}</td>`;
   const basis = evalBasis(e.classification);
   const basisCap = evalBasisName[basis][0].toUpperCase() + evalBasisName[basis].slice(1);
+  // the three facts first: the run's own prompt after the rule guard, and no accuracy number before the lock
+  const own = e.classification[basis].all["P6 multimodal"], pt = e.pipeline_timing, faster = aiVsHuman(pt);
+  const judged = gtLocked && own.n > 0;
+  const blank = ds.id == null ? "Open a campaign in the Dataset tab first."
+    : !gtLocked ? 'Shown once the <button class="linkish" data-evaltab="truth">ground truth</button> is locked.'
+    : `No video scored with ${esc(evalP)} has a known result yet.`;
+  const basisNote = `<p class="tile-note">${esc(evalP)} after the rule guard, against the ${evalBasisName[basis]}</p>`;
+  const timeHalf = (x, who, of) => `<div><p class="tile-value">${x.mean_s == null ? na : dur(x.mean_s)}</p>
+    <p class="tile-note">${who}<br>${of}</p></div>`;
+  const tiles = `<div class="bento">
+    <section class="panel tile t-4"><h3 class="tile-name">Recall: winners caught</h3>
+      <p class="tile-value">${judged && own.recall != null ? `${Math.round(own.recall * 100)}%` : na}</p>
+      <p class="tile-note">${!judged ? blank : own.winners ? `${own.tp} of ${plural(own.winners, "winner")}` : `No winner among ${plural(own.n, "judged video")}`}</p>${basisNote}</section>
+    <section class="panel tile t-4"><h3 class="tile-name">False SCALE: budget on a loser</h3>
+      <p class="tile-value">${judged ? own.fp : na}</p>
+      <p class="tile-note">${!judged ? blank : `${own.tp + own.fp ? `of ${plural(own.tp + own.fp, "video")} it scaled` : "It scaled no video"}, ${own.n} judged`}</p>${basisNote}</section>
+    <section class="panel tile t-4"><h3 class="tile-name">Time per video: AI and human</h3>
+      <div class="tile-pair">${timeHalf(pt.end_to_end, "AI pipeline", pt.end_to_end.n ? `mean of ${plural(pt.end_to_end.n, "timed video")}` : "no timed video yet")}
+        ${timeHalf(pt.human, "Blind human review", pt.human.n ? `mean of ${plural(pt.human.n, "decision")}` : "no submitted review with minutes yet")}</div>
+      ${faster ? `<p class="tile-note">The AI is <b>${faster}</b>, mean per video</p>` : ""}</section></div>`;
   const manualPanel = `<section class="panel"><h3>Manual review vs AI</h3>
-    ${e.manual_review.length ? `<table><tr><th>Reviewer</th><th>Videos</th><th>Measured against</th><th>Human (blind)</th>
+    ${e.manual_review.length ? `<div class="tablewrap"><table><tr><th>Reviewer</th><th>Videos</th><th>Measured against</th><th>Human (blind)</th>
         ${has.p5 ? "<th>P5 final</th>" : ""}${has.p6 ? `<th>${esc(evalP)} final</th>` : ""}<th>Minutes / video</th></tr>
       ${e.manual_review.map((m) => `<tr>
         <td><b>${esc(m.reviewer)}</b></td><td class="num">${m.videos}</td>
         <td>${esc(basisCap)}</td>${accCell(m[basis].human)}${has.p5 ? accCell(m[basis].p5_final) : ""}${has.p6 ? accCell(m[basis].p6_final) : ""}
-        <td class="num">${m.mean_minutes ?? "—"}${m.total_minutes != null ? `<br><span class="hint">${m.total_minutes} total</span>` : ""}</td></tr>`).join("")}</table>
+        <td class="num">${m.mean_minutes ?? na}${m.total_minutes != null ? `<br><span class="hint">${m.total_minutes} total</span>` : ""}</td></tr>`).join("")}</table></div>
       <p style="font-size:13px">Scored on exactly the videos each reviewer decided, so human and AI are judged on the same set.
         Reviewers choose only scale / don't scale, so every AI verdict other than SCALE (defer, flag) counts as don't scale.
         ${basis === "cac_outcome" ? "<b>Real CAC outcome</b>: scale when the video performed well after scaling (CAC ≤ target), don't scale when it did not; videos never scaled are left out."
@@ -2006,14 +2050,14 @@ async function renderResults(runMissing = false) {
         ? ` <span class="chip mixed" title="Resumed on another provider with the same model id: the per-video table says who scored each video">mixed run</span>` : ""}<br>
       <span class="hint">${esc(evalP)}: ${pi.scored ?? "?"} of ${pi.videos ?? "?"} videos scored${pi.other_text ? `, ${pi.other_text} from a different text under this id (re-score)` : ""}${
         pi.active && pi.active !== evalP ? ` · this session's run used ${esc(evalP)}; the active (adopted) prompt is ${esc(pi.active)}` : ""}.</span></p></section>`;
-  body.innerHTML = methodsPanel + exportPanel + reviewerFilter(e.reviewers) + thresholdPanel(th) + keyPanel + classificationPanel(e.classification, has) + manualPanel + `
+  body.innerHTML = tiles + methodsPanel + reviewerFilter(e.reviewers) + classificationPanel(e.classification, has) + manualPanel + `
     <section class="panel"><h3>Verdict accuracy vs ground truth</h3>
-      ${accRows.length ? `<table><tr><th rowspan="2">Prompt</th><th colspan="3">Measured against the ${evalBasisName[basis]}</th></tr>
+      ${accRows.length && !gtLocked ? "<p>Shown once the ground truth is locked.</p>" : accRows.length ? `<div class="tablewrap"><table><tr><th rowspan="2">Prompt</th><th colspan="3">Measured against the ${evalBasisName[basis]}</th></tr>
         <tr><th>Recall</th><th>Correct</th><th>Accuracy</th></tr>
-      ${accRows.map(([k, v]) => `<tr><td>${esc(pname(k))}</td>${[basis === "cac_outcome" ? v.cac || { n: 0 } : v].map((a) => `<td class="num"><b>${a.recall == null ? "—"
+      ${accRows.map(([k, v]) => `<tr><td>${esc(pname(k))}</td>${[basis === "cac_outcome" ? v.cac || { n: 0 } : v].map((a) => `<td class="num"><b>${a.recall == null ? na
           : (a.recall * 100).toFixed(0) + "%"}</b>${a.winners ? ` <span class="hint">${a.tp}/${a.winners}</span>` : ""}</td>
-        <td class="num">${a.n ? `${a.correct} / ${a.n}` : "—"}</td>
-        <td class="num">${a.accuracy == null ? "—" : (a.accuracy * 100).toFixed(0) + "%"}</td>`).join("")}</tr>`).join("")}</table>
+        <td class="num">${a.n ? `${a.correct} / ${a.n}` : na}</td>
+        <td class="num">${a.accuracy == null ? na : (a.accuracy * 100).toFixed(0) + "%"}</td>`).join("")}</tr>`).join("")}</table></div>
       <p style="font-size:13px"><b>Recall</b>: of the real winners (truth says scale), how many the prompt scaled.
         A verdict of defer or flag on a winner counts as missed.</p>
       <p style="font-size:13px">${basis === "cac_outcome"
@@ -2027,29 +2071,29 @@ async function renderResults(runMissing = false) {
       : "<p>No video has been scored yet.</p>"}
       <button class="btn ghost small" id="eval-run">Score any unprocessed videos</button></section>
     <section class="panel"><h3>Per video</h3>
-      <table><tr><th>Video</th><th>Scenario</th><th>Expected (text / multimodal)</th>
+      <div class="tablewrap"><table><tr><th>Video</th><th>Scenario</th><th>Expected (text / multimodal)</th>
         ${has.p5 ? "<th>P5 model</th><th>P5 final</th>" : ""}
         ${has.p6 ? `<th>${esc(evalP)} model</th><th>${esc(evalP)} final</th><th>${esc(evalP)} reasons citing time</th>` : ""}${e.mixed ? "<th>Scored on</th>" : ""}<th>Human (blind)</th></tr>
-      ${e.videos.map((v) => `<tr><td>${esc(v.video_id)}</td><td>${esc(label(v.scenario))}</td>
-        <td>${esc(label(v.expected))} / ${esc(label(v.expected_multimodal))}</td>
+      ${e.videos.map((v) => `<tr><td>${esc(v.video_id)}</td><td>${text(v.scenario)}</td>
+        <td>${text(v.expected)} / ${text(v.expected_multimodal)}</td>
         ${has.p5 ? cell(v.p5_model, v.expected) + cell(v.p5_final, v.expected) : ""}
         ${has.p6 ? `${cell(v.p6_model, v.expected_multimodal)}${cell(v.p6_final, v.expected_multimodal)}
-        <td class="num">${esc(v.p6_reasons_citing_time ?? "—")}</td>` : ""}
+        <td class="num">${text(v.p6_reasons_citing_time)}</td>` : ""}
         ${e.mixed ? `<td>${v.provider ? esc(v.provider) : '<span class="na">not available</span>'}</td>` : ""}
         <td>${Object.entries(v.manual).map(([who, d]) => `<span class="${v.expected_scale == null ? "" : d === v.expected_scale ? "ok-text" : "bad-text"}"
-          title="${esc(who)}">${esc(label(d))}</span>`).join("<br>") || "—"}</td></tr>`).join("")}</table></section>
+          title="${esc(who)}">${esc(label(d))}</span>`).join("<br>") || na}</td></tr>`).join("")}</table></div></section>
     <section class="panel"><h3>Content features vs ground truth</h3>
-      <table><tr><th>Feature</th><th>Correct</th><th>Misses (got → expected)</th></tr>
+      ${!gtLocked ? "<p>Shown once the ground truth is locked.</p>" : !Object.keys(e.feature_accuracy).length ? `<p>${na}</p>` : `<div class="tablewrap"><table><tr><th>Feature</th><th>Correct</th><th>Misses (got → expected)</th></tr>
       ${Object.entries(e.feature_accuracy).map(([k, v]) => `<tr><td>${esc(label(k))}</td><td class="num">${v.correct} / ${v.n}</td>
         <td>${e.videos.filter((x) => x.features[k] && !x.features[k].ok).map((x) =>
-          `${esc(x.video_id)}: ${esc(x.features[k].got ?? "none")} → ${esc(x.features[k].expected ?? "none")}`).join("; ") || "—"}</td></tr>`).join("")}</table></section>
+          `${esc(x.video_id)}: ${esc(x.features[k].got ?? "none")} → ${esc(x.features[k].expected ?? "none")}`).join("; ") || "none"}</td></tr>`).join("")}</table></div>`}</section>
     ${timingPanel(e.pipeline_timing)}
     <section class="panel"><h3>Reviewer decision time</h3>
-      <div class="stat">${["card", "text"].map((m) => `<div><b>${t[m].median_s == null ? "—" : t[m].median_s + "s"}</b>
-        median, ${m === "card" ? "with the card" : "text only"}<br><span style="font-size:13px">${t[m].decisions} decisions ·
-        mean ${t[m].mean_s ?? "—"}s · agreed with AI ${t[m].agreed_with_ai}/${t[m].decisions}</span></div>`).join("")}</div>
+      <div class="stat">${["card", "text", "card_before"].filter((m) => m !== "card_before" || t[m]?.decisions).map((m) => `<div><b>${t[m].median_s == null ? na : t[m].median_s + "s"}</b>
+        median, ${{ card: "with the card", text: "text only", card_before: "with the previous card design" }[m]}<br><span style="font-size:13px">${t[m].decisions ? `${plural(t[m].decisions, "decision")} ·
+        mean ${t[m].mean_s == null ? na : `${t[m].mean_s}s`} · agreed with AI ${t[m].agreed_with_ai}/${t[m].decisions}` : "no decision logged in this mode"}</span></div>`).join("")}</div>
       <p style="font-size:13px">Timed from the moment a video's view is shown until a decision is logged.
-        Switch the mode toggle in the header to collect both conditions.</p></section>`;
+        Switch the mode toggle in the header to collect both conditions.${t.card_before?.decisions ? " Times from the previous card design are kept apart: that layout was different." : ""}</p></section>` + exportPanel + thresholdPanel(th) + keyPanel;
 }
 
 // ------------------------------------------------------------------ bulk run (admin, FEAT-018)
@@ -2380,7 +2424,7 @@ async function brOpenJob(id) {
   if (state.coll?.bulkJob?.job_id === id) {
     state.coll.bulkJob = j;
     const el = $("#coll-dashboard");
-    if (el && state.coll.evalData) el.innerHTML = collectionDashboard(state.coll.evalData, state.coll.opts || {});
+    if (el && state.coll.evalData) collPaint(el, collectionDashboard(state.coll.evalData, state.coll.opts || {}));
   }
   const keep = $("#br-resume-confirm")?.checked;               // the poll re-renders: keep a ticked box ticked
   const open = new Set([...main.querySelectorAll("#br-detail details[data-br-sid][open]")].map((d) => d.dataset.brSid));
@@ -2389,10 +2433,21 @@ async function brOpenJob(id) {
   if (keep && $("#br-resume-confirm")) { $("#br-resume-confirm").checked = true; $("#br-resume-go").disabled = false; }
 }
 
+// The poll repaints the dashboard: do nothing when it did not change, else keep the focused control and the table scroll.
+function collPaint(el, html) {
+  if (el.painted === html) return;
+  const id = (x) => x.tagName + x.id + JSON.stringify(x.dataset);
+  const focused = el.contains?.(document.activeElement) ? id(document.activeElement) : null;
+  const scrolled = el.querySelectorAll ? [...el.querySelectorAll(".tablewrap")].map((x) => x.scrollLeft) : [];
+  el.innerHTML = el.painted = html;
+  if (scrolled.some(Boolean)) el.querySelectorAll(".tablewrap").forEach((x, i) => { x.scrollLeft = scrolled[i] || 0; });
+  if (focused) [...el.querySelectorAll("button, a, input, summary")].find((x) => id(x) === focused)?.focus({ preventScroll: true });
+}
+
 function collRefreshDashboard() {
   const el = $("#coll-dashboard");
   if (el && state.coll?.evalData) {
-    el.innerHTML = collectionDashboard(state.coll.evalData, state.coll.opts || {});
+    collPaint(el, collectionDashboard(state.coll.evalData, state.coll.opts || {}));
   }
   if (state.br && $("#br-jobs")) $("#br-jobs").innerHTML = brJobsHtml(state.br);
   if (state.br?.detailJob && $("#br-detail") && state.br.jobId === state.br.detailJob.job_id) {
@@ -2479,7 +2534,7 @@ function collBulkDashboard(r, j) {
     ? `<div class="cap">exact 3-way: ${Math.round(agg.expected_verdict.exact_accuracy * 100)}% (${agg.expected_verdict.exact_correct}/${agg.expected_verdict.exact_n})</div>`
     : "";
 
-  const summaryTable = `<table>
+  const summaryTable = `<div class="tablewrap"><table>
     <tr><th>Method</th><th>Accuracy</th><th>Precision</th><th>Recall</th><th>F1</th><th>False SCALE</th><th>Winners Caught</th><th title="true pos · false pos · missed winners · true neg">TP · FP · FN · TN</th><th>n</th></tr>
     <tr><td><b>${brNa(s.prompt_id)}</b> <span class="hint">(${esc(modeLabel)})</span>${exactHint}</td>
       <td class="num"><b>${kpiPct(agg.accuracy)}</b>${accHint}</td>
@@ -2491,7 +2546,7 @@ function collBulkDashboard(r, j) {
       <td class="num">${kpiConf(agg)}</td>
       <td class="num">${kpiN(agg.n)}</td></tr>
     ${hRow}
-  </table>`;
+  </table></div>`;
 
   const sessIds = s.session_ids?.length ? s.session_ids : Object.keys(j.sessions || {});
   const runRows = sessIds.map((sid) => {
@@ -2550,7 +2605,7 @@ function collBulkDashboard(r, j) {
   return `${banner}
     <h4>${esc(r?.name || "Bulk job")}: ${evCount} of ${totCount} sessions evaluated (${agg.videos_scored == null ? NA : agg.videos_scored} videos scored)</h4>
     ${summaryTable}
-    ${sessIds.length ? `<table><tr><th>Session</th><th>Prompt · model</th><th>Scored</th><th>Accuracy</th><th>Precision</th><th>Recall</th><th>F1</th><th>False SCALE</th><th>Winners Caught</th><th></th></tr>${runRows}</table>`
+    ${sessIds.length ? `<div class="tablewrap"><table><tr><th>Session</th><th>Prompt · model</th><th>Scored</th><th>Accuracy</th><th>Precision</th><th>Recall</th><th>F1</th><th>False SCALE</th><th>Winners Caught</th><th></th></tr>${runRows}</table></div>`
       : '<p class="hint">This bulk job has no sessions.</p>'}
     <p class="hint">Bulk job KPIs measured against ${esc(sourceLabel)}. Missing metrics and unlocked ground truth stay "not available" / "—", never 0.</p>`;
 }
@@ -2962,27 +3017,31 @@ state.recapLang ??= "es";
 const recapsOf = (c) => Object.entries(c.recaps || {}).filter(([, r]) => r).map(([lang, r]) => ({ ...c, recap: r, lang }));
 
 function recapPanel(c) {
-  const r = c.recap;
-  const cut = (x) => `${esc(x.video_id)} from ${fmtTs(x.start_s)} for ${x.length_s.toFixed(1)}s (AI cited ${fmtTs(x.cited_s)})`;
-  return `<section class="panel"><h3>${esc(c.brand)} · ${esc(c.campaign_id)} · ${esc(RECAP_LANGS[r.language] || r.language || "not available")} · ${r.duration_s}s</h3>
-    <div class="top">
-      <div><video controls playsinline preload="metadata" src="${esc(r.video_url)}">
-        <track kind="captions" srclang="${esc(r.language)}" label="Narration" src="${esc(r.captions_url)}"></video></div>
-      <div>
+  const r = c.recap, na = '<span class="na">not available</span>';
+  const or = (v) => (v == null || v === "" ? na : esc(v));
+  const cut = (x) => `${esc(x.video_id)} from ${fmtTs(x.start_s)} for ${x.length_s == null ? na : `${x.length_s.toFixed(1)}s`} (AI cited ${fmtTs(x.cited_s)})`;
+  const cuts = Object.values(r.cuts || {}).flat().filter(Boolean), script = Object.values(r.script || {}).filter(Boolean);
+  const links = [r.video_url && `<a href="${esc(r.video_url)}" download>Download mp4</a>`,
+    r.chart_url && `<a href="${esc(r.chart_url)}" target="_blank" rel="noopener">chart image</a>`].filter(Boolean).join(" · ");
+  return `<h3>${esc(c.brand)} · ${esc(c.campaign_id)} · ${esc(RECAP_LANGS[r.language] || r.language || "not available")} · ${r.duration_s == null ? na : `${esc(r.duration_s)}s`}</h3>
+    <div class="bento">
+      <section class="panel tile t-4" aria-label="Recap video">${r.video_url ? `<video controls playsinline preload="metadata" src="${esc(r.video_url)}">
+        ${r.captions_url ? `<track kind="captions" srclang="${esc(r.language)}" label="Narration" src="${esc(r.captions_url)}">` : ""}</video>`
+        : `<p>No video file for this recap. Generate it again in the table above.</p>`}</section>
+      <section class="panel tile t-8"><h3>Facts</h3>
         <dl class="features">
-          <dt>Top-scored video</dt><dd>${esc(r.top_video)}</dd>
+          <dt>Top-scored video</dt><dd>${or(r.top_video)}</dd>
           <dt>Do-not-scale example</dt><dd>${esc(r.do_not_scale_video || "none in this campaign")}</dd>
-          <dt>Clips</dt><dd>${Object.values(r.cuts).flat().map(cut).join("<br>")}</dd>
-          <dt>Voice</dt><dd>${esc(r.voice || "macOS say")} · ${esc(r.language)}${r.tempo > 1 ? ` · sped up ×${r.tempo}` : ""}</dd>
-          <dt>Generated</dt><dd>${esc(r.generated_at)}</dd>
+          <dt>Clips</dt><dd>${cuts.map(cut).join("<br>") || na}</dd>
+          <dt>Voice</dt><dd>${esc(r.voice || "macOS say")} · ${or(r.language)}${r.tempo > 1 ? ` · sped up ×${esc(r.tempo)}` : ""}</dd>
+          <dt>Generated</dt><dd>${or(r.generated_at)}</dd>
         </dl>
         <h3 style="margin-top:16px">Narration</h3>
-        <ol class="reasons">${Object.values(r.script).map((s) => `<li>${esc(s)}</li>`).join("")}</ol>
-        <p class="hint">Captions are burned into the video; the same text is in the
-          <a href="${esc(r.captions_url)}" download>.vtt file</a>. <a href="${esc(r.video_url)}" download>Download mp4</a> ·
-          <a href="${esc(r.chart_url)}" target="_blank" rel="noopener">chart image</a></p>
-      </div>
-    </div></section>`;
+        ${script.length ? `<ol class="reasons">${script.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>` : `<p>${na}</p>`}
+        <p class="hint">${r.video_url && r.captions_url ? `Captions are burned into the video; the same text is in the
+          <a href="${esc(r.captions_url)}" download>.vtt file</a>. ` : ""}${links}</p>
+      </section>
+    </div>`;
 }
 
 async function renderRecap(message = "", isError = false) {
@@ -2997,7 +3056,7 @@ async function renderRecap(message = "", isError = false) {
       <label class="recap-lang">Language
         <select id="recap-lang" aria-label="Recap language">${Object.entries(RECAP_LANGS).map(([k, n]) =>
           `<option value="${k}" ${k === lang ? "selected" : ""}>${n}</option>`).join("")}</select></label>
-      <table><tr><th>Campaign</th><th>Brand</th><th>Videos scored</th><th>Prompt</th><th>Recap (${RECAP_LANGS[lang]})</th><th></th></tr>
+      <div class="tablewrap"><table><tr><th>Campaign</th><th>Brand</th><th>Videos scored</th><th>Prompt</th><th>Recap (${RECAP_LANGS[lang]})</th><th></th></tr>
       ${cs.map((c) => {
         const canGenerate = c.scored >= c.videos;
         const promptLabel = c.prompt_id ? esc(c.prompt_id) : "—";
@@ -3010,11 +3069,12 @@ async function renderRecap(message = "", isError = false) {
         <td><button class="btn ${r ? "ghost" : ""} small" data-recap="${esc(c.campaign_id)}" data-lang="${lang}"
           data-force="${r ? "true" : "false"}" ${canGenerate ? "" : "disabled"} ${titleHint}>
           ${r ? `Regenerate in ${RECAP_LANGS[lang]}` : `Generate in ${RECAP_LANGS[lang]}`}</button></td></tr>`;
-      }).join("")}</table>
+      }).join("")}</table></div>
       <p class="hint">A recap highlights the top-scored video and one instructive do-not-scale example, cut at AI-cited timestamps with narration from verified facts.</p>
       <div id="recap-spinner" class="recap-loading" hidden><span class="recap-spinner-icon"></span> <span id="recap-status-text">Assembling recap video…</span></div>
       <p id="recap-msg" class="msg ${isError ? "error-alert" : ""}">${esc(message)}</p></section>
-    ${cs.flatMap(recapsOf).map(recapPanel).join("")}`;
+    ${cs.flatMap(recapsOf).map(recapPanel).join("") || `<section class="panel"><h3>No recap video yet</h3>
+      <p>Generate one in the table above. A campaign needs every video scored first.</p></section>`}`;
 }
 
 async function makeRecap(btn) {

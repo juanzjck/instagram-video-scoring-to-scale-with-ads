@@ -5,7 +5,7 @@
   "status": "planned",
   "branch": "sprint/sprint-14",
   "created_at": "2026-12-17T04:48:19.520984+00:00",
-  "updated_at": "2026-12-17T04:53:25.207997+00:00",
+  "updated_at": "2026-12-17T07:53:09.121284+00:00",
   "features": [
     "SEC-004",
     "FEAT-026"
@@ -71,7 +71,7 @@
       "title": "Evaluation results: top tiles",
       "description": "renderResults opens with recall, false SCALE and AI vs human time tiles, then the tables; export, thresholds and answer keys move last.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "pending",
+      "status": "dev_complete",
       "target_files": [
         "app/static/style.css",
         "app/static/app.js",
@@ -97,7 +97,7 @@
       "title": "Collection Dashboard and Recap tiles",
       "description": "One tile per prompt inside #coll-dashboard with the runs table full width; recap video beside its facts and narration. #br-panel stays outside the refreshed area.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "pending",
+      "status": "dev_complete",
       "target_files": [
         "app/static/style.css",
         "app/static/app.js",
@@ -123,7 +123,7 @@
       "title": "Keep card timings from before and after the redesign apart",
       "description": "First save the current timing results to a local file outside git, because it can hold reviewer names. Then split reviewer_timing by decision timestamp at the new card's release time and label both groups in Evaluation results. No change to saved decisions.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "pending",
+      "status": "dev_complete",
       "target_files": [
         "app/evaluate.py",
         "app/config.py",
