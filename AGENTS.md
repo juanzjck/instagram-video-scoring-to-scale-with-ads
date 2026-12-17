@@ -51,6 +51,14 @@ cd instagram-video-downloader && .venv/bin/python ig_collect.py urls.txt --out o
 
 No linter or build step is configured.
 
+## Codebase map
+
+`documentation/CODEBASE_MAP.md` (generated, do not edit) lists every module with its purpose, `path:line` of each
+function/class, all API routes with handler and auth dependency, the import graph (imports / imported by),
+frontend functions by section plus which endpoints they call, scripts, and which tests cover which module.
+Read it first to locate code instead of grepping blind. Regenerate after changing code:
+`.venv/bin/python scripts/codemap.py` (`--check` exits 1 when stale).
+
 ## Architecture
 
 **Data contract.** `data-template/` defines the CSV headers (`videos`, `creators`, `campaigns`,

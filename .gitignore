@@ -38,3 +38,6 @@ logs/
 
 # env backups (contain real keys)
 *.env.bak
+
+# local run backups
+backups/
