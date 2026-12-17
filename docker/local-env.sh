@@ -25,6 +25,10 @@ load_secrets() {
     export "$k=$(secret "$k")"
     [[ -n "${!k}" ]] || die "$k is missing in $SECRETS; run scripts/run-local.sh"
   done
+  # optional: a `claude setup-token` token, for the claude_code provider inside the container
+  if [[ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" && -n "$(secret CLAUDE_CODE_OAUTH_TOKEN)" ]]; then
+    export CLAUDE_CODE_OAUTH_TOKEN="$(secret CLAUDE_CODE_OAUTH_TOKEN)"
+  fi
 }
 
 # --env-file /dev/null: Compose must not parse the repo's .env (it would warn about, and so print, parts of it).
