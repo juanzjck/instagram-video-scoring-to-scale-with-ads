@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """PartGram Backlog Management CLI and Module.
 
-Manages features in backlog/backlog.json and generates backlog/BACKLOG.md.
+Manages backlog tickets in backlog/backlog.json and generates backlog/BACKLOG.md.
+
+Tickets have a type (feature, bug, chore, ...); each type has its own ID prefix
+and counter (FEAT-001, BUG-001, CHORE-001, ...). Tickets live under the
+"features" key for backward compatibility with scripts/sprint.py; entries
+without a "type" are features.
 """
 from __future__ import annotations
 
@@ -24,6 +29,25 @@ VALID_STATUSES = {
     "completed",
     "rejected",
 }
+
+# type -> ID prefix
+TICKET_TYPES: Dict[str, str] = {
+    "feature": "FEAT",
+    "bug": "BUG",
+    "chore": "CHORE",
+    "refactor": "REF",
+    "docs": "DOC",
+    "test": "TEST",
+    "spike": "SPIKE",
+    "security": "SEC",
+    "perf": "PERF",
+}
+SEVERITIES = ("critical", "high", "medium", "low")
+PRIORITIES = ("P0", "P1", "P2", "P3")
+
+
+def ticket_type(item: Dict[str, Any]) -> str:
+    return item.get("type") or "feature"
 
 
 def ensure_backlog_dir() -> None:
@@ -52,18 +76,23 @@ def save_backlog(data: Dict[str, Any]) -> None:
     render_markdown(data)
 
 
-def next_feature_id(features: List[Dict[str, Any]]) -> str:
+def next_ticket_id(features: List[Dict[str, Any]], ttype: str = "feature") -> str:
+    prefix = TICKET_TYPES[ttype]
     highest = 0
     for feat in features:
         fid = feat.get("id", "")
-        if fid.startswith("FEAT-"):
+        if fid.startswith(prefix + "-"):
             try:
                 num = int(fid.split("-")[1])
                 if num > highest:
                     highest = num
             except ValueError:
                 pass
-    return f"FEAT-{highest + 1:03d}"
+    return f"{prefix}-{highest + 1:03d}"
+
+
+def next_feature_id(features: List[Dict[str, Any]]) -> str:
+    return next_ticket_id(features, "feature")
 
 
 def add_feature(
@@ -78,18 +107,34 @@ def add_feature(
     open_questions: Optional[List[str]] = None,
     status: str = "ready_for_sprint",
     feature_id: Optional[str] = None,
+    ticket_type: str = "feature",
+    priority: Optional[str] = None,
+    severity: Optional[str] = None,
+    repro_steps: Optional[List[str]] = None,
+    expected: str = "",
+    actual: str = "",
+    affected: Optional[List[str]] = None,
+    related: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     if status not in VALID_STATUSES:
         raise ValueError(f"Invalid status '{status}'. Must be one of {VALID_STATUSES}")
+    if ticket_type not in TICKET_TYPES:
+        raise ValueError(f"Invalid type '{ticket_type}'. Must be one of {sorted(TICKET_TYPES)}")
+    if priority is not None and priority not in PRIORITIES:
+        raise ValueError(f"Invalid priority '{priority}'. Must be one of {PRIORITIES}")
+    if severity is not None and severity not in SEVERITIES:
+        raise ValueError(f"Invalid severity '{severity}'. Must be one of {SEVERITIES}")
 
     data = load_backlog()
     features = data.get("features", [])
 
-    fid = feature_id or next_feature_id(features)
+    fid = feature_id or next_ticket_id(features, ticket_type)
     now = datetime.now(timezone.utc).isoformat()
 
     new_feat = {
         "id": fid,
+        "type": ticket_type,
+        "priority": priority,
         "title": title.strip(),
         "description": description.strip(),
         "status": status,
@@ -106,6 +151,17 @@ def add_feature(
         "open_questions": open_questions or [],
         "sprint_id": None,
     }
+    if ticket_type in ("bug", "security") or severity or repro_steps or expected or actual:
+        new_feat["bug"] = {
+            "severity": severity,
+            "repro_steps": repro_steps or [],
+            "expected": expected.strip(),
+            "actual": actual.strip(),
+        }
+    if affected:
+        new_feat["affected"] = affected
+    if related:
+        new_feat["related"] = related
 
     # Replace if ID exists, otherwise append
     existing_idx = next((i for i, f in enumerate(features) if f.get("id") == fid), None)
@@ -163,8 +219,8 @@ def render_markdown(data: Optional[Dict[str, Any]] = None) -> str:
         "",
         "## Summary",
         "",
-        "| ID | Title | Status | Sprint | Criteria |",
-        "| :--- | :--- | :--- | :--- | :--- |",
+        "| ID | Type | Priority | Title | Status | Sprint | Criteria |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
     ]
 
     for f in features:
@@ -173,10 +229,13 @@ def render_markdown(data: Optional[Dict[str, Any]] = None) -> str:
         status = f.get("status", "")
         sprint = f.get("sprint_id") or "-"
         crit_count = len(f.get("acceptance_criteria", []))
-        lines.append(f"| **{fid}** | {title} | `{status}` | {sprint} | {crit_count} criteria |")
+        lines.append(
+            f"| **{fid}** | {ticket_type(f)} | {f.get('priority') or '-'} | {title} "
+            f"| `{status}` | {sprint} | {crit_count} criteria |"
+        )
 
     lines.append("")
-    lines.append("## Feature Details")
+    lines.append("## Ticket Details")
     lines.append("")
 
     for f in features:
@@ -191,9 +250,32 @@ def render_markdown(data: Optional[Dict[str, Any]] = None) -> str:
 
         lines.extend([
             f"### {fid}: {title}",
+            f"- **Type:** {ticket_type(f)}",
+            f"- **Priority:** {f.get('priority') or 'Unset'}",
             f"- **Status:** `{status}`",
             f"- **Sprint:** {f.get('sprint_id') or 'Unassigned'}",
             f"- **Description:** {desc}",
+        ])
+        if f.get("affected"):
+            lines.append(f"- **Affected:** {', '.join(f['affected'])}")
+        if f.get("related"):
+            lines.append(f"- **Related:** {', '.join(f['related'])}")
+        bug = f.get("bug")
+        if bug:
+            lines.extend([
+                "",
+                "#### Bug Report",
+                f"- **Severity:** {bug.get('severity') or 'Unset'}",
+                f"- **Expected:** {bug.get('expected') or 'N/A'}",
+                f"- **Actual:** {bug.get('actual') or 'N/A'}",
+                "- **Steps to reproduce:**",
+            ])
+            steps = bug.get("repro_steps") or []
+            for n, step in enumerate(steps, 1):
+                lines.append(f"  {n}. {step}")
+            if not steps:
+                lines.append("  *(None specified)*")
+        lines.extend([
             "",
             "#### Deliberation Summary",
             f"- **Dev 1 (Architecture & Strategy):** {delib.get('dev1_perspective') or 'N/A'}",
@@ -240,6 +322,7 @@ def main() -> None:
     # list
     list_p = sub.add_parser("list", help="List backlog features")
     list_p.add_argument("--status", choices=list(VALID_STATUSES), help="Filter by status")
+    list_p.add_argument("--type", choices=sorted(TICKET_TYPES), help="Filter by ticket type")
     list_p.add_argument("--json", action="store_true", help="Output as JSON")
 
     # show
@@ -247,8 +330,16 @@ def main() -> None:
     show_p.add_argument("id", help="Feature ID (e.g. FEAT-001)")
 
     # add
-    add_p = sub.add_parser("add", help="Add or update a feature")
-    add_p.add_argument("--id", help="Explicit Feature ID (optional)")
+    add_p = sub.add_parser("add", help="Add or update a ticket")
+    add_p.add_argument("--id", help="Explicit ticket ID (optional)")
+    add_p.add_argument("--type", default="feature", choices=sorted(TICKET_TYPES), help="Ticket type")
+    add_p.add_argument("--priority", choices=PRIORITIES, help="P0 (urgent) .. P3 (low)")
+    add_p.add_argument("--severity", choices=SEVERITIES, help="Bug/security severity")
+    add_p.add_argument("--repro", action="append", default=[], help="Bug repro step (repeatable, in order)")
+    add_p.add_argument("--expected", default="", help="Bug: expected behaviour")
+    add_p.add_argument("--actual", default="", help="Bug: actual behaviour")
+    add_p.add_argument("--affected", action="append", default=[], help="Affected file/module/endpoint")
+    add_p.add_argument("--related", action="append", default=[], help="Related ticket ID")
     add_p.add_argument("--title", required=True, help="Feature title")
     add_p.add_argument("--desc", required=True, help="Feature description")
     add_p.add_argument("--dev1", default="", help="Dev 1 deliberation summary")
@@ -276,21 +367,26 @@ def main() -> None:
         feats = data.get("features", [])
         if args.status:
             feats = [f for f in feats if f.get("status") == args.status]
+        if args.type:
+            feats = [f for f in feats if ticket_type(f) == args.type]
         if args.json:
             print(json.dumps(feats, indent=2))
         else:
             if not feats:
-                print("No features in backlog.")
+                print("No tickets in backlog.")
             else:
-                print(f"{'ID':<10} {'STATUS':<20} {'SPRINT':<12} {'TITLE'}")
-                print("-" * 65)
+                print(f"{'ID':<11} {'TYPE':<9} {'PRI':<4} {'STATUS':<20} {'SPRINT':<12} {'TITLE'}")
+                print("-" * 80)
                 for f in feats:
-                    print(f"{f.get('id',''):<10} {f.get('status',''):<20} {str(f.get('sprint_id') or '-'):<12} {f.get('title','')}")
+                    print(
+                        f"{f.get('id',''):<11} {ticket_type(f):<9} {f.get('priority') or '-':<4} "
+                        f"{f.get('status',''):<20} {str(f.get('sprint_id') or '-'):<12} {f.get('title','')}"
+                    )
 
     elif args.cmd == "show":
         feat = get_feature(args.id)
         if not feat:
-            print(f"Feature {args.id} not found.")
+            print(f"Ticket {args.id} not found.")
             exit(1)
         print(json.dumps(feat, indent=2))
 
@@ -307,8 +403,16 @@ def main() -> None:
             open_questions=args.question,
             status=args.status,
             feature_id=args.id,
+            ticket_type=args.type,
+            priority=args.priority,
+            severity=args.severity,
+            repro_steps=args.repro,
+            expected=args.expected,
+            actual=args.actual,
+            affected=args.affected,
+            related=args.related,
         )
-        print(f"Added feature: {feat['id']} - {feat['title']} [{feat['status']}]")
+        print(f"Added {feat['type']}: {feat['id']} - {feat['title']} [{feat['status']}]")
 
     elif args.cmd == "status":
         feat = update_feature_status(args.id, args.status, sprint_id=args.sprint)
