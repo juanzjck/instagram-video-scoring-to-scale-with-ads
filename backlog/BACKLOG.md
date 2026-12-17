@@ -1,6 +1,6 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-12-17T16:14:06.600639+00:00*
+*Last updated: 2026-12-17T16:18:29.851004+00:00*
 
 ## Summary
 
@@ -40,14 +40,14 @@
 | **FEAT-025** | feature | P1 | Storage layer: users and session data in Postgres, media in S3 | `completed` | sprint-13 | 5 criteria |
 | **CHORE-002** | chore | P1 | Import existing sessions and users, then verify every file | `completed` | sprint-13 | 4 criteria |
 | **SEC-001** | security | P1 | Replace the hard-coded default JWT secret | `completed` | sprint-13 | 3 criteria |
-| **CHORE-003** | chore | P2 | Cutover: password document on the Desktop, then remove uploads/ from the Mac | `in_sprint` | sprint-13 | 4 criteria |
+| **CHORE-003** | chore | P2 | Cutover: password document on the Desktop, then remove uploads/ from the Mac | `completed` | sprint-13 | 4 criteria |
 | **SEC-002** | security | P1 | Deleted or demoted users keep access until their token expires | `in_sprint` | sprint-15 | 2 criteria |
 | **SEC-003** | security | P1 | GET /api/auth/users lists every account without login | `in_sprint` | sprint-15 | 1 criteria |
 | **PERF-001** | perf | P1 | Slow runs list and evaluations: session.json re-read ~41,000 times, results not persisted | `completed` | - | 3 criteria |
 | **FEAT-026** | feature | P2 | Bento redesign of the review card, Evaluation results, collection Dashboard and Recap | `completed` | sprint-14 | 9 criteria |
 | **SEC-004** | security | P1 | Blind review cards send AI notes to the reviewer's browser | `completed` | sprint-14 | 2 criteria |
 | **SEC-005** | security | P1 | Admin routes work without a login | `in_sprint` | sprint-15 | 3 criteria |
-| **BUG-006** | bug | P0 | Encrypted backup built on the exFAT drive turned into zeros after a remount | `in_sprint` | sprint-15 | 3 criteria |
+| **BUG-006** | bug | P0 | Encrypted backup built on the exFAT drive turned into zeros after a remount | `completed` | sprint-15 | 3 criteria |
 
 ## Ticket Details
 
@@ -1155,7 +1155,7 @@
 ### CHORE-003: Cutover: password document on the Desktop, then remove uploads/ from the Mac
 - **Type:** chore
 - **Priority:** P2
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-13
 - **Description:** Write one document on the user's Desktop with the generated passwords (archive, Postgres, MinIO). Only after the user confirms, remove uploads/ from the Mac; the encrypted archive and the Docker stack hold the data.
 - **Affected:** uploads/
@@ -1371,7 +1371,7 @@
 ### BUG-006: Encrypted backup built on the exFAT drive turned into zeros after a remount
 - **Type:** bug
 - **Priority:** P0
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-15
 - **Description:** The archive of CHORE-001 passed its check on 2026-12-16 and was unreadable on 2026-12-17: 2,320 of its 2,425 MB were zeros. The image was built in place on the exFAT drive and checked without a remount, so the check read it from memory. Found by the final verification before removing uploads/ (TASK-13-10); nothing had been deleted.
 - **Affected:** scripts/backup_uploads.py

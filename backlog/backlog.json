@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-17T16:14:06.600639+00:00",
+  "updated_at": "2026-12-17T16:18:29.851004+00:00",
   "features": [
     {
       "id": "FEAT-001",
@@ -1360,9 +1360,9 @@
       "priority": "P2",
       "title": "Cutover: password document on the Desktop, then remove uploads/ from the Mac",
       "description": "Write one document on the user's Desktop with the generated passwords (archive, Postgres, MinIO). Only after the user confirms, remove uploads/ from the Mac; the encrypted archive and the Docker stack hold the data.",
-      "status": "in_sprint",
+      "status": "completed",
       "created_at": "2026-12-17T03:39:14.162369+00:00",
-      "updated_at": "2026-12-17T03:39:14.174703+00:00",
+      "updated_at": "2026-12-17T16:18:29.768477+00:00",
       "deliberation": {
         "dev1_perspective": "Password document is created outside the repo with owner-only permissions (600).",
         "dev2_perspective": "Removal cannot be undone. Gate: backup and import verified, and the user has tested the app and opened the archive with the password.",
@@ -1640,9 +1640,9 @@
       "priority": "P0",
       "title": "Encrypted backup built on the exFAT drive turned into zeros after a remount",
       "description": "The archive of CHORE-001 passed its check on 2026-12-16 and was unreadable on 2026-12-17: 2,320 of its 2,425 MB were zeros. The image was built in place on the exFAT drive and checked without a remount, so the check read it from memory. Found by the final verification before removing uploads/ (TASK-13-10); nothing had been deleted.",
-      "status": "in_sprint",
+      "status": "completed",
       "created_at": "2026-12-17T16:14:06.479041+00:00",
-      "updated_at": "2026-12-17T16:14:06.600627+00:00",
+      "updated_at": "2026-12-17T16:18:29.850220+00:00",
       "deliberation": {
         "dev1_perspective": "",
         "dev2_perspective": "",

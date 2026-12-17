@@ -2,10 +2,10 @@
   "sprint_id": "sprint-15",
   "title": "Login required everywhere, and a backup that survives a remount",
   "goal": "No route answers without a login unless it is on a short public list; a token counts only while its account exists; the uploads/ backup is verified from the drive itself.",
-  "status": "planned",
+  "status": "qa_review",
   "branch": "sprint/sprint-15",
   "created_at": "2026-12-17T16:14:06.591031+00:00",
-  "updated_at": "2026-12-17T16:14:07.581971+00:00",
+  "updated_at": "2026-12-17T16:18:29.588426+00:00",
   "features": [
     "SEC-002",
     "SEC-003",
@@ -107,7 +107,7 @@
       "title": "Build the backup on the Mac, copy, remount, then verify",
       "description": "",
       "assigned_role": "senior-ai-system-developer",
-      "status": "pending",
+      "status": "dev_complete",
       "target_files": [
         "scripts/backup_uploads.py"
       ],

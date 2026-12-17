@@ -1,10 +1,10 @@
 # Sprint Plan: sprint-15 - Login required everywhere, and a backup that survives a remount
 
-- **Status:** `planned`
+- **Status:** `qa_review`
 - **Sprint Goal:** No route answers without a login unless it is on a short public list; a token counts only while its account exists; the uploads/ backup is verified from the drive itself.
 - **Features:** SEC-002, SEC-003, SEC-005, BUG-006
 - **Branch:** `sprint/sprint-15` (branched from `develop`, merges to `develop` only; never merge to `main`/`master`)
-- **Last Updated:** 2026-12-17T16:14:07.581971+00:00
+- **Last Updated:** 2026-12-17T16:18:29.588426+00:00
 
 ## Tasks Breakdown
 
@@ -14,7 +14,7 @@
 | **TASK-15-02** | SEC-003 | Remove the public account list | `senior-ai-system-developer` | `dev_complete` | `app/main.py`, `tests/test_auth_rbac_offline.py` |
 | **TASK-15-03** | SEC-005 | Login required by default, with an explicit public list | `senior-ai-system-developer` | `dev_complete` | `app/main.py`, `tests/test_login_required_offline.py` |
 | **TASK-15-04** | SEC-005 | Signed links for clips, captions, keyframes and recaps; downloads and the last save send the login | `senior-ai-system-developer` | `dev_complete` | `app/auth.py`, `app/main.py`, `app/pipeline.py`, `app/dataset.py`, `app/static/app.js` |
-| **TASK-15-05** | BUG-006 | Build the backup on the Mac, copy, remount, then verify | `senior-ai-system-developer` | `pending` | `scripts/backup_uploads.py` |
+| **TASK-15-05** | BUG-006 | Build the backup on the Mac, copy, remount, then verify | `senior-ai-system-developer` | `dev_complete` | `scripts/backup_uploads.py` |
 
 ## Task Details & Acceptance Criteria
 
@@ -67,7 +67,7 @@
 ---
 
 ### TASK-15-05: Build the backup on the Mac, copy, remount, then verify
-- **Status:** `pending`
+- **Status:** `dev_complete`
 - **Description:** 
 
 #### Acceptance Criteria

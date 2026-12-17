@@ -11,6 +11,7 @@ reaches hdiutil on stdin only.
 The image is built on the Mac and copied to the drive front to back. Never build it on the drive: an image written in place
 on exFAT read back correctly from memory, then turned into zeros once the drive was remounted (BUG-006). For the same reason
 the drive is unmounted and mounted again before the check, so every byte comes from the drive: close files on it first.
+--verify does the same.
 """
 import argparse
 import ctypes
@@ -111,6 +112,17 @@ def verify(image, pw):
         hdiutil("detach", mnt)
 
 
+def verify_from_drive(image, pw):
+    """verify() on a copy made from the drive: the archive holds each content once but the check reads every path, which
+    would take the better part of an hour over USB. Both are hashed, so the copy is the same bytes."""
+    with tempfile.TemporaryDirectory(prefix="partgram-verify-") as tmp:
+        copy = Path(tmp) / image.name
+        shutil.copyfile(image, copy)
+        if sha(copy) != sha(image):
+            sys.exit("VERIFY FAILED: two reads of the image differ")
+        return verify(copy, pw)
+
+
 def remount(folder):
     """Unmount and mount the drive `folder` is on, so what is read next comes from the drive and not from memory."""
     vol = folder.resolve()
@@ -134,7 +146,8 @@ def main():
     a = ap.parse_args()
     pw = password(a.secrets, create=not a.verify)
     if a.verify:
-        ok, _ = verify(a.dest, pw)
+        remount(a.dest.parent)
+        ok, _ = verify_from_drive(a.dest, pw)
         sys.exit(0 if ok else "VERIFY FAILED")
     if not a.dest.is_dir():
         sys.exit(f"no such folder: {a.dest}")
@@ -183,7 +196,7 @@ def main():
     if sha(image) != image_sha:
         sys.exit("VERIFY FAILED: the image on the drive differs from the one that was built")
     print("image on the drive is identical after the remount; checking every file in it", flush=True)
-    ok, _ = verify(image, pw)
+    ok, _ = verify_from_drive(image, pw)
     same = tree(UPLOADS) == (files, links, dirs) and hash_tree(UPLOADS, files) == sums
     print("originals unchanged:", same)
     if not (ok and same):

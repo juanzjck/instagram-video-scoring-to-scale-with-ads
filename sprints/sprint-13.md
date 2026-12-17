@@ -1,10 +1,10 @@
 # Sprint Plan: sprint-13 - Local data migration: Postgres, mock S3 and Docker
 
-- **Status:** `in_progress`
+- **Status:** `qa_review`
 - **Sprint Goal:** Back up uploads/ encrypted on the external drive, run the app locally on Postgres and S3 through /run-local, verify every imported file, and remove the Mac originals only after the user confirms.
 - **Features:** CHORE-001, FEAT-024, FEAT-025, CHORE-002, SEC-001, CHORE-003
 - **Branch:** `sprint/sprint-13` (branched from `develop`, merges to `develop` only; never merge to `main`/`master`)
-- **Last Updated:** 2026-12-17T07:52:23.788369+00:00
+- **Last Updated:** 2026-12-17T16:18:29.683495+00:00
 
 ## Tasks Breakdown
 
@@ -19,7 +19,7 @@
 | **TASK-13-07** | FEAT-024 | /run-local command | `senior-ai-system-developer` | `qa_passed` | `scripts/run-local.sh`, `.claude/commands/run-local.md`, `README.md`, `CLAUDE.md` |
 | **TASK-13-08** | CHORE-002 | QA: full suite and live smoke test | `qa` | `qa_passed` | `tests/` |
 | **TASK-13-09** | CHORE-003 | Password document on the Desktop | `senior-ai-system-developer` | `qa_passed` | - |
-| **TASK-13-10** | CHORE-003 | USER CONFIRMATION REQUIRED: remove uploads/ from the Mac | `senior-ai-system-developer` | `pending` | - |
+| **TASK-13-10** | CHORE-003 | USER CONFIRMATION REQUIRED: remove uploads/ from the Mac | `senior-ai-system-developer` | `dev_complete` | - |
 
 ## Task Details & Acceptance Criteria
 
@@ -145,7 +145,7 @@
 ---
 
 ### TASK-13-10: USER CONFIRMATION REQUIRED: remove uploads/ from the Mac
-- **Status:** `pending`
+- **Status:** `dev_complete`
 - **Description:** Run only after the user tested the app and archive and explicitly says yes. Verify again first.
 
 #### Acceptance Criteria
