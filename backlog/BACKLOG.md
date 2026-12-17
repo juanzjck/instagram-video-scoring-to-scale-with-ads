@@ -1,6 +1,6 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-12-17T07:52:23.899911+00:00*
+*Last updated: 2026-12-17T08:12:53.541706+00:00*
 
 ## Summary
 
@@ -44,8 +44,8 @@
 | **SEC-002** | security | P1 | Deleted or demoted users keep access until their token expires | `ready_for_sprint` | - | 2 criteria |
 | **SEC-003** | security | P1 | GET /api/auth/users lists every account without login | `ready_for_sprint` | - | 1 criteria |
 | **PERF-001** | perf | P1 | Slow runs list and evaluations: session.json re-read ~41,000 times, results not persisted | `completed` | - | 3 criteria |
-| **FEAT-026** | feature | P2 | Bento redesign of the review card, Evaluation results, collection Dashboard and Recap | `in_sprint` | sprint-14 | 9 criteria |
-| **SEC-004** | security | P1 | Blind review cards send AI notes to the reviewer's browser | `in_sprint` | sprint-14 | 2 criteria |
+| **FEAT-026** | feature | P2 | Bento redesign of the review card, Evaluation results, collection Dashboard and Recap | `completed` | sprint-14 | 9 criteria |
+| **SEC-004** | security | P1 | Blind review cards send AI notes to the reviewer's browser | `completed` | sprint-14 | 2 criteria |
 | **SEC-005** | security | P1 | Admin routes work without a login | `ready_for_sprint` | - | 3 criteria |
 
 ## Ticket Details
@@ -1268,7 +1268,7 @@
 ### FEAT-026: Bento redesign of the review card, Evaluation results, collection Dashboard and Recap
 - **Type:** feature
 - **Priority:** P2
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-14
 - **Description:** Improve the web app's design with a bento layout where the user decides at a glance; dense data stays in tables. Keeps PartGram mint-and-ink tokens, vanilla JS/CSS, no CDN and no new dependency. Signature: on the review card the verdict tile leads and the 9:16 clip stands beside it as the tall tile. User decisions (2026-12-16): the card vs text timing study is finished, so the review card is redesigned; text on mint buttons becomes dark ink.
 - **Affected:** app/static/style.css, app/static/app.js, app/static/index.html, app/static/blind_review.html, app/evaluate.py (timing split only)
@@ -1304,7 +1304,7 @@
 ### SEC-004: Blind review cards send AI notes to the reviewer's browser
 - **Type:** security
 - **Priority:** P1
-- **Status:** `in_sprint`
+- **Status:** `completed`
 - **Sprint:** sprint-14
 - **Description:** Both blind review routes (the public link and the logged-in tester card) return AI-made content. Verdict, score and features are removed, but AI frame notes, AI-read on-screen text, injection flags and the name of the provider that scored the video stay in the JSON. _strip_ai does not list these keys, so applying it to the public route is not enough. The pages do not show them; developer tools do. This can bias a blind review. Confirmed by reading the code, not by a live request.
 - **Affected:** app/pipeline.py, app/main.py, app/static/blind_review.html

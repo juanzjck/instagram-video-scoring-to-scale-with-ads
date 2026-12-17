@@ -41,7 +41,7 @@ else:
 
 # When the redesigned review card went live (ISO time with offset); None = not yet. Decision times measured before it
 # were made with another layout, so evaluate.reviewer_timing reports them as a separate group.
-CARD_REDESIGN_AT = None
+CARD_REDESIGN_AT = "2026-12-17T08:13:03+00:00"
 
 STATIC = ROOT / "app" / "static"
 UPLOADS = ROOT / "uploads"                  # one folder per dataset built in the Dataset form

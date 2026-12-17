@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-17T07:52:23.899911+00:00",
+  "updated_at": "2026-12-17T08:12:53.541706+00:00",
   "features": [
     {
       "id": "FEAT-001",
@@ -1505,9 +1505,9 @@
       "priority": "P2",
       "title": "Bento redesign of the review card, Evaluation results, collection Dashboard and Recap",
       "description": "Improve the web app's design with a bento layout where the user decides at a glance; dense data stays in tables. Keeps PartGram mint-and-ink tokens, vanilla JS/CSS, no CDN and no new dependency. Signature: on the review card the verdict tile leads and the 9:16 clip stands beside it as the tall tile. User decisions (2026-12-16): the card vs text timing study is finished, so the review card is redesigned; text on mint buttons becomes dark ink.",
-      "status": "in_sprint",
+      "status": "completed",
       "created_at": "2026-12-17T04:45:35.796712+00:00",
-      "updated_at": "2026-12-17T04:48:19.525990+00:00",
+      "updated_at": "2026-12-17T08:12:53.541684+00:00",
       "deliberation": {
         "dev1_perspective": "12-column .bento grid with .tile added to the existing .panel and size classes; container queries on the content area (12 columns above 900 px, 6 at 600-900, 1 below). Review card (renderCard, card mode only): verdict + score + range 8 columns, clip 4 x 2 rows, reasons 8, engagement 6, content features 6, keyframes 12, transcript 12. Results (renderResults): recall, false SCALE and AI-vs-human time tiles first, then tables; export, thresholds and answer keys last. Dashboard: one tile per prompt, runs table full width. Recap: video 4, facts + narration 8. Not bento: Sessions, activity, forms, users/trash/stopped tables, prompts; they only inherit the shared tokens and accessibility fixes. Do not touch .rep-* (FEAT-022). main must not be the grid (updateJobBanner prepends to it); keep ids and data attributes used by app.js; one video per card; sticky decision bar outside the grid.",
         "dev2_perspective": "Hard constraints: null shows 'not available', never 0 or an empty bar; banners (rule guard, injection) full width before the verdict; final and model verdict as today; text mode unchanged; blind and tester views never reuse renderCard nor show AI-shaped placeholders; forbidden tiles are absent from the DOM; esc() on all user/model text; polling patches by id and does not add re-renders; ground-truth lock texts and confirmation kept. Contrast today: white on #2ECC8F 2.07, hover 2.54, blind SCALE/DEFER 3.30/2.15, muted/tester/admin chips 3.86/3.90/4.12; ink on mint is 8.24.",
@@ -1552,9 +1552,9 @@
       "priority": "P1",
       "title": "Blind review cards send AI notes to the reviewer's browser",
       "description": "Both blind review routes (the public link and the logged-in tester card) return AI-made content. Verdict, score and features are removed, but AI frame notes, AI-read on-screen text, injection flags and the name of the provider that scored the video stay in the JSON. _strip_ai does not list these keys, so applying it to the public route is not enough. The pages do not show them; developer tools do. This can bias a blind review. Confirmed by reading the code, not by a live request.",
-      "status": "in_sprint",
+      "status": "completed",
       "created_at": "2026-12-17T04:45:35.801557+00:00",
-      "updated_at": "2026-12-17T04:48:19.523303+00:00",
+      "updated_at": "2026-12-17T08:12:53.538341+00:00",
       "deliberation": {
         "dev1_perspective": "Build the blind card from an allow-list of factual fields in pipeline.blind_card, used by both routes, instead of removing known AI fields one by one.",
         "dev2_perspective": "Keep media URLs and factual metrics; check that _AI_KEYS covers frame notes and injection flags. Also escape quotes in the esc() of blind_review.html and drop the raw video_id from onclick.",
