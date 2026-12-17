@@ -1,0 +1,240 @@
+{
+  "sprint_id": "sprint-14",
+  "title": "Blind review fix and bento redesign",
+  "goal": "Stop AI content reaching blind reviewers, then give the review card, Evaluation results, collection Dashboard and Recap a readable bento layout without changing scoring.",
+  "status": "planned",
+  "branch": "sprint/sprint-14",
+  "created_at": "2026-12-17T04:48:19.520984+00:00",
+  "updated_at": "2026-12-17T04:48:19.535541+00:00",
+  "features": [
+    "SEC-004",
+    "FEAT-026"
+  ],
+  "tasks": [
+    {
+      "id": "TASK-14-01",
+      "feature_id": "SEC-004",
+      "title": "Blind card returns only factual fields",
+      "description": "Allow-list in pipeline.blind_card, used by the public link and the tester route. In blind_review.html escape quotes in esc() and replace the inline onclick that holds a raw video_id with a data attribute.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [
+        "app/pipeline.py",
+        "app/main.py",
+        "app/static/blind_review.html",
+        "tests/test_blind_review_offline.py",
+        "tests/test_tester_assignment_offline.py"
+      ],
+      "dependencies": [],
+      "acceptance_criteria": [
+        "Planted AI values never appear in either blind response",
+        "Clip, captions, frames, metrics, caption and text summary still work on both pages",
+        "Admin and brand review card is unchanged"
+      ],
+      "test_requirements": [
+        "Planted-value test on both routes",
+        "A video id or caption with quotes cannot break out of an attribute"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-14-02",
+      "feature_id": "FEAT-026",
+      "title": "Shared bento grid, ink-on-mint and accessibility base",
+      "description": "12-column .bento with .tile and size classes, container breakpoints at 900 and 600 px, ink text on mint buttons, darker muted/tester/admin chips, global visible focus, reduced motion and [hidden] rule. Add .bento beside .top/.grid2; leave .rep-* alone. Bump the static versions and their six test assertions.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [
+        "app/static/style.css",
+        "app/static/app.js",
+        "app/static/index.html",
+        "tests/test_bento_ui.py",
+        "tests/test_sessions_ui.py",
+        "tests/test_resume_ui.py"
+      ],
+      "dependencies": [],
+      "acceptance_criteria": [
+        "Text contrast at least 4.5:1 and focus ring 3:1, computed from the CSS tokens",
+        "No CSS order or dense packing",
+        "Testers do not see the Card/Text switch",
+        "No screen changes structure yet"
+      ],
+      "test_requirements": [
+        "Contrast and breakpoint checks on style.css",
+        "Version assertions updated"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-14-03",
+      "feature_id": "FEAT-026",
+      "title": "Evaluation results: top tiles",
+      "description": "renderResults opens with recall, false SCALE and AI vs human time tiles, then the tables; export, thresholds and answer keys move last.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [
+        "app/static/style.css",
+        "app/static/app.js",
+        "app/static/index.html",
+        "tests/test_bento_ui.py"
+      ],
+      "dependencies": [
+        "TASK-14-02"
+      ],
+      "acceptance_criteria": [
+        "Missing values show 'not available' with no empty bar; a real 0 shows 0",
+        "No accuracy number before the ground truth is locked; lock texts and confirmation unchanged",
+        "Wide tables scroll inside their tile"
+      ],
+      "test_requirements": [
+        "renderResults with null, zero, locked and unlocked payloads"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-14-04",
+      "feature_id": "FEAT-026",
+      "title": "Collection Dashboard and Recap tiles",
+      "description": "One tile per prompt inside #coll-dashboard with the runs table full width; recap video beside its facts and narration. #br-panel stays outside the refreshed area.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [
+        "app/static/style.css",
+        "app/static/app.js",
+        "app/static/index.html",
+        "tests/test_bento_ui.py"
+      ],
+      "dependencies": [
+        "TASK-14-03"
+      ],
+      "acceptance_criteria": [
+        "Dashboard works with 0, 1 and 100 runs, partial and running",
+        "A refresh does not move focus or reset the bulk panel",
+        "Recap with no video shows a clear message"
+      ],
+      "test_requirements": [
+        "Dashboard and recap with empty, partial and full payloads"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-14-05",
+      "feature_id": "FEAT-026",
+      "title": "Keep card timings from before and after the redesign apart",
+      "description": "First save the current timing results to a local file outside git, because it can hold reviewer names. Then split reviewer_timing by decision timestamp at the new card's release time and label both groups in Evaluation results. No change to saved decisions.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [
+        "app/evaluate.py",
+        "app/config.py",
+        "app/static/app.js",
+        "tests/test_bento_ui.py"
+      ],
+      "dependencies": [
+        "TASK-14-04"
+      ],
+      "acceptance_criteria": [
+        "Old and new card timings are never averaged together",
+        "Existing decisions are not rewritten",
+        "A decision without a timestamp counts as before the release",
+        "Accuracy and all other evaluation numbers are identical to before"
+      ],
+      "test_requirements": [
+        "Split test around the release time, including missing timestamps"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-14-06",
+      "feature_id": "FEAT-026",
+      "title": "Review card bento",
+      "description": "Card mode only: banners, then verdict + score + range, tall clip to its right, then reasons, engagement, content features, keyframes, transcript. Text mode and the sticky decision bar stay as they are. A finished background job must not reload a card in use.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [
+        "app/static/style.css",
+        "app/static/app.js",
+        "app/static/index.html",
+        "tests/test_bento_ui.py"
+      ],
+      "dependencies": [
+        "TASK-14-05"
+      ],
+      "acceptance_criteria": [
+        "At 1440 px verdict, score, range and clip are visible without scrolling",
+        "Guard banners come before the verdict and are never collapsed",
+        "On a phone the verdict comes before the clip; DOM, visual and Tab order match",
+        "Background job completion keeps playback, override note and timer",
+        "Old .top and .grid2 rules removed"
+      ],
+      "test_requirements": [
+        "renderCard scored, unscored, nulls, zero, no clip, override, injection, text mode",
+        "Job-completion test for a card in use"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-14-07",
+      "feature_id": "FEAT-026",
+      "title": "Blind review page: contrast, keyboard and phone layout",
+      "description": "Readable Scale/Defer buttons, queue items as buttons, one-column layout at 360 px, versioned stylesheet. No new content.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [
+        "app/static/blind_review.html",
+        "tests/test_bento_ui.py"
+      ],
+      "dependencies": [
+        "TASK-14-01",
+        "TASK-14-06"
+      ],
+      "acceptance_criteria": [
+        "Queue and decisions work by keyboard",
+        "No sideways scrolling at 360 px",
+        "No AI-shaped field or placeholder"
+      ],
+      "test_requirements": [
+        "Markup, contrast and planted-value checks"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-14-08",
+      "feature_id": "FEAT-026",
+      "title": "Full check in a real browser",
+      "description": "Throwaway copy of the app on its own port with seed users, synthetic data and no keys. Four screens plus blind review at 360, 768 and 1440 px: populated, empty, missing values, long Spanish text, override, injection, each role. Fix what it finds, then full suite and codemap.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [
+        "tests/test_bento_ui.py",
+        "documentation/CODEBASE_MAP.md"
+      ],
+      "dependencies": [
+        "TASK-14-07"
+      ],
+      "acceptance_criteria": [
+        "No page scrolls sideways at any width",
+        "Before and after screenshots for the user",
+        "Live stack, real accounts and data/users.json untouched",
+        "P5, flatten, scoring and API calls unchanged"
+      ],
+      "test_requirements": [
+        "Full offline suite",
+        "codemap.py --check"
+      ],
+      "dev_notes": ""
+    }
+  ],
+  "qa_results": {
+    "verdict": null,
+    "pytest_summary": "",
+    "invariants_checked": [],
+    "bugs": []
+  },
+  "deployment": {
+    "needed": false,
+    "deployed": false,
+    "endpoint_checked": "",
+    "status": "pending"
+  }
+}

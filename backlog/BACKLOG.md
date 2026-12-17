@@ -1,6 +1,6 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-12-17T04:42:51.508801+00:00*
+*Last updated: 2026-12-17T04:48:19.526004+00:00*
 
 ## Summary
 
@@ -44,6 +44,8 @@
 | **SEC-002** | security | P1 | Deleted or demoted users keep access until their token expires | `ready_for_sprint` | - | 2 criteria |
 | **SEC-003** | security | P1 | GET /api/auth/users lists every account without login | `ready_for_sprint` | - | 1 criteria |
 | **PERF-001** | perf | P1 | Slow runs list and evaluations: session.json re-read ~41,000 times, results not persisted | `completed` | - | 3 criteria |
+| **FEAT-026** | feature | P2 | Bento redesign of the review card, Evaluation results, collection Dashboard and Recap | `in_sprint` | sprint-14 | 9 criteria |
+| **SEC-004** | security | P1 | Blind review cards send AI notes to the reviewer's browser | `in_sprint` | sprint-14 | 2 criteria |
 
 ## Ticket Details
 
@@ -1259,5 +1261,73 @@
 #### Test Plan
 - Offline tests for invalidation per input
 - Before/after comparison on the real data (read only)
+
+---
+
+### FEAT-026: Bento redesign of the review card, Evaluation results, collection Dashboard and Recap
+- **Type:** feature
+- **Priority:** P2
+- **Status:** `in_sprint`
+- **Sprint:** sprint-14
+- **Description:** Improve the web app's design with a bento layout where the user decides at a glance; dense data stays in tables. Keeps PartGram mint-and-ink tokens, vanilla JS/CSS, no CDN and no new dependency. Signature: on the review card the verdict tile leads and the 9:16 clip stands beside it as the tall tile. User decisions (2026-12-16): the card vs text timing study is finished, so the review card is redesigned; text on mint buttons becomes dark ink.
+- **Affected:** app/static/style.css, app/static/app.js, app/static/index.html, app/static/blind_review.html, app/evaluate.py (timing split only)
+- **Related:** FEAT-022
+
+#### Deliberation Summary
+- **Dev 1 (Architecture & Strategy):** 12-column .bento grid with .tile added to the existing .panel and size classes; container queries on the content area (12 columns above 900 px, 6 at 600-900, 1 below). Review card (renderCard, card mode only): verdict + score + range 8 columns, clip 4 x 2 rows, reasons 8, engagement 6, content features 6, keyframes 12, transcript 12. Results (renderResults): recall, false SCALE and AI-vs-human time tiles first, then tables; export, thresholds and answer keys last. Dashboard: one tile per prompt, runs table full width. Recap: video 4, facts + narration 8. Not bento: Sessions, activity, forms, users/trash/stopped tables, prompts; they only inherit the shared tokens and accessibility fixes. Do not touch .rep-* (FEAT-022). main must not be the grid (updateJobBanner prepends to it); keep ids and data attributes used by app.js; one video per card; sticky decision bar outside the grid.
+- **Dev 2 (Invariants & Edge Cases):** Hard constraints: null shows 'not available', never 0 or an empty bar; banners (rule guard, injection) full width before the verdict; final and model verdict as today; text mode unchanged; blind and tester views never reuse renderCard nor show AI-shaped placeholders; forbidden tiles are absent from the DOM; esc() on all user/model text; polling patches by id and does not add re-renders; ground-truth lock texts and confirmation kept. Contrast today: white on #2ECC8F 2.07, hover 2.54, blind SCALE/DEFER 3.30/2.15, muted/tester/admin chips 3.86/3.90/4.12; ink on mint is 8.24.
+- **QA (Testability & Acceptance):** UI tests are string checks plus Node evaluation of app.js slices, no browser. New tests/test_bento_ui.py; update the app.js?v=43 and style.css?v=27 assertions. Visual matrix on a throwaway copy of the app (own port, seed users, synthetic data, no keys): four screens plus blind review x 360/768/1440 x populated, empty, nulls, long Spanish text, override/injection.
+- **Agreed Technical Strategy:** Verdict tile first and clip to its right, so DOM order, reading order and Tab order match without CSS order tricks; on a phone the verdict precedes the clip. Phases, each shippable: 1) shared grid, ink-on-mint and accessibility fixes; 2) Evaluation results; 3) collection Dashboard and Recap; 4) review card; 5) blind review page: contrast, keyboard and phone layout only. Before phase 4, export the current timing results and report timings from before and after the release separately.
+
+#### Acceptance Criteria
+- [ ] At 1440 px the review card shows verdict, score, range and the clip without scrolling; rule-guard and injection banners come before the verdict
+- [ ] Only the review card, Evaluation results, collection Dashboard and Recap use bento; forms and dense tables keep their layout
+- [ ] At 360, 768 and 1440 px no page scrolls sideways; wide tables scroll inside their tile
+- [ ] Missing values show 'not available', never 0, an empty tile or an empty bar; a real 0 shows 0
+- [ ] Blind review and tester screens show no AI verdict, score, prompt, model or AI notes, not even as empty tiles
+- [ ] Admin, brand and tester see the same controls and tabs as before
+- [ ] DOM, visual and Tab order match (no CSS order or dense packing); focus is visible; the blind review list works by keyboard; reduced motion is respected
+- [ ] Text contrast is at least 4.5:1 and interface parts 3:1, with ink text on mint buttons; verdicts are never shown by colour alone
+- [ ] Scoring and API calls are unchanged; decision timings from before and after the new card are never pooled
+
+#### Test Plan
+- tests/test_bento_ui.py: renderCard for scored, unscored, nulls, real zero, no clip, override, injection and text mode
+- Evaluation, Dashboard and Recap with null payloads; role matrix; planted AI values never rendered on the blind page
+- CSS checks: breakpoints, no order/dense, token contrast computed from style.css; endpoint list in app.js unchanged
+- Timing split before/after the release date covered by an offline evaluation test
+- Update version assertions in test_sessions_ui.py and test_resume_ui.py; full suite and codemap --check
+- Browser screenshots before/after on a throwaway copy, never the live stack or real accounts
+
+---
+
+### SEC-004: Blind review cards send AI notes to the reviewer's browser
+- **Type:** security
+- **Priority:** P1
+- **Status:** `in_sprint`
+- **Sprint:** sprint-14
+- **Description:** Both blind review routes (the public link and the logged-in tester card) return AI-made content. Verdict, score and features are removed, but AI frame notes, AI-read on-screen text, injection flags and the name of the provider that scored the video stay in the JSON. _strip_ai does not list these keys, so applying it to the public route is not enough. The pages do not show them; developer tools do. This can bias a blind review. Confirmed by reading the code, not by a live request.
+- **Affected:** app/pipeline.py, app/main.py, app/static/blind_review.html
+- **Related:** FEAT-003
+
+#### Bug Report
+- **Severity:** medium
+- **Expected:** No AI-made content in the response
+- **Actual:** Frame notes and flags made by the AI are present
+- **Steps to reproduce:**
+  1. Create a blind review link for a scored session
+  2. Open it and inspect the card response in developer tools
+
+#### Deliberation Summary
+- **Dev 1 (Architecture & Strategy):** Build the blind card from an allow-list of factual fields in pipeline.blind_card, used by both routes, instead of removing known AI fields one by one.
+- **Dev 2 (Invariants & Edge Cases):** Keep media URLs and factual metrics; check that _AI_KEYS covers frame notes and injection flags. Also escape quotes in the esc() of blind_review.html and drop the raw video_id from onclick.
+- **QA (Testability & Acceptance):** Plant AI values in every stage and assert none appear in the link's JSON.
+- **Agreed Technical Strategy:** One allow-listed blind card for link reviewers and testers: caption, brand, creator, clip, captions, transcript, frame images with times, factual metrics and the factual text summary. One shared regression test.
+
+#### Acceptance Criteria
+- [ ] Neither blind route returns any AI-made field (notes, on-screen text, flags, provider, prompt, score, verdict, features)
+- [ ] Both blind pages still show clip, frames, metrics and caption
+
+#### Test Plan
+- Regression test with planted AI values at every stage, run against both blind routes
 
 ---
