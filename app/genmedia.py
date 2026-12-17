@@ -7,7 +7,8 @@ Pictures - two ways:
   image()         A raster image model (OpenAI). Photographic, but needs OPENAI_API_KEY and
                   garbles text.
 Voice:
-  speak()         OpenAI neural text-to-speech when a key is set, macOS `say` otherwise.
+  speak()         OpenAI neural text-to-speech when a key is set, else macOS `say`, else
+                  `espeak-ng` (Linux / Docker).
 
 Never generate anything that must be exact (charts, scores, captions). Those stay in Pillow.
 """
@@ -25,6 +26,7 @@ from .media import FFMPEG
 # One voice per language, shared by the example clips (scripts/make_synthetic_media.py) and the
 # campaign recap, so a recap sounds like the videos it is about.
 SAY_VOICES = {"es": "Paulina", "en": "Samantha"}
+ESPEAK_VOICES = {"es": "es-419", "en": "en-us"}      # Latin American Spanish; used when there is no `say`
 SAY_RATE = 185              # words per minute
 LANGUAGES = {"en": "English", "es": "Spanish"}
 
@@ -40,10 +42,10 @@ def _client():
 
 
 def tts_engine():
-    """Which voice speak() will use: 'openai', or 'say' as the offline fallback."""
-    if config.TTS_PROVIDER in ("openai", "say"):
-        return config.TTS_PROVIDER
-    return "openai" if available() else "say"
+    """Which voice speak() will use: 'openai', or offline 'say' ('espeak-ng' where only that is installed)."""
+    if config.TTS_PROVIDER == "openai" or (config.TTS_PROVIDER != "say" and available()):
+        return "openai"
+    return "espeak-ng" if not shutil.which("say") and shutil.which("espeak-ng") else "say"
 
 
 def _to_wav(src, wav):
@@ -97,6 +99,15 @@ def speak(text, wav, language="en", style=None):
                 dur = _to_wav(aiff, wav)
                 if dur > 0:
                     return dur, f"macOS say ({voice or 'default'})"
+
+        elif shutil.which("espeak-ng"):
+            raw = wav.with_suffix(".tts.wav")
+            voice = ESPEAK_VOICES.get(language, language)
+            subprocess.run(["espeak-ng", "-v", voice, "-s", str(SAY_RATE), "-w", str(raw), "--", text],
+                           check=True, capture_output=True)
+            dur = _to_wav(raw, wav)
+            if dur > 0:
+                return dur, f"espeak-ng ({voice})"
     except Exception:
         pass
 

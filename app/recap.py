@@ -46,6 +46,7 @@ BAR = "#0E7A4E"             # one hue: bar length carries the value, the label c
 VERDICT_COLOURS = {"SCALE": "#0E7A4E", "DO_NOT_SCALE": "#C0392B",
                    "DEFER_TO_HUMAN": "#9A6700", "FLAG_AUTHENTICITY": "#6B3FA0"}
 _FONTS = "/System/Library/Fonts/Supplemental/"
+_FONTS_LINUX = "/usr/share/fonts/truetype/liberation/"     # same letter widths as Arial (Docker image)
 _TS_RE = re.compile(r"\b(\d{1,2}):(\d{2})\b")
 _NUM_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
 
@@ -321,9 +322,11 @@ def vtt(cues):
 
 # ------------------------------------------------------------------ d. overlays
 def _font(size, bold=False):
-    for name in (("Arial Bold.ttf", "Arial.ttf") if bold else ("Arial.ttf",)):
+    mac = ("Arial Bold.ttf", "Arial.ttf") if bold else ("Arial.ttf",)
+    linux = ("LiberationSans-Bold.ttf",) if bold else ("LiberationSans-Regular.ttf",)
+    for path in [_FONTS + n for n in mac] + [_FONTS_LINUX + n for n in linux]:
         try:
-            return ImageFont.truetype(_FONTS + name, size)
+            return ImageFont.truetype(path, size)
         except OSError:
             pass
     return ImageFont.load_default(size)
@@ -474,7 +477,8 @@ def _clip_segment(video_id, start, seconds, overlay, out):
 
 
 # BorderStyle=4: one box behind the whole cue (3 draws a box per line, and they overlap)
-_CAPTION_STYLE = ("FontName=Arial,FontSize=12,Bold=1,PrimaryColour=&H00FFFFFF,BackColour=&H70000000,"
+_CAPTION_FONT = "Arial" if Path(_FONTS + "Arial.ttf").exists() else "Liberation Sans"
+_CAPTION_STYLE = (f"FontName={_CAPTION_FONT},FontSize=12,Bold=1,PrimaryColour=&H00FFFFFF,BackColour=&H70000000,"
                   "BorderStyle=4,Outline=0,Shadow=3,MarginV=22,MarginL=24,MarginR=24,Alignment=2")
 
 

@@ -330,8 +330,9 @@ _CC_FLAGS = ["-p", "--safe-mode", "--setting-sources", "", "--strict-mcp-config"
              "--disable-slash-commands", "--no-session-persistence",
              "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
 # Only what the CLI needs to run and find its login. Never ANTHROPIC_API_KEY (an API key wins over
-# the subscription login: a dead key would 401) nor CLAUDECODE / CLAUDE_CODE_* of a parent session.
-_CC_ENV = ("PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "SHELL", "TERM")
+# the subscription login: a dead key would 401) nor CLAUDECODE / any other CLAUDE_CODE_* of a parent session.
+_CC_ENV = ("PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "SHELL", "TERM",
+           "CLAUDE_CODE_OAUTH_TOKEN")     # `claude setup-token`: the only subscription login that works in Docker
 _CC_LIMIT_RE = re.compile(r"rate.?limit|usage limit|limit reached|hit your limit|overloaded|too many requests",
                           re.IGNORECASE)
 _CC_QUOTA_RE = re.compile(r"usage limit|limit reached|hit your limit", re.IGNORECASE)   # subscription window, not a 429 blip

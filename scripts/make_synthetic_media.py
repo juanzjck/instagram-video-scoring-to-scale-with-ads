@@ -181,6 +181,7 @@ def build(video_id, duration, frames, segments, tmp, ai=None):
         labels.append(f"[s{j}]")
     filters.append(f"{''.join(labels)}amix=inputs={len(labels)}:normalize=0:duration=longest[a]")
 
+    (out_dir / "clip.mp4").unlink(missing_ok=True)     # may be a hard link shared with other runs: never write into it
     ff("-f", "concat", "-safe", "0", "-i", str(listing), *inputs,
        "-filter_complex", ";".join(filters), "-map", "0:v", "-map", "[a]",
        "-vf", "fps=25,format=yuv420p", "-c:v", "libx264", "-preset", "veryfast",

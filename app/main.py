@@ -11,12 +11,12 @@ from datetime import datetime, timezone
 from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import FileResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import activity, auth, collection, config, dataset, evaluate, export, fetch, genmedia, guard, ingest, iterations, jobs, llm, pipeline, recap, report, runs, scoring, trash
+from . import activity, auth, collection, config, dataset, evaluate, export, fetch, genmedia, guard, ingest, iterations, jobs, llm, pipeline, recap, report, runs, scoring, store, trash
 from . import prompt_versions as pv
 from . import score_only as so
 from .config import STATIC
@@ -24,9 +24,14 @@ from .config import STATIC
 
 @asynccontextmanager
 async def _lifespan(_app):
-    runs.recover_orphans()             # a run left "running" by a stopped server has no job any more: mark it partial
-    jobs.recover_bulk_orphans()        # same for a bulk job's job.json (resumable with POST /api/bulk/{job_id}/resume)
-    yield
+    auth.check_jwt_secret()            # Docker refuses to start on a missing or public secret (SEC-001)
+    store.start()                      # Postgres + S3 sync (FEAT-025); does nothing without DATABASE_URL
+    try:
+        runs.recover_orphans()         # a run left "running" by a stopped server has no job any more: mark it partial
+        jobs.recover_bulk_orphans()    # same for a bulk job's job.json (resumable with POST /api/bulk/{job_id}/resume)
+        yield
+    finally:
+        store.stop()                   # sends what is left
 
 
 app = FastAPI(title="PartGram scale-worthiness review", version="1.0", lifespan=_lifespan)
@@ -1627,6 +1632,13 @@ def report_collection(
     except KeyError:
         raise HTTPException(404, f"unknown collection {cid!r}") from None
     return _report_response(out, report_format, f"report-{cid}", download)
+
+
+@app.get("/healthz")
+def healthz():
+    """Container health check, public: database, object store and changes still waiting to be stored."""
+    code, body = store.health()
+    return JSONResponse(body, status_code=code)
 
 
 @app.get("/api/health")

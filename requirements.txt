@@ -12,3 +12,6 @@ anthropic>=1.0
 pillow>=10.0
 imageio-ffmpeg>=0.5      # bundles an ffmpeg binary, no system install needed
 faster-whisper>=1.0      # local speech-to-text (Claude has no audio input)
+psycopg[binary,pool]>=3.2  # Docker stack only (DATABASE_URL set): users and session data in Postgres
+boto3>=1.36              # same: media in S3
+watchfiles>=1.0          # same: file events for the sync (also used by uvicorn --reload)

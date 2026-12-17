@@ -1,6 +1,6 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-12-03T05:42:53.612315+00:00*
+*Last updated: 2026-12-17T04:23:41.587240+00:00*
 
 ## Summary
 
@@ -35,6 +35,14 @@
 | **FEAT-021** | feature | P1 | Admin All-Runs Evaluation Metrics Dashboard (sessions, collections, and bulk jobs) | `completed` | sprint-11 | 7 criteria |
 | **FEAT-022** | feature | P2 | Redesign /reports Admin Screen for Visual Hierarchy, Scannability & Usability | `completed` | sprint-12 | 5 criteria |
 | **FEAT-023** | feature | P2 | Add Mean Run Duration and Human Review Time to #/reports All-Runs Dashboard | `completed` | sprint-12 | 5 criteria |
+| **CHORE-001** | chore | P0 | Encrypted, verified backup of uploads/ on the external drive | `in_sprint` | sprint-13 | 5 criteria |
+| **FEAT-024** | feature | P1 | Local Docker stack (Postgres, mock S3, app) started by /run-local | `completed` | sprint-13 | 5 criteria |
+| **FEAT-025** | feature | P1 | Storage layer: users and session data in Postgres, media in S3 | `completed` | sprint-13 | 5 criteria |
+| **CHORE-002** | chore | P1 | Import existing sessions and users, then verify every file | `completed` | sprint-13 | 4 criteria |
+| **SEC-001** | security | P1 | Replace the hard-coded default JWT secret | `completed` | sprint-13 | 3 criteria |
+| **CHORE-003** | chore | P2 | Cutover: password document on the Desktop, then remove uploads/ from the Mac | `in_sprint` | sprint-13 | 4 criteria |
+| **SEC-002** | security | P1 | Deleted or demoted users keep access until their token expires | `ready_for_sprint` | - | 2 criteria |
+| **SEC-003** | security | P1 | GET /api/auth/users lists every account without login | `ready_for_sprint` | - | 1 criteria |
 
 ## Ticket Details
 
@@ -987,5 +995,243 @@
 #### Test Plan
 - tests/test_admin_evaluations_offline.py: test mean_duration_s, min/max, timed_runs, mean_per_video_s, and human.mean_minutes across full + score_only runs with mixed None values and zero-timed campaigns returning None
 - tests/test_bulk_ui.py: Node render checks for #/reports top KPI card, campaign/run Review Time cells, CSV/Markdown exports, and '—' / 'not available' when times are null
+
+---
+
+### CHORE-001: Encrypted, verified backup of uploads/ on the external drive
+- **Type:** chore
+- **Priority:** P0
+- **Status:** `in_sprint`
+- **Sprint:** sprint-13
+- **Description:** Archive uploads/ (167,262 files, 44.7 GB logical) into one encrypted file in the user's chosen folder on the external drive, before any migration. The drive is exFAT with 128 KB blocks, so one image is used instead of a folder copy. Originals stay on the Mac.
+- **Affected:** uploads/
+
+#### Deliberation Summary
+- **Dev 1 (Architecture & Strategy):** Encrypted macOS disk image (hdiutil, AES-256) written straight to the drive: opens natively, no 45 GB staging copy on the Mac (11 GB free). Hash manifest of the originals first.
+- **Dev 2 (Invariants & Edge Cases):** The password never reaches git, tickets, logs or command arguments (stdin only). App stopped so files do not change.
+- **QA (Testability & Acceptance):** Mount read-only and compare every file's hash with the manifest; counts must match exactly.
+- **Agreed Technical Strategy:** Manifest, encrypted image, read-only mount, full hash comparison, keep originals.
+
+#### Acceptance Criteria
+- [ ] One encrypted image is on the external drive
+- [ ] Opening it needs the password
+- [ ] File count and every SHA-256 match the originals
+- [ ] uploads/ on the Mac is unchanged
+- [ ] No password in git, tickets or logs
+
+#### Test Plan
+- Mount read-only and compare the full manifest
+- A wrong password is refused
+
+---
+
+### FEAT-024: Local Docker stack (Postgres, mock S3, app) started by /run-local
+- **Type:** feature
+- **Priority:** P1
+- **Status:** `completed`
+- **Sprint:** sprint-13
+- **Description:** One Claude command starts Postgres 16, an S3-compatible store (MinIO) and the FastAPI app, imports data on first run, waits for health and prints the URL. Ports 5434, 9000/9001 and 8080 avoid the other PartGram containers.
+- **Affected:** app/recap.py, app/genmedia.py, .claude/commands/run-local.md
+
+#### Deliberation Summary
+- **Dev 1 (Architecture & Strategy):** compose.yaml, Dockerfile, scripts/run-local.sh and .claude/commands/run-local.md. App runs at the same absolute path as the repo, since saved data can hold file:// URLs. Database and object data live in a Mac folder outside the repo, not in a Docker volume.
+- **Dev 2 (Invariants & Edge Cases):** Generated secrets in a gitignored env file; .env never copied into the image. Recap fonts and the `say` voice are macOS-only and need Linux replacements. The Mac's Claude Code login is not available in the container (API key or setup-token).
+- **QA (Testability & Acceptance):** Cold start, second start without re-import, and restart keep data. Clear message when Docker is off or a port is taken.
+- **Agreed Technical Strategy:** Compose stack with health checks and an idempotent start script.
+
+#### Acceptance Criteria
+- [ ] /run-local starts all three services and prints the URL
+- [ ] A second run does not import again or lose data
+- [ ] Data survives `docker compose down -v`
+- [ ] All ports listen on 127.0.0.1 only
+- [ ] No secret in git or in the image
+
+#### Test Plan
+- `docker compose config` validates
+- Cold start, restart and down/up smoke test
+- Inspect the image for .env
+
+#### Open Questions
+- ❓ The first MinIO image pull produced no image and the cause was not checked: confirm a working tag or pick another S3 mock.
+
+---
+
+### FEAT-025: Storage layer: users and session data in Postgres, media in S3
+- **Type:** feature
+- **Priority:** P1
+- **Status:** `completed`
+- **Sprint:** sprint-13
+- **Description:** Users are read and written directly in Postgres. Sessions, runs, scores, jobs, collections, decisions, logs and report data go to Postgres; clips, frames, audio and recaps to S3, each unique file once by SHA-256. The app keeps a working folder, because ffmpeg and Whisper need files.
+- **Affected:** app/auth.py, app/main.py, app/media.py, app/config.py
+- **Related:** FEAT-024
+
+#### Deliberation Summary
+- **Dev 1 (Architecture & Strategy):** New app/store.py: schema, content-addressed objects, restore on start, change sync with retry, flush on shutdown, SQL views for sessions, scores, jobs and decisions. Without DATABASE_URL the app behaves as today.
+- **Dev 2 (Invariants & Edge Cases):** P5 baseline untouched, blank is not zero, ground-truth bytes and lock preserved. Keep raw bytes next to JSONB. Never fall back to seed users when the database fails. Unlink hard-linked frames/audio before ffmpeg overwrites them. Purging trash also removes unreferenced objects.
+- **QA (Testability & Acceptance):** Offline tests stay on files and never reach a real database. Cover round-trip, delete, move to trash, database outage and crash recovery.
+- **Agreed Technical Strategy:** Postgres and S3 as durable stores with a synced working folder; DB-first file access is a later step.
+
+#### Acceptance Criteria
+- [ ] User create, edit and login work from Postgres
+- [ ] A changed file reaches Postgres/S3 within 10 seconds
+- [ ] An emptied working folder is restored byte for byte
+- [ ] A database failure never enables seed accounts
+- [ ] The existing offline suite stays green
+
+#### Test Plan
+- New tests/test_store_offline.py: round-trip, dedupe, delete, outage
+- Live round-trip against the Docker stack
+- Full pytest suite
+
+---
+
+### CHORE-002: Import existing sessions and users, then verify every file
+- **Type:** chore
+- **Priority:** P1
+- **Status:** `completed`
+- **Sprint:** sprint-13
+- **Description:** Import all ~400 sessions, shared folders and the user accounts into Postgres/S3. Managing users in the database was requested by the user.
+- **Affected:** uploads/ (read only), data/users.json (read only)
+- **Related:** CHORE-001, FEAT-024, FEAT-025
+
+#### Deliberation Summary
+- **Dev 1 (Architecture & Strategy):** Run from the host: reading 167k files through a Docker mount is slow. Hash, upload unique media (about 310 MB, estimated by name and size), bulk load rows.
+- **Dev 2 (Invariants & Edge Cases):** data/users.json is only read, never edited, moved or committed. Import refuses to overwrite a database that already has data.
+- **QA (Testability & Acceptance):** Verification reads back from Postgres and S3 and compares with the originals, not with the import's own records.
+- **Agreed Technical Strategy:** Idempotent import plus an independent verify command that exits non-zero on any mismatch.
+
+#### Acceptance Criteria
+- [ ] Every file in uploads/ is accounted for with a matching SHA-256
+- [ ] User count and fields match data/users.json
+- [ ] uploads/ and data/users.json are unchanged
+- [ ] PAKA and one XTB session open with clip, frames and report
+
+#### Test Plan
+- Verify command on the full import
+- Corrupt one test object: verify must fail
+- UI/API smoke test
+
+---
+
+### SEC-001: Replace the hard-coded default JWT secret
+- **Type:** security
+- **Priority:** P1
+- **Status:** `completed`
+- **Sprint:** sprint-13
+- **Description:** app/auth.py falls back to a JWT secret written in the source when JWT_SECRET is not set.
+- **Affected:** app/auth.py
+- **Related:** FEAT-024
+
+#### Bug Report
+- **Severity:** high
+- **Expected:** The token is rejected
+- **Actual:** From reading the code, the token would be accepted (not executed)
+- **Steps to reproduce:**
+  1. Start the app without JWT_SECRET
+  2. Sign an admin token with the default from app/auth.py
+  3. Call an admin endpoint with it
+
+#### Deliberation Summary
+- **Dev 1 (Architecture & Strategy):** Root cause: hard-coded default in os.environ.get. /run-local generates a random JWT_SECRET.
+- **Dev 2 (Invariants & Edge Cases):** Changing the secret signs everyone out and invalidates existing blind review links.
+- **QA (Testability & Acceptance):** A token signed with the old default must get 401.
+- **Agreed Technical Strategy:** Random secret from /run-local; in Docker mode the app refuses to start without one.
+
+#### Acceptance Criteria
+- [ ] The Docker stack uses a random secret
+- [ ] A token signed with the public default is rejected
+- [ ] Startup fails clearly when the secret is missing in Docker mode
+
+#### Test Plan
+- Regression test: token signed with the default secret is rejected
+
+---
+
+### CHORE-003: Cutover: password document on the Desktop, then remove uploads/ from the Mac
+- **Type:** chore
+- **Priority:** P2
+- **Status:** `in_sprint`
+- **Sprint:** sprint-13
+- **Description:** Write one document on the user's Desktop with the generated passwords (archive, Postgres, MinIO). Only after the user confirms, remove uploads/ from the Mac; the encrypted archive and the Docker stack hold the data.
+- **Affected:** uploads/
+- **Related:** CHORE-001, CHORE-002
+
+#### Deliberation Summary
+- **Dev 1 (Architecture & Strategy):** Password document is created outside the repo with owner-only permissions (600).
+- **Dev 2 (Invariants & Edge Cases):** Removal cannot be undone. Gate: backup and import verified, and the user has tested the app and opened the archive with the password.
+- **QA (Testability & Acceptance):** Right before removal, verify archive and database again and check that uploads/ has not changed since the backup.
+- **Agreed Technical Strategy:** Passwords first, user test, final verification, explicit confirmation, removal.
+
+#### Acceptance Criteria
+- [ ] Password document is on the Desktop, permissions 600, and its password opens the archive
+- [ ] No password in git, tickets or logs
+- [ ] The user explicitly confirms before uploads/ is removed
+- [ ] The Docker app works after removal
+
+#### Test Plan
+- Open the archive with the documented password
+- Smoke test after removal
+
+---
+
+### SEC-002: Deleted or demoted users keep access until their token expires
+- **Type:** security
+- **Priority:** P1
+- **Status:** `ready_for_sprint`
+- **Sprint:** Unassigned
+- **Description:** get_current_user_optional falls back to the claims inside the token when the user no longer exists, so a deleted account keeps working until the token expires (7 days by default). Found during sprint-13; existing behaviour, not changed there.
+- **Affected:** app/auth.py
+
+#### Bug Report
+- **Severity:** high
+- **Expected:** 401
+- **Actual:** By code reading, the request is accepted until the token expires
+- **Steps to reproduce:**
+  1. Log in as a test user
+  2. Delete that user as admin
+  3. Call an authenticated endpoint with the old token
+
+#### Deliberation Summary
+- **Dev 1 (Architecture & Strategy):** Reject tokens whose user id is not in the user store.
+- **Dev 2 (Invariants & Edge Cases):** Tests and demo flows may rely on tokens for unknown users; review links use their own token type.
+- **QA (Testability & Acceptance):** Delete a user, reuse the token: 401.
+- **Agreed Technical Strategy:** Require an existing user for every normal access token.
+
+#### Acceptance Criteria
+- [ ] A deleted user's token gets 401 at once
+- [ ] Blind review links keep working
+
+#### Test Plan
+- Regression test: delete the user, then call an authenticated endpoint
+
+---
+
+### SEC-003: GET /api/auth/users lists every account without login
+- **Type:** security
+- **Priority:** P1
+- **Status:** `ready_for_sprint`
+- **Sprint:** Unassigned
+- **Description:** The route was made for the old demo role switcher, but returns auth.load_users(): id, email, name, role and brand of every real account, without a token. No password hashes. Found by QA in sprint-13; existing behaviour. Only reachable from this Mac today; must be fixed before any deployment.
+- **Affected:** app/main.py
+- **Related:** SEC-001, SEC-002
+
+#### Bug Report
+- **Severity:** high
+- **Expected:** 401
+- **Actual:** 200 with the details of every account
+- **Steps to reproduce:**
+  1. curl http://127.0.0.1:8080/api/auth/users without a token
+
+#### Deliberation Summary
+- **Dev 1 (Architecture & Strategy):** app/main.py list_auth_users: require admin, or remove the route (app.js has no reference to it).
+- **Dev 2 (Invariants & Edge Cases):** tests/test_auth_rbac_offline.py::test_auth_users_seed_list calls it without a token and must change.
+- **QA (Testability & Acceptance):** No token: 401. Brand token: 403.
+- **Agreed Technical Strategy:** Remove the unused route or protect it with auth.require_admin.
+
+#### Acceptance Criteria
+- [ ] No account data is returned without an admin login
+
+#### Test Plan
+- Regression test for no token and brand token
 
 ---
