@@ -55,7 +55,7 @@ def test_badges_and_mixed_labels_in_other_views():
     assert "not available" in res
     dash = _between("function collectionDashboard", "// Every run")
     assert "x.mixed" in dash and "collByLlm(r)" in dash and "aggregate_by_llm" in dash and "mixed_runs" in dash
-    assert "app.js?v=46" in HTML and "style.css?v=29" in HTML
+    assert "app.js?v=47" in HTML and "style.css?v=30" in HTML
 
 
 NODE = r"""const fs = require("fs");

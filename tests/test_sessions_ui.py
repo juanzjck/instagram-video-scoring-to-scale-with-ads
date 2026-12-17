@@ -99,7 +99,7 @@ def test_open_session_lands_on_results_and_breadcrumb_follows_renames():
     assert 'then === "eval" || scored > 0 ? "eval" : "setup"' in js     # scored -> Evaluation, else Dataset
     assert "+t.dataset.scored || 0" in js
     assert js.count("refreshCrumb()") >= 5 and "function refreshCrumb" in js
-    assert "app.js?v=46" in _static("index.html")
+    assert "app.js?v=47" in _static("index.html")
     if shutil.which("node"):
         p = subprocess.run(["node", "--check", str(STATIC / "app.js")], capture_output=True, text=True)
         assert p.returncode == 0, p.stderr
@@ -390,7 +390,7 @@ def test_two_way_run_on_choice_shows_availability_without_a_model_call_or_a_key(
 
 def test_run_on_choice_renders_disabled_with_reason(tmp_path):
     js = _static("app.js")
-    assert 'name="llm-which"' in js and "saveLlm(ev.target.value)" in js and "app.js?v=46" in _static("index.html")
+    assert 'name="llm-which"' in js and "saveLlm(ev.target.value)" in js and "app.js?v=47" in _static("index.html")
     if not shutil.which("node"):
         pytest.skip("node not installed")
     t = tmp_path / "t.js"
@@ -514,12 +514,12 @@ def test_views_follow_the_runs_prompt_and_the_selector_only_picks_the_next_run()
     assert 'const videosUrl = () => "/api/videos"' in js                       # no ?prompt=: the server defaults to the run's
     assert "?prompt=${encodeURIComponent(state.runPrompt)}" not in js and "&prompt=${encodeURIComponent(state.runPrompt)}" not in js
     assert 'state.runPrompt = ev.target.value; refreshRunLine()' in js and "Prompt for the next run" in js
-    assert "app.js?v=46" in _static("index.html")
+    assert "app.js?v=47" in _static("index.html")
 
 
 def test_evaluation_relabels_p6_rows_with_the_evaluated_version(tmp_path):
     js = _static("app.js")
-    assert "Methods evaluated" in js and "app.js?v=46" in _static("index.html")
+    assert "Methods evaluated" in js and "app.js?v=47" in _static("index.html")
     if not shutil.which("node"):
         pytest.skip("node not installed")
     t = tmp_path / "t.js"
@@ -748,7 +748,7 @@ def test_admin_sessions_owner_column_and_activity_drawer(uploads, tmp_path):    
     assert "/api/admin/users/activity" in js and "/api/admin/users/${encodeURIComponent(userId)}/activity" in js
     assert 'id="activity-drawer"' in js and "data-activity-user" in js
     users = js[js.index("async function renderUsers"):js.index("function openUserModal")]
-    assert "<th>Activity</th>" in users and "openActivityDrawer" in users
+    assert "activitySummary(acts.get(u.id))" in users and "openActivityDrawer" in users
     # The session list data carries owner_id, which the Owner column is built from.
     sp = uploads / SRC / "session.json"
     sp.write_text(_json.dumps(_json.loads(sp.read_text()) | {"owner_id": "user_nike"}))
@@ -1138,7 +1138,7 @@ def test_reports_nav_admin_only_and_routing(tmp_path):
     and styles live cleanly in style.css with zero inline <style> tags in index.html."""
     html, js, css = _static("index.html"), _static("app.js"), _static("style.css")
     assert "<style" not in html.lower(), "index.html must have zero inline <style> tags"
-    assert "style.css?v=29" in html and "app.js?v=46" in html
+    assert "style.css?v=30" in html and "app.js?v=47" in html
     for cls in (".rep-subtabs", ".rep-kpis", ".rep-meter", ".rep-active-chips", ".rep-sort", ".rep-camp-row", ".rep-run-row"):
         assert cls in css, f"style.css missing {cls}"
 

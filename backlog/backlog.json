@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-17T17:03:55.385770+00:00",
+  "updated_at": "2026-12-17T17:26:03.644923+00:00",
   "features": [
     {
       "id": "FEAT-001",
@@ -1746,6 +1746,37 @@
       ],
       "open_questions": [],
       "sprint_id": null
+    },
+    {
+      "id": "FEAT-029",
+      "type": "feature",
+      "priority": null,
+      "title": "Dataset, Prompts, Reports, Users, Trash and Stopped runs in the tile layout",
+      "description": "The six pages that kept their old layout after FEAT-028 now open with a large tile, show items as cards and keep every action.",
+      "status": "completed",
+      "created_at": "2026-12-17T17:26:03.644206+00:00",
+      "updated_at": "2026-12-17T17:26:03.644206+00:00",
+      "deliberation": {
+        "dev1_perspective": "",
+        "dev2_perspective": "",
+        "qa_perspective": "",
+        "agreed_strategy": "Shared opening tile (.pg) and item card (.item) on the existing grid; same ids, data attributes and routes; no backend change. The home page's 600-1080px grid rule is scoped to the home page."
+      },
+      "acceptance_criteria": [
+        "Every control of the six pages is still there and works",
+        "No sideways page scroll at 1440, 900 and 390 px",
+        "Panels opened from a card appear above the cards, on screen",
+        "Missing values stay not available, never 0"
+      ],
+      "test_plan": [
+        "tests/test_pages_bento_offline.py and the UI suite",
+        "Headless Chrome on a throwaway server with made-up data"
+      ],
+      "open_questions": [],
+      "sprint_id": null,
+      "related": [
+        "FEAT-028"
+      ]
     }
   ]
 }
