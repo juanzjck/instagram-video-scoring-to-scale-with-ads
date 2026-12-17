@@ -51,6 +51,7 @@ def extract_keyframes(clip, out_dir, duration_s):
         name = f"kf_{i:02d}_t{t:03d}.jpg"
         # +0.2s lands inside the second rather than on a cut boundary
         seek = min(t + 0.2, max(0.0, duration_s - 0.05))
+        (out_dir / name).unlink(missing_ok=True)     # may be a hard link shared with other runs: never write into it
         r = _ffmpeg("-ss", f"{seek:.2f}", "-i", str(clip), "-frames:v", "1",
                     "-vf", f"scale=-2:{FRAME_HEIGHT}", "-q:v", "4", str(out_dir / name))
         if r.returncode == 0 and (out_dir / name).exists():
@@ -80,6 +81,7 @@ def transcribe(clip, work_dir, hint=None):
     ([], None) means the clip has no speech.
     """
     wav = work_dir / "audio.wav"
+    wav.unlink(missing_ok=True)                      # same: may be a shared hard link
     r = _ffmpeg("-i", str(clip), "-vn", "-ac", "1", "-ar", "16000",
                 "-c:a", "pcm_s16le", str(wav))
     if r.returncode != 0 or not wav.exists():

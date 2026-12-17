@@ -25,7 +25,7 @@ from pathlib import PurePath
 
 import pandas as pd
 
-from . import config, flatten, ingest, jobs, llm, media, pipeline
+from . import config, flatten, ingest, jobs, llm, media, pipeline, store
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")     # video ids become folder names
 MAX_FILE_BYTES = 20 * 1024 * 1024
@@ -715,14 +715,16 @@ def _strip_for_run(src, dst, keep_features):
 
 def _copytree(src, dst):
     """shutil.copytree, but on macOS first try an APFS clone (`cp -c`): copy-on-write, so a copy of a
-    session's clips and frames takes no extra disk until a file changes, and the copies stay independent."""
+    session's clips and frames takes no extra disk until a file changes, and the copies stay independent.
+    Elsewhere clips, frames and audio are hard links (store.linkable: the app only replaces those files, never
+    rewrites them in place); everything else is a plain copy."""
     if sys.platform == "darwin":
         try:
             subprocess.run(["cp", "-cR", str(src), str(dst)], check=True, capture_output=True, timeout=600)
             return
         except (OSError, subprocess.SubprocessError):
             shutil.rmtree(dst, ignore_errors=True)       # e.g. not an APFS volume: plain copy below
-    shutil.copytree(src, dst)
+    shutil.copytree(src, dst, copy_function=shutil.copy2 if sys.platform == "darwin" else store.link_or_copy)
 
 
 def delete_session(session_id, by=None, reason=None):

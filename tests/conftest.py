@@ -6,6 +6,10 @@ import json
 import os
 import sys
 
+# Tests never reach a real database or object store. Blank (not deleted), so a .env cannot set them again on import.
+for _k in ("DATABASE_URL", "S3_ENDPOINT", "S3_ACCESS_KEY", "S3_SECRET_KEY", "S3_BUCKET", "REQUIRE_JWT_SECRET"):
+    os.environ[_k] = ""
+
 import pytest
 from fastapi.testclient import TestClient
 

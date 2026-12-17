@@ -22,10 +22,29 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from pydantic import BaseModel, Field
 
-from . import config
+from . import config, store
 
 USERS_FILE = config.ROOT / "data" / "users.json"
-JWT_SECRET = os.environ.get("JWT_SECRET", "partgram-secret-demo-token-key-2026").encode("utf-8")
+DEFAULT_JWT_SECRET = "partgram-secret-demo-token-key-2026"   # public (it is in the source): local development only
+
+
+def _jwt_secret() -> bytes:
+    """JWT_SECRET from the environment; blank counts as unset, so a token is never signed with an empty key."""
+    value = os.environ.get("JWT_SECRET") or ""
+    return (value if value.strip() else DEFAULT_JWT_SECRET).encode("utf-8")
+
+
+JWT_SECRET = _jwt_secret()
+
+
+def check_jwt_secret() -> None:
+    """With REQUIRE_JWT_SECRET=1 (the Docker stack) refuse to start on a missing or public secret (SEC-001)."""
+    if (os.environ.get("REQUIRE_JWT_SECRET") or "").strip().lower() in ("1", "true", "yes") \
+            and JWT_SECRET.strip() == DEFAULT_JWT_SECRET.encode("utf-8"):
+        raise RuntimeError("JWT_SECRET is missing or is the public default. Set a random value "
+                           "(python -c 'import secrets; print(secrets.token_urlsafe(48))') and start again.")
+
+
 JWT_ALGORITHM = "HS256"
 DEFAULT_EXPIRATION_SECONDS = 86400 * 7  # 7 days
 
@@ -256,7 +275,15 @@ _DEFAULT_SEED_USERS = [
 
 
 def load_users() -> List[UserInDB]:
-    """Load users from data/users.json or return default seeds."""
+    """Load users from Postgres when configured, else from data/users.json or the default seeds.
+
+    With Postgres there is no fallback: an outage answers 503 and an empty table means no users, so a failing
+    database can never switch on the seed accounts, whose password is public."""
+    if store.enabled():
+        try:
+            return [UserInDB(**u) for u in store.load_users()]
+        except Exception as e:
+            raise _users_unavailable() from e
     if USERS_FILE.exists():
         try:
             data = json.loads(USERS_FILE.read_text(encoding="utf-8"))
@@ -267,8 +294,18 @@ def load_users() -> List[UserInDB]:
     return [UserInDB(**u) for u in _DEFAULT_SEED_USERS]
 
 
+def _users_unavailable() -> HTTPException:
+    return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="User accounts are not available now")
+
+
 def save_users(users: List[UserInDB]) -> None:
-    """Persist the user list to data/users.json atomically."""
+    """Persist the user list: to Postgres when configured (one transaction), else to data/users.json atomically."""
+    if store.enabled():
+        try:
+            store.save_users([u.model_dump(mode="json") for u in users])
+        except Exception as e:
+            raise _users_unavailable() from e
+        return
     USERS_FILE.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "users": [
@@ -489,6 +526,8 @@ def get_current_user_optional(token: Optional[str] = Depends(oauth2_scheme)) -> 
             role=Role(payload.get("role", "brand")),
             brand_name=payload.get("brand_name"),
         )
+    except HTTPException:                                    # user storage is down: say so, not "invalid token"
+        raise
     except Exception:
         return None
 
