@@ -165,13 +165,11 @@ def test_auth_me_endpoint(api_client, brand_nike_headers):
     assert data["role"] == "brand"
 
 
-def test_auth_users_seed_list(api_client):
-    res = api_client.get("/api/auth/users")
-    assert res.status_code == 200
-    users = res.json()
-    assert len(users) >= 4
-    roles = {u["role"] for u in users}
-    assert "admin" in roles and "brand" in roles
+def test_account_list_needs_an_admin(api_client, brand_nike_headers, admin_headers):
+    """SEC-003: the old public list is gone; the admin list refuses everyone else."""
+    for headers, old, admin_list in ((None, 404, 401), (brand_nike_headers, 404, 403), (admin_headers, 404, 200)):
+        assert api_client.get("/api/auth/users", headers=headers).status_code == old
+        assert api_client.get("/api/admin/users", headers=headers).status_code == admin_list
 
 
 def test_admin_endpoint_forbidden_for_brand(api_client, brand_nike_headers):

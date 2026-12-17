@@ -33,10 +33,12 @@ async function api(path, opts = {}) {
   if (currentAuthToken && !headers["Authorization"]) {
     headers["Authorization"] = `Bearer ${currentAuthToken}`;
   }
+  const sentToken = currentAuthToken;
   const mergedOpts = Object.assign({}, opts, { headers });
   const r = await fetch(path, mergedOpts);
   if (!r.ok) {
-    if (r.status === 401 && path !== "/api/auth/login" && path !== "/api/auth/token") {
+    // a late 401 for an earlier token must not sign out someone who has signed in since
+    if (r.status === 401 && sentToken === currentAuthToken && path !== "/api/auth/login" && path !== "/api/auth/token") {
       currentAuthToken = "";
       currentUser = null;
       try {
@@ -234,9 +236,34 @@ function flushDraft() {
   return state.saving;
 }
 
-// Closing the tab with a save pending: hand it to the browser to send.
+// Closing the tab with a save pending: hand it to the browser to send (keepalive outlives the page, and unlike
+// sendBeacon it can carry the login).
 window.addEventListener("pagehide", () => {
-  if (state.dirty && form.data) navigator.sendBeacon("/api/session", new Blob([draftBody()], { type: "application/json" }));
+  if (state.dirty && form.data) fetch("/api/session", { method: "POST", keepalive: true, body: draftBody(),
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${currentAuthToken}` } }).catch(() => {});
+});
+
+// A plain link cannot send the login, so <a data-download> is fetched with it and saved from memory.
+async function downloadFile(a) {
+  if (a.dataset.busy) return;
+  const text = a.textContent;
+  a.dataset.busy = "1";
+  a.textContent = "Preparing…";
+  try {
+    const r = await fetch(a.getAttribute("href"), { headers: { Authorization: `Bearer ${currentAuthToken}` } });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+    const cd = r.headers.get("content-disposition") || "";
+    const name = /filename="([^"]+)"/.exec(cd) || /filename\*=utf-8''([^;]+)/i.exec(cd);   // the second form: accents
+    repTriggerBlobDownload(await r.blob(), name ? decodeURIComponent(name[1]) : "download");
+    a.textContent = text;
+  } catch (e) {
+    a.textContent = `Download failed: ${e.message}`;
+    setTimeout(() => { a.textContent = text; }, 6000);
+  } finally { delete a.dataset.busy; }
+}
+document.addEventListener("click", (ev) => {
+  const a = ev.target.closest?.("a[data-download]");
+  if (a) { ev.preventDefault(); downloadFile(a); }
 });
 
 async function refreshSessionList() {
@@ -605,12 +632,12 @@ function sessionItem(x) {
       ${assigneeControl(x)}
       <div class="row"><button class="btn small" data-open-session="${esc(x.id)}" data-scored="${+x.scored || 0}">${current ? "Go to this session" : "Open this session"}</button>
         <button class="btn ghost small" data-review-link="${esc(x.id)}" title="Generate shareable link for blind manual review">Create review link</button>
-        ${current ? `<a class="btn small" href="/api/sessions/${encodeURIComponent(x.id)}/prompt-pack" download
+        ${current ? `<a class="btn small" href="/api/sessions/${encodeURIComponent(x.id)}/prompt-pack" data-download
           title="One Markdown file to give another AI for improving the P6 prompt: brief, current P6, evaluation, each video's input, answer, human decisions and real outcome">Prompt pack for AI</a>`
           : '<span class="hint" title="The pack rebuilds each video\'s exact P6 input, which needs the session open">Open to get the prompt pack</span>'}
-        <a class="btn ghost small" href="/api/sessions/${encodeURIComponent(x.id)}/export" download
+        <a class="btn ghost small" href="/api/sessions/${encodeURIComponent(x.id)}/export" data-download
           title="ZIP: results.csv, decision log, scores and features JSON, dataset; ground truth and evaluation once locked">Download results</a>
-        <a class="btn ghost small" href="/api/sessions/${encodeURIComponent(x.id)}/export?media=true" download
+        <a class="btn ghost small" href="/api/sessions/${encodeURIComponent(x.id)}/export?media=true" data-download
           title="Same ZIP plus clips, audio, keyframes and recap videos (can be large)">+ media</a>
         <button class="btn ghost small" data-copy-session="${esc(x.id)}" ${state.job?.running ? "disabled" : ""} title="Duplicate everything: form, clips, scores, reviews, ground truth">Copy session</button>
         <button class="btn danger small" data-delete-session="${esc(x.id)}" ${state.job?.running ? "disabled" : ""}>Delete session</button>
@@ -2043,9 +2070,9 @@ async function renderResults(runMissing = false) {
       the current P6, this evaluation, and per video the exact input, the model's answer, human decisions
       and the real outcome (misses first).${gtLocked ? "" : " <b>Lock ground truth first</b>, or the pack has no outcomes to learn from."}</p>
     <div class="row">
-      <a class="btn small" href="/api/sessions/${sid}/prompt-pack" download>Download prompt pack for AI (.md)</a>
-      <a class="btn ghost small" href="/api/sessions/${sid}/export" download>Download results (.zip)</a>
-      <a class="btn ghost small" href="/api/sessions/${sid}/export?media=true" download title="Adds clips, audio, keyframes and recap videos (can be large)">Results + media (.zip)</a>
+      <a class="btn small" href="/api/sessions/${sid}/prompt-pack" data-download>Download prompt pack for AI (.md)</a>
+      <a class="btn ghost small" href="/api/sessions/${sid}/export" data-download>Download results (.zip)</a>
+      <a class="btn ghost small" href="/api/sessions/${sid}/export?media=true" data-download title="Adds clips, audio, keyframes and recap videos (can be large)">Results + media (.zip)</a>
       ${isAdminUser() ? `<a class="btn ghost small" href="#/reports?session=${sid}">Open in Reports</a>` : ""}
     </div></section>`;
   const na = `<span class="na">${NA}</span>`;
@@ -2765,7 +2792,7 @@ function embedUrl(url) {
 
 function playVideo(r) {
   const embed = r.url && embedUrl(r.url);
-  const player = r.clip ? `<video src="/api/videos/${encodeURIComponent(r.video_id)}/clip" controls autoplay playsinline></video>`
+  const player = r.clip ? `<video src="${esc(r.clip)}" controls autoplay playsinline></video>`
     : embed ? `<iframe src="${esc(embed)}" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>`
     : r.url && /\.(mp4|mov|webm|m4v)(\?|$)/i.test(r.url) ? `<video src="${esc(r.url)}" controls autoplay playsinline></video>`
     : `<p class="hint">This link can't play here.</p>`;

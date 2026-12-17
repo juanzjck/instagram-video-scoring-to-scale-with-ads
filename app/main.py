@@ -34,7 +34,27 @@ async def _lifespan(_app):
         store.stop()                   # sends what is left
 
 
-app = FastAPI(title="PartGram scale-worthiness review", version="1.0", lifespan=_lifespan)
+# Every route needs a login unless it is listed here (SEC-005); tests/test_login_required_offline.py walks them all.
+PUBLIC_ROUTES = frozenset({
+    ("GET", "/"),                                             # the page itself; it holds no data
+    ("POST", "/api/auth/login"), ("POST", "/api/auth/token"),
+    ("GET", "/healthz"),                                      # container health check
+    # the link's signed token is the key
+    ("GET", "/review/blind/{token}"), ("GET", "/api/blind-review/{token}/videos"),
+    ("GET", "/api/blind-review/{token}/videos/{video_id}/card"),
+    ("POST", "/api/blind-review/{token}/videos/{video_id}/decision"),
+    # media: a signed link or a login, checked by _media_paths
+    ("GET", "/api/videos/{video_id}/clip"), ("GET", "/api/videos/{video_id}/captions.vtt"), ("GET", "/artifacts/{path:path}"),
+})
+
+
+def _require_login(request: Request, current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
+    if current_user is None and (request.method, request.scope["route"].path) not in PUBLIC_ROUTES:
+        raise HTTPException(401, "Please sign in", headers={"WWW-Authenticate": "Bearer"})
+
+
+app = FastAPI(title="PartGram scale-worthiness review", version="1.0", lifespan=_lifespan,
+              dependencies=[Depends(_require_login)])
 
 Verdict = Literal["SCALE", "DO_NOT_SCALE", "DEFER_TO_HUMAN", "FLAG_AUTHENTICITY"]
 
@@ -293,15 +313,6 @@ async def login_token(request: Request):
 def get_me(current_user: auth.User = Depends(auth.get_current_user)):
     """Return profile of the currently authenticated user."""
     return current_user
-
-
-@app.get("/api/auth/users", response_model=list[auth.User])
-def list_auth_users():
-    """List available seed users for the UI quick role switcher dropdown."""
-    return [
-        auth.User(id=u.id, email=u.email, name=u.name, role=u.role, brand_name=u.brand_name)
-        for u in auth.load_users()
-    ]
 
 
 # --- Admin User Management Endpoints (FEAT-009) ------------------------------
@@ -1744,8 +1755,9 @@ def _recap_payload(campaign_id, language=None):
             continue
         mp4 = d / "recap.mp4"
         base, v = f"/artifacts/{d.relative_to(config.RUNS).as_posix()}", int(mp4.stat().st_mtime)
-        return dict(meta, language=meta.get("language") or lang, video_url=f"{base}/recap.mp4?v={v}",
-                    captions_url=f"{base}/recap.vtt?v={v}", chart_url=f"{base}/chart.png?v={v}")
+        return dict(meta, language=meta.get("language") or lang,
+                    **{k: auth.sign_media_url(f"{base}/{name}?v={v}", config.DATASET_ID) for k, name in
+                       (("video_url", "recap.mp4"), ("captions_url", "recap.vtt"), ("chart_url", "chart.png"))})
     return None
 
 
@@ -1805,19 +1817,37 @@ def get_recap(campaign_id: str, language: Optional[Literal["en", "es"]] = None):
     return payload
 
 
+def _media_paths(request: Request, sid: Optional[str] = None, exp: int = 0, sig: str = "",
+                 current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
+    """The folders a media request may read: those of the session a signed link names, whatever session is open now;
+    without a signature, the open session's, for a logged-in admin or the brand that owns it."""
+    if sig:
+        if not sid or not auth.media_signature_ok(request.scope["path"], sid, exp, sig):
+            raise HTTPException(403, "this media link is not valid or has expired; reload the page")
+        _saved_session_or_404(sid)
+        return config.session_paths(sid)
+    if current_user is None:
+        raise HTTPException(401, "Please sign in", headers={"WWW-Authenticate": "Bearer"})
+    _deny_tester(current_user)
+    _check_current_session_access(current_user)
+    return config.current_paths()
+
+
 @app.get("/api/videos/{video_id}/clip")
-def clip(video_id: str):
-    _check(video_id)
-    p = ingest.clip_path(video_id)
+def clip(video_id: str, paths: dict = Depends(_media_paths)):
+    with config.pinned(paths):
+        _check(video_id)
+        p = ingest.clip_path(video_id)
     if p is None:
         raise HTTPException(404, "no clip for this video")
     return FileResponse(p, media_type="video/mp4", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/api/videos/{video_id}/captions.vtt")
-def captions(video_id: str):
-    _check(video_id)
-    return PlainTextResponse(pipeline.captions_vtt(video_id), media_type="text/vtt")
+def captions(video_id: str, paths: dict = Depends(_media_paths)):
+    with config.pinned(paths):
+        _check(video_id)
+        return PlainTextResponse(pipeline.captions_vtt(video_id), media_type="text/vtt")
 
 
 @app.post("/api/videos/{video_id}/decision", dependencies=NO_TESTER)
@@ -2066,17 +2096,17 @@ def verdicts():
     return scoring.VERDICTS
 
 
-# The pages load only these from /artifacts (keyframes, recap video / captions / chart). The route has no login (<img> and
-# <video> cannot send one), so the cached model answers and decisions.jsonl in the same folder are not served.
+# The pages load only these from /artifacts (keyframes, recap video / captions / chart); the cached model answers and
+# decisions.jsonl in the same folder are never served.
 _ARTIFACT_SUFFIXES = {".jpg", ".jpeg", ".png", ".mp4", ".vtt"}
 
 
 @app.get("/artifacts/{path:path}")
-def artifact(path: str):
-    """Pipeline artifacts (keyframes and recap media) of the active dataset."""
-    if config.RUNS is None or "\0" in path:
+def artifact(path: str, paths: dict = Depends(_media_paths)):
+    """Pipeline artifacts (keyframes and recap media) of one session, see _media_paths."""
+    if paths["RUNS"] is None or "\0" in path:
         raise HTTPException(404, "not found")
-    root = config.RUNS.resolve()
+    root = paths["RUNS"].resolve()
     p = (root / path).resolve()
     if not p.is_relative_to(root) or p.suffix.lower() not in _ARTIFACT_SUFFIXES or not p.is_file():
         raise HTTPException(404, "not found")

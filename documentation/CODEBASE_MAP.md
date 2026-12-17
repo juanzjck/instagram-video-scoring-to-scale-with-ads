@@ -39,7 +39,7 @@
 | [`app/scoring.py`](#appscoringpy) | 126 | Step 6 - score a video with P5 (text only) or P6 (multimodal), then apply the rule guard. | config, ingest, llm, prompts | evaluate, main, pipeline, score_only |
 | [`app/llm.py`](#appllmpy) | 671 | Every LLM call goes through complete(). The provider and model come from config.llm_choice() | config | dataset, genmedia, jobs, main, recap, score_only, scoring, vision |
 | [`app/guard.py`](#appguardpy) | 66 | Step 7 - injection guard. | — | flatten, main, pipeline, recap, score_only, vision |
-| [`app/pipeline.py`](#apppipelinepy) | 405 | Orchestrates steps 1-8 for one video and caches each stage as JSON under runs/<video_id>/. | config, fetch, flatten, guard, ingest, media, prompt_versions, runs, scoring, vision | activity, dataset, evaluate, export, iterations, jobs, main, recap, runs, score_only |
+| [`app/pipeline.py`](#apppipelinepy) | 407 | Orchestrates steps 1-8 for one video and caches each stage as JSON under runs/<video_id>/. | auth, config, fetch, flatten, guard, ingest, media, prompt_versions, runs, scoring, vision | activity, dataset, evaluate, export, iterations, jobs, main, recap, runs, score_only |
 | [`app/jobs.py`](#appjobspy) | 2137 | The "Start pipeline" job: runs every video of the active dataset in a background thread | collection, config, evaluate, ingest, llm, pipeline, prompt_versions, runs, score_only, store | collection, dataset, iterations, main, prompt_versions, runs |
 | [`app/runs.py`](#apprunspy) | 564 | Runs: one pipeline execution with a fixed (prompt version, provider, model), recorded on the session. | collection, config, dataset, ingest, jobs, pipeline, prompt_versions, score_only | collection, jobs, main, pipeline, recap, report |
 | [`app/iterations.py`](#appiterationspy) | 120 | Iterations: run one prompt version over the whole campaign, next to the P5 baseline, and freeze the result. | config, evaluate, ingest, jobs, pipeline, prompt_versions | main |
@@ -48,11 +48,11 @@
 | [`app/evaluate.py`](#appevaluatepy) | 424 | Evaluate. The only module that opens the answer keys. | config, ingest, pipeline, prompt_versions, scoring | collection, export, iterations, jobs, main, report, score_only |
 | [`app/export.py`](#appexportpy) | 377 | Download a session's results as one ZIP. | config, evaluate, ingest, pipeline, prompt_versions | main |
 | [`app/activity.py`](#appactivitypy) | 388 | Who did what: read-only per-user activity across every session, for the admin (FEAT-014; reused by FEAT-012). | auth, config, dataset, pipeline, prompt_versions | main |
-| [`app/auth.py`](#appauthpy) | 567 | Authentication, Role-Based Access Control (RBAC), and JWT token management. | config, store | activity, main, trash |
+| [`app/auth.py`](#appauthpy) | 591 | Authentication, Role-Based Access Control (RBAC), and JWT token management. | config, store | activity, dataset, main, pipeline, trash |
 | [`app/collection.py`](#appcollectionpy) | 586 | Collections: a parent that groups many copies ("runs") of one source session. | config, dataset, evaluate, jobs, runs, trash | dataset, jobs, main, report, runs, trash |
 | [`app/config.py`](#appconfigpy) | 252 | Paths, environment and the thresholds the rule guard enforces. | — | activity, auth, collection, dataset, evaluate, export, fetch, flatten, genmedia, ingest, iterations, jobs, llm, main, media, pipeline, prompt_versions, recap, report, runs, score_only, scoring, store, trash, vision |
-| [`app/dataset.py`](#appdatasetpy) | 1199 | Sessions and the datasets built in them. | collection, config, flatten, ingest, jobs, llm, media, pipeline, prompt_versions, store, trash | activity, collection, main, report, runs, trash |
-| [`app/main.py`](#appmainpy) | 2107 | FastAPI app: the pipeline as an API, plus the review-card UI at /. | activity, auth, collection, config, dataset, evaluate, export, fetch, genmedia, guard, ingest, iterations, jobs, llm, pipeline, prompt_versions, recap, report, runs, score_only, scoring, store, trash | — |
+| [`app/dataset.py`](#appdatasetpy) | 1200 | Sessions and the datasets built in them. | auth, collection, config, flatten, ingest, jobs, llm, media, pipeline, prompt_versions, store, trash | activity, collection, main, report, runs, trash |
+| [`app/main.py`](#appmainpy) | 2137 | FastAPI app: the pipeline as an API, plus the review-card UI at /. | activity, auth, collection, config, dataset, evaluate, export, fetch, genmedia, guard, ingest, iterations, jobs, llm, pipeline, prompt_versions, recap, report, runs, score_only, scoring, store, trash | — |
 | [`app/report.py`](#appreportpy) | 1054 | Evaluation report builders and table/Markdown/CSV/JSON formatters. | collection, config, dataset, evaluate, runs | main |
 | [`app/score_only.py`](#appscore_onlypy) | 329 | Score-only: re-run just the P6-family scoring on a session's cached inputs, with no session copies. | config, evaluate, guard, llm, pipeline, prompt_versions, scoring | jobs, main, runs |
 | [`app/store.py`](#appstorepy) | 1142 | Durable storage for the Docker stack: text data in Postgres, media in S3, users in Postgres. | config | auth, dataset, jobs, main |
@@ -62,134 +62,133 @@
 
 | Method | Path | Handler | Auth | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
-| POST | `/api/auth/login` | `login_json` `app/main.py:263` | none | Authenticate with JSON payload (email or username) and return JWT token. |
-| POST | `/api/auth/token` | `login_token` `app/main.py:273` | none | OAuth2 compatible token endpoint supporting both form-data and JSON. |
-| GET | `/api/auth/me` | `get_me` `app/main.py:293` | get_current_user | Return profile of the currently authenticated user. |
-| GET | `/api/auth/users` | `list_auth_users` `app/main.py:299` | none | List available seed users for the UI quick role switcher dropdown. |
-| GET | `/api/admin/users` | `admin_list_users` `app/main.py:310` | require_admin | List all registered users. Admin-only. |
-| POST | `/api/admin/users` | `admin_create_user` `app/main.py:325` | require_admin | Create a new user account with role assignment. Admin-only. |
-| PUT | `/api/admin/users/{user_id}` | `admin_update_user` `app/main.py:338` | require_admin | Update user profile, role, or credentials. Blocks admin self-demotion. |
-| DELETE | `/api/admin/users/{user_id}` | `admin_delete_user` `app/main.py:351` | require_admin | Delete a user account. Blocks admin self-deletion. |
-| GET | `/api/admin/users/activity` | `admin_users_activity` `app/main.py:358` | require_admin | Admin-only, read-only: every user with the sessions they own, decision counts by verdict, agreement with the AI, |
-| GET | `/api/admin/users/{user_id}/activity` | `admin_user_activity` `app/main.py:365` | require_admin | Admin-only, read-only: one user's sessions, run choices and per-video decisions next to the AI verdict. |
-| GET | `/api/dataset` | `get_dataset` `app/main.py:378` | none |  |
-| GET | `/api/dataset/schema` | `get_schema` `app/main.py:383` | none | The form's tables and columns, mirroring data-template/ (answer keys excluded). |
-| POST | `/api/dataset` | `create_dataset` `app/main.py:389` | get_current_user_optional | Build a dataset from the form rows. It becomes the active dataset, with a fresh runs/ folder. |
-| POST | `/api/sessions/upload` | `upload_dataset` `app/main.py:401` | get_current_user_optional | Upload CSV files or a ZIP archive containing dataset CSVs (videos.csv, campaigns.csv, creators.csv, comments.csv). |
-| POST | `/api/dataset/upload` | `upload_dataset` `app/main.py:401` | get_current_user_optional | Upload CSV files or a ZIP archive containing dataset CSVs (videos.csv, campaigns.csv, creators.csv, comments.csv). |
-| POST | `/api/dataset/reset` | `reset_dataset` `app/main.py:449` | none | New session: close the open one (it stays saved) and start from an empty form. |
-| GET | `/api/sessions` | `list_sessions` `app/main.py:456` | get_current_user | Saved sessions, most recently changed first. A brand sees the sessions it owns; a tester only the sessions |
-| POST | `/api/sessions/{session_id}/assignees` | `assign_tester` `app/main.py:486` | require_admin | Admin-only: assign a tester account to a session. The user must exist with role tester (else 422). |
-| DELETE | `/api/sessions/{session_id}/assignees/{user_id}` | `unassign_tester` `app/main.py:497` | require_admin | Admin-only: remove a tester's assignment. Their submitted inputs stay (GET .../tester-inputs); new writes 403. |
-| GET | `/api/sessions/{session_id}/tester-inputs` | `session_tester_inputs` `app/main.py:507` | require_admin | Admin-only, read-only: a tester's inputs in one session (sheet decision, reason, minutes, submitted status, |
-| GET | `/api/tester/sessions/{session_id}/videos` | `tester_videos` `app/main.py:567` | get_current_user | Tester: the assigned session's videos for blind review (no AI output), and which ones they decided. |
-| GET | `/api/tester/sessions/{session_id}/videos/{video_id}/card` | `tester_card` `app/main.py:579` | get_current_user | Tester: the blind review card (pipeline.blind_card, then every AI field stripped). Media URLs point at the |
-| GET | `/api/tester/sessions/{session_id}/videos/{video_id}/clip` | `tester_clip` `app/main.py:597` | get_current_user |  |
-| GET | `/api/tester/sessions/{session_id}/videos/{video_id}/captions.vtt` | `tester_captions` `app/main.py:607` | get_current_user |  |
-| GET | `/api/tester/sessions/{session_id}/artifacts/{video_id}/frames/{file}` | `tester_frame` `app/main.py:614` | get_current_user | Tester: a keyframe of the assigned session. Only frames: recaps (which show AI verdicts) are not reachable. |
-| GET | `/api/tester/sessions/{session_id}/manual-review` | `tester_manual_review` `app/main.py:627` | get_current_user | Tester: their own blind sheet in the assigned session (reviewer = their user id), videos.csv signals only. |
-| PUT | `/api/tester/sessions/{session_id}/manual-review` | `tester_save_manual_review` `app/main.py:635` | get_current_user | Tester: autosave their draft into the assigned session's session.json, attributed to their user id + role. |
-| POST | `/api/tester/sessions/{session_id}/manual-review/submit` | `tester_submit_manual_review` `app/main.py:644` | get_current_user | Tester: freeze their sheet in the assigned session and rewrite that session's manual_review.csv. |
-| POST | `/api/tester/sessions/{session_id}/videos/{video_id}/decision` | `tester_decision` `app/main.py:653` | get_current_user | Tester: one blind decision, appended to the assigned session's runs/decisions.jsonl with their user id + role. |
-| GET | `/api/collections` | `list_collections` `app/main.py:684` | get_current_user | Parent collections of sessions (runs of one source session), newest first, with a summary each. |
-| POST | `/api/collections` | `create_collection` `app/main.py:690` | require_admin | New collection of a saved session, with `children` copies of it ("<name> · run 001", ...). |
-| GET | `/api/collections/{cid}` | `get_collection` `app/main.py:701` | none | One collection: its runs' session ids and, once a batch has run, its test summary and report. |
-| GET | `/api/collections/{cid}/evaluation` | `evaluate_collection` `app/main.py:710` | none | The evaluation of every run (child session) of a collection, plus the mean across runs. |
-| GET | `/api/collections/{cid}/reviews` | `collection_reviews` `app/main.py:721` | none | Submitted manual reviews of every run of a collection, per video; identical calls merged. |
-| POST | `/api/collections/{cid}/children` | `add_collection_children` `app/main.py:731` | require_admin | Add n more runs to a collection. Admin only. |
-| GET | `/api/collections/{cid}/delete-preview` | `collection_delete_preview` `app/main.py:744` | require_admin | What deleting the whole collection would move (every run; run 001 too when the parent was auto-created, the |
-| DELETE | `/api/collections/{cid}` | `delete_collection` `app/main.py:755` | require_admin | Delete a whole collection: the parent and its runs move to the trash (uploads/_trash/), restorable by an admin. |
-| POST | `/api/collections/{cid}/runs/delete-preview` | `collection_runs_delete_preview` `app/main.py:777` | require_admin | What deleting the selected runs would move, and which ids it would refuse (not a run of this collection, run 001 |
-| POST | `/api/collections/{cid}/runs/delete` | `delete_collection_runs` `app/main.py:789` | require_admin | Delete selected runs of a collection: they move to the trash and leave its run list; the parent stays and each |
-| GET | `/api/admin/trash` | `admin_trash` `app/main.py:828` | require_admin | Every trash entry (newest first) with its size, how many items are still in it, and the trash's total disk |
-| GET | `/api/admin/trash/{eid}` | `admin_trash_entry` `app/main.py:843` | require_admin | One trash entry and a preview of restoring everything left in it: id conflicts, each run's parent status (live, |
-| POST | `/api/admin/trash/{eid}/restore` | `admin_trash_restore` `app/main.py:856` | require_admin | Restore items of a trash entry under their original ids (all, or `ids`). 409 and nothing moved when an id is in |
-| DELETE | `/api/admin/trash/{eid}` | `admin_trash_purge` `app/main.py:873` | require_admin | Remove a trash entry for good. Needs confirm equal to the entry id (422 otherwise); audited. Admin only; 409 |
-| GET | `/api/session` | `get_session` `app/main.py:887` | none | The open session's memory (name, timestamps, form rows), or null. |
-| PUT/POST | `/api/session` | `save_session` `app/main.py:893` | none | Autosave the form. Opens a new session when none is open. POST is for sendBeacon on page close. |
-| POST | `/api/sessions/{session_id}/copy` | `copy_session` `app/main.py:901` | get_current_user_optional | Duplicate a saved session, results included. The open session stays open. |
-| DELETE | `/api/sessions/{session_id}` | `delete_session` `app/main.py:912` | get_current_user | Delete a saved session: its folder moves to the trash (uploads/_trash/), restorable by an admin. A run of a |
-| GET | `/api/sessions/{session_id}/export` | `export_session` `app/main.py:930` | get_current_user_optional | Download a session's results as a ZIP: results.csv (one row per video), the decision log, |
-| POST | `/api/sessions/{session_id}/review-links` | `create_session_review_link` `app/main.py:944` | require_admin | Admin-only: Generate a signed shareable review link for blind tester evaluation. |
-| GET | `/api/sessions/{session_id}/review-links` | `list_session_review_links` `app/main.py:980` | require_admin | Admin-only: List all generated review links for a session with completion counts. |
-| GET | `/api/blind-review/{token}/videos` | `get_blind_review_videos` `app/main.py:1030` | none | Public / Tester: List videos for blind manual review without any AI scoring outputs. |
-| GET | `/api/blind-review/{token}/videos/{video_id}/card` | `get_blind_review_card` `app/main.py:1050` | none | Public / Tester: View video review card stripped of all AI outputs. |
-| POST | `/api/blind-review/{token}/videos/{video_id}/decision` | `submit_blind_decision` `app/main.py:1058` | none | Public / Tester: Submit independent human decision without exposure to AI results. |
-| GET | `/api/sessions/{session_id}/prompt-pack` | `prompt_pack` `app/main.py:1091` | get_current_user_optional | One Markdown file to hand another AI for tuning P6: the brief and constraints, the current P6, |
-| POST | `/api/sessions/{session_id}/open` | `open_session` `app/main.py:1107` | get_current_user |  |
-| GET | `/api/ground-truth` | `get_ground_truth` `app/main.py:1136` | none | The open campaign's real results per video: draft, or locked with its SHA-256. |
-| PUT | `/api/ground-truth` | `save_ground_truth` `app/main.py:1142` | require_admin | Autosave the draft. Refused (409) once locked. |
-| POST | `/api/ground-truth/lock` | `lock_ground_truth` `app/main.py:1148` | require_admin | Write ground_truth.csv and lock it for good. Evaluation measures against it. |
-| GET | `/api/manual-review` | `get_manual_review` `app/main.py:1154` | none | One reviewer's blind sheet: each video's videos.csv signals (no AI output) and their decisions. |
-| GET | `/api/reviews` | `get_reviews` `app/main.py:1160` | none | Every reviewer of the open campaign, with their submitted decisions per video. |
-| DELETE | `/api/manual-review` | `delete_manual_review` `app/main.py:1166` | none | Delete one reviewer's sheet (draft or submitted); manual_review.csv is rewritten without it. |
-| PUT | `/api/manual-review` | `save_manual_review` `app/main.py:1172` | get_current_user_optional | Autosave the reviewer's draft. Refused (409) once submitted. The sheet records the logged-in user's id + role. |
-| POST | `/api/manual-review/submit` | `submit_manual_review` `app/main.py:1180` | get_current_user_optional | Freeze the reviewer's sheet and rewrite manual_review.csv. Evaluation compares it with the AI. |
-| POST | `/api/dataset/answer-keys` | `upload_answer_keys` `app/main.py:1189` | require_admin | ground_truth.csv and/or ground_truth_media.csv for the Evaluation tab. |
-| POST | `/api/videos/{video_id}/clip` | `upload_clip` `app/main.py:1198` | none | Upload the video file itself, instead of giving a URL. Re-scores the video on the next run. |
-| POST | `/api/video-files` | `upload_video_file` `app/main.py:1211` | none | Upload a video to this machine instead of linking it. Returns a file:// URL for the |
-| PUT | `/api/videos/{video_id}/url` | `set_url` `app/main.py:1221` | none | The URL this video is downloaded from when the pipeline runs. |
-| GET | `/api/pipeline/plan` | `pipeline_plan` `app/main.py:1249` | get_current_user | What Start pipeline would do now (first run, resume, or a new child run) and the text to confirm. No model call. |
-| POST | `/api/pipeline/start` | `start_pipeline` `app/main.py:1263` | get_current_user | Start a run (see app/runs.py): the first run in place, a resume of an unfinished one, or a new child run when |
-| GET | `/api/pipeline/status` | `pipeline_status` `app/main.py:1285` | get_current_user_optional | The job's progress; session_id names the session it runs in (it may differ from the open one). |
-| GET | `/api/bulk/plan` | `bulk_plan` `app/main.py:1336` | require_admin | What a bulk job would do: per session the action (first / resume / child, or score_only), model calls (vision |
-| GET | `/api/bulk` | `bulk_jobs` `app/main.py:1345` | require_admin | Every bulk job, newest first: {job_id, status, settings, created_at, finished_at, cancelled, stop_error, |
-| POST | `/api/bulk` | `bulk_start` `app/main.py:1358` | require_admin | Start one bulk job over body.session_ids (sequential, in the background; poll GET /api/pipeline/status). |
-| POST | `/api/bulk/cancel` | `bulk_cancel` `app/main.py:1380` | require_admin | Stop the running bulk job after the video in progress (it ends partial, resumable). 409 when none runs. |
-| GET | `/api/bulk/{job_id}` | `bulk_job` `app/main.py:1388` | require_admin | A job's job.json plus "running", job-level "aggregate" KPIs, and per session "evaluation" (score_only: |
-| GET | `/api/bulk/{job_id}/resume/plan` | `bulk_resume_plan` `app/main.py:1424` | require_admin | What POST /api/bulk/{job_id}/resume would do with provider / model (default the job's): {kind: "bulk", job_id, |
-| POST | `/api/bulk/{job_id}/resume` | `bulk_resume` `app/main.py:1434` | require_admin | Run a partial job again: done sessions are skipped, score_only skips answered videos, a full run resumes its own |
-| GET | `/api/admin/stopped` | `admin_stopped` `app/main.py:1466` | require_admin | Every stopped run, newest first (resumes nothing; the only write is job.json when a bulk session is reconciled |
-| GET | `/api/admin/evaluations` | `admin_evaluations` `app/main.py:1477` | require_admin | Read-only all-runs evaluation metrics across full pipeline sessions/collections and score_only bulk jobs, |
-| GET | `/api/admin/runs/{session_id}/resume/plan` | `admin_run_resume_plan` `app/main.py:1506` | require_admin | What POST /api/admin/runs/{session_id}/resume would do: {kind: "run", session_id, run_n, run_status, action: |
-| POST | `/api/admin/runs/{session_id}/resume` | `admin_run_resume` `app/main.py:1515` | require_admin | Resume a session's stopped run (manual only) inside a one-session bulk-style job (origin "run_resume") in the |
-| GET | `/api/reports/session/{sid}` | `report_session` `app/main.py:1565` | require_admin | Read-only evaluation report for a single session (Markdown, JSON, or CSV). Admin only. |
-| GET | `/api/reports/sessions` | `report_sessions` `app/main.py:1590` | require_admin | Read-only comparative evaluation report across multiple sessions (Markdown, JSON, or CSV). Admin only. |
-| GET | `/api/reports/collection/{cid}` | `report_collection` `app/main.py:1622` | require_admin | Read-only evaluation report for a collection across all its runs (Markdown, JSON, or CSV). Admin only. |
-| GET | `/healthz` | `healthz` `app/main.py:1640` | none | Container health check, public: database, object store and changes still waiting to be stored. |
-| GET | `/api/health` | `health` `app/main.py:1647` | none |  |
-| GET | `/api/videos` | `list_videos` `app/main.py:1653` | get_current_user_optional | Step 1 - what was ingested, and how far each video is through the pipeline. `prompt` lists the |
-| POST | `/api/videos/{video_id}/process` | `process` `app/main.py:1679` | get_current_user_optional | Steps 2-7 for one video: preprocess, visual analysis, merge, P6 (or the chosen version), rule guard. |
-| POST | `/api/process-all` | `process_all` `app/main.py:1700` | get_current_user_optional |  |
-| GET | `/api/videos/{video_id}/card` | `get_card` `app/main.py:1719` | get_current_user_optional | Step 8 - the review card payload (the answer of `prompt`, default the active version). |
-| GET | `/api/videos/{video_id}/summary` | `get_summary` `app/main.py:1732` | none | Step 4 - the flatten() text: 6 sections, or 7 with CONTENT FEATURES. |
-| GET | `/api/campaigns` | `list_campaigns` `app/main.py:1759` | none | Step 10 - campaigns, how many of their videos are scored, and their recap if generated. |
-| POST | `/api/campaigns/{campaign_id}/recap` | `make_recap` `app/main.py:1783` | none | Step 10 - build the ~45 s recap video for a campaign (script, voice, overlays, captions). |
-| GET | `/api/campaigns/{campaign_id}/recap` | `get_recap` `app/main.py:1799` | none | The campaign's recap in `language`, or without it the first one made (Spanish first). |
-| GET | `/api/videos/{video_id}/clip` | `clip` `app/main.py:1809` | none |  |
-| GET | `/api/videos/{video_id}/captions.vtt` | `captions` `app/main.py:1818` | none |  |
-| POST | `/api/videos/{video_id}/decision` | `decide` `app/main.py:1824` | get_current_user_optional | Step 9 - the human decision, appended to runs/decisions.jsonl with the logged-in user's id + role |
-| GET | `/api/decisions` | `decisions` `app/main.py:1865` | none |  |
-| GET | `/api/thresholds` | `get_thresholds` `app/main.py:1870` | none | The rule guard thresholds of the open session, and their defaults. |
-| PUT | `/api/thresholds` | `put_thresholds` `app/main.py:1876` | none | Change the rule guard thresholds; cached P5/P6 verdicts follow at once, no model call. |
-| GET | `/api/llm` | `get_llm` `app/main.py:1885` | require_admin | The provider + model the open session runs on, the env default, and which providers are set up (admin only: |
-| GET | `/api/llm/status` | `llm_status` `app/main.py:1892` | get_current_user | Read-only, any role: the provider + model the open session's next run uses and where it runs |
-| GET | `/api/llm/models` | `llm_models` `app/main.py:1902` | require_admin | The models one provider offers now (Anthropic / OpenAI / Gemini list calls are free; local |
-| PUT | `/api/llm` | `put_llm` `app/main.py:1912` | require_admin | Admin only: choose the provider + model for the open session (brand runs use it). Cached answers of each |
-| GET | `/api/evaluate` | `get_evaluation` `app/main.py:1923` | require_admin | P5 vs P6 vs the blind manual review against ground truth, feature accuracy, reviewer timing. |
-| GET | `/api/prompts` | `list_prompts` `app/main.py:1949` | require_admin | Every prompt version (P5 baseline, built-in P6, P6.2, ...), the active one and the adoption log. |
-| POST | `/api/prompts/production` | `set_production_prompt` `app/main.py:1956` | require_admin | Set the system-wide production prompt version that non-admins will strictly use. |
-| POST | `/api/prompt-versions/set-production` | `set_production_prompt` `app/main.py:1956` | require_admin | Set the system-wide production prompt version that non-admins will strictly use. |
-| GET | `/api/prompts/production` | `get_production_prompt` `app/main.py:1963` | get_current_user | Get the current system-wide production prompt version. |
-| GET | `/api/prompt-versions/production` | `get_production_prompt` `app/main.py:1963` | get_current_user | Get the current system-wide production prompt version. |
-| GET | `/api/prompts/effective` | `get_effective_prompt` `app/main.py:1969` | get_current_user | The prompt the open session's next run uses, ids only (no text), for any role: |
-| GET | `/api/prompts/{prompt_id}` | `get_prompt` `app/main.py:1977` | require_admin |  |
-| GET | `/api/prompts/{prompt_id}/diff` | `diff_prompt` `app/main.py:1982` | require_admin | Unified diff of a version against its parent, or against ?against=<id>. |
-| POST | `/api/prompts` | `create_prompt` `app/main.py:1988` | require_admin | Save a new, immutable version derived from body.parent, in the global library (no campaign needed). |
-| DELETE | `/api/prompts/{prompt_id}` | `delete_prompt` `app/main.py:1994` | require_admin | Remove a version from the library. 409 while a run is in progress, a queued / running bulk job scores with it, |
-| PUT | `/api/prompts/active` | `adopt_prompt` `app/main.py:2005` | require_admin | Adopt a version for the review card. Refused (409) unless its latest iteration on the current |
-| GET | `/api/prompts/{prompt_id}/adoption` | `adoption_check` `app/main.py:2017` | require_admin | What the gate would say for this version right now, without adopting it. |
-| GET | `/api/iterations` | `list_iterations` `app/main.py:2023` | require_admin | Every iteration, newest first, each compared with P5 against the ground truth. |
-| GET | `/api/iterations/{n}` | `get_iteration` `app/main.py:2029` | require_admin |  |
-| POST | `/api/iterations` | `start_iteration` `app/main.py:2034` | require_admin | Score every video with body.prompt_id and with P5 in the background (poll /api/pipeline/status), |
-| GET | `/api/prompt-versions` | `list_prompt_versions` `app/main.py:2045` | require_admin |  |
-| POST | `/api/prompt-versions` | `create_prompt_version` `app/main.py:2050` | require_admin |  |
-| POST | `/api/prompt-versions/adopt` | `adopt_prompt_version` `app/main.py:2055` | require_admin |  |
-| POST | `/api/prompt-versions/iterate` | `iterate_prompt_version` `app/main.py:2060` | require_admin |  |
-| GET | `/api/verdicts` | `verdicts` `app/main.py:2065` | none |  |
-| GET | `/artifacts/{path:path}` | `artifact` `app/main.py:2075` | none | Pipeline artifacts (keyframes and recap media) of the active dataset. |
-| GET | `/` | `index` `app/main.py:2098` | none |  |
-| GET | `/review/blind/{token}` | `blind_review_page` `app/main.py:2103` | none | Serve the standalone blind review web interface. |
+| POST | `/api/auth/login` | `login_json` `app/main.py:283` | none | Authenticate with JSON payload (email or username) and return JWT token. |
+| POST | `/api/auth/token` | `login_token` `app/main.py:293` | none | OAuth2 compatible token endpoint supporting both form-data and JSON. |
+| GET | `/api/auth/me` | `get_me` `app/main.py:313` | get_current_user | Return profile of the currently authenticated user. |
+| GET | `/api/admin/users` | `admin_list_users` `app/main.py:321` | require_admin | List all registered users. Admin-only. |
+| POST | `/api/admin/users` | `admin_create_user` `app/main.py:336` | require_admin | Create a new user account with role assignment. Admin-only. |
+| PUT | `/api/admin/users/{user_id}` | `admin_update_user` `app/main.py:349` | require_admin | Update user profile, role, or credentials. Blocks admin self-demotion. |
+| DELETE | `/api/admin/users/{user_id}` | `admin_delete_user` `app/main.py:362` | require_admin | Delete a user account. Blocks admin self-deletion. |
+| GET | `/api/admin/users/activity` | `admin_users_activity` `app/main.py:369` | require_admin | Admin-only, read-only: every user with the sessions they own, decision counts by verdict, agreement with the AI, |
+| GET | `/api/admin/users/{user_id}/activity` | `admin_user_activity` `app/main.py:376` | require_admin | Admin-only, read-only: one user's sessions, run choices and per-video decisions next to the AI verdict. |
+| GET | `/api/dataset` | `get_dataset` `app/main.py:389` | none |  |
+| GET | `/api/dataset/schema` | `get_schema` `app/main.py:394` | none | The form's tables and columns, mirroring data-template/ (answer keys excluded). |
+| POST | `/api/dataset` | `create_dataset` `app/main.py:400` | get_current_user_optional | Build a dataset from the form rows. It becomes the active dataset, with a fresh runs/ folder. |
+| POST | `/api/sessions/upload` | `upload_dataset` `app/main.py:412` | get_current_user_optional | Upload CSV files or a ZIP archive containing dataset CSVs (videos.csv, campaigns.csv, creators.csv, comments.csv). |
+| POST | `/api/dataset/upload` | `upload_dataset` `app/main.py:412` | get_current_user_optional | Upload CSV files or a ZIP archive containing dataset CSVs (videos.csv, campaigns.csv, creators.csv, comments.csv). |
+| POST | `/api/dataset/reset` | `reset_dataset` `app/main.py:460` | none | New session: close the open one (it stays saved) and start from an empty form. |
+| GET | `/api/sessions` | `list_sessions` `app/main.py:467` | get_current_user | Saved sessions, most recently changed first. A brand sees the sessions it owns; a tester only the sessions |
+| POST | `/api/sessions/{session_id}/assignees` | `assign_tester` `app/main.py:497` | require_admin | Admin-only: assign a tester account to a session. The user must exist with role tester (else 422). |
+| DELETE | `/api/sessions/{session_id}/assignees/{user_id}` | `unassign_tester` `app/main.py:508` | require_admin | Admin-only: remove a tester's assignment. Their submitted inputs stay (GET .../tester-inputs); new writes 403. |
+| GET | `/api/sessions/{session_id}/tester-inputs` | `session_tester_inputs` `app/main.py:518` | require_admin | Admin-only, read-only: a tester's inputs in one session (sheet decision, reason, minutes, submitted status, |
+| GET | `/api/tester/sessions/{session_id}/videos` | `tester_videos` `app/main.py:578` | get_current_user | Tester: the assigned session's videos for blind review (no AI output), and which ones they decided. |
+| GET | `/api/tester/sessions/{session_id}/videos/{video_id}/card` | `tester_card` `app/main.py:590` | get_current_user | Tester: the blind review card (pipeline.blind_card, then every AI field stripped). Media URLs point at the |
+| GET | `/api/tester/sessions/{session_id}/videos/{video_id}/clip` | `tester_clip` `app/main.py:608` | get_current_user |  |
+| GET | `/api/tester/sessions/{session_id}/videos/{video_id}/captions.vtt` | `tester_captions` `app/main.py:618` | get_current_user |  |
+| GET | `/api/tester/sessions/{session_id}/artifacts/{video_id}/frames/{file}` | `tester_frame` `app/main.py:625` | get_current_user | Tester: a keyframe of the assigned session. Only frames: recaps (which show AI verdicts) are not reachable. |
+| GET | `/api/tester/sessions/{session_id}/manual-review` | `tester_manual_review` `app/main.py:638` | get_current_user | Tester: their own blind sheet in the assigned session (reviewer = their user id), videos.csv signals only. |
+| PUT | `/api/tester/sessions/{session_id}/manual-review` | `tester_save_manual_review` `app/main.py:646` | get_current_user | Tester: autosave their draft into the assigned session's session.json, attributed to their user id + role. |
+| POST | `/api/tester/sessions/{session_id}/manual-review/submit` | `tester_submit_manual_review` `app/main.py:655` | get_current_user | Tester: freeze their sheet in the assigned session and rewrite that session's manual_review.csv. |
+| POST | `/api/tester/sessions/{session_id}/videos/{video_id}/decision` | `tester_decision` `app/main.py:664` | get_current_user | Tester: one blind decision, appended to the assigned session's runs/decisions.jsonl with their user id + role. |
+| GET | `/api/collections` | `list_collections` `app/main.py:695` | get_current_user | Parent collections of sessions (runs of one source session), newest first, with a summary each. |
+| POST | `/api/collections` | `create_collection` `app/main.py:701` | require_admin | New collection of a saved session, with `children` copies of it ("<name> · run 001", ...). |
+| GET | `/api/collections/{cid}` | `get_collection` `app/main.py:712` | none | One collection: its runs' session ids and, once a batch has run, its test summary and report. |
+| GET | `/api/collections/{cid}/evaluation` | `evaluate_collection` `app/main.py:721` | none | The evaluation of every run (child session) of a collection, plus the mean across runs. |
+| GET | `/api/collections/{cid}/reviews` | `collection_reviews` `app/main.py:732` | none | Submitted manual reviews of every run of a collection, per video; identical calls merged. |
+| POST | `/api/collections/{cid}/children` | `add_collection_children` `app/main.py:742` | require_admin | Add n more runs to a collection. Admin only. |
+| GET | `/api/collections/{cid}/delete-preview` | `collection_delete_preview` `app/main.py:755` | require_admin | What deleting the whole collection would move (every run; run 001 too when the parent was auto-created, the |
+| DELETE | `/api/collections/{cid}` | `delete_collection` `app/main.py:766` | require_admin | Delete a whole collection: the parent and its runs move to the trash (uploads/_trash/), restorable by an admin. |
+| POST | `/api/collections/{cid}/runs/delete-preview` | `collection_runs_delete_preview` `app/main.py:788` | require_admin | What deleting the selected runs would move, and which ids it would refuse (not a run of this collection, run 001 |
+| POST | `/api/collections/{cid}/runs/delete` | `delete_collection_runs` `app/main.py:800` | require_admin | Delete selected runs of a collection: they move to the trash and leave its run list; the parent stays and each |
+| GET | `/api/admin/trash` | `admin_trash` `app/main.py:839` | require_admin | Every trash entry (newest first) with its size, how many items are still in it, and the trash's total disk |
+| GET | `/api/admin/trash/{eid}` | `admin_trash_entry` `app/main.py:854` | require_admin | One trash entry and a preview of restoring everything left in it: id conflicts, each run's parent status (live, |
+| POST | `/api/admin/trash/{eid}/restore` | `admin_trash_restore` `app/main.py:867` | require_admin | Restore items of a trash entry under their original ids (all, or `ids`). 409 and nothing moved when an id is in |
+| DELETE | `/api/admin/trash/{eid}` | `admin_trash_purge` `app/main.py:884` | require_admin | Remove a trash entry for good. Needs confirm equal to the entry id (422 otherwise); audited. Admin only; 409 |
+| GET | `/api/session` | `get_session` `app/main.py:898` | none | The open session's memory (name, timestamps, form rows), or null. |
+| PUT/POST | `/api/session` | `save_session` `app/main.py:904` | none | Autosave the form. Opens a new session when none is open. POST is for sendBeacon on page close. |
+| POST | `/api/sessions/{session_id}/copy` | `copy_session` `app/main.py:912` | get_current_user_optional | Duplicate a saved session, results included. The open session stays open. |
+| DELETE | `/api/sessions/{session_id}` | `delete_session` `app/main.py:923` | get_current_user | Delete a saved session: its folder moves to the trash (uploads/_trash/), restorable by an admin. A run of a |
+| GET | `/api/sessions/{session_id}/export` | `export_session` `app/main.py:941` | get_current_user_optional | Download a session's results as a ZIP: results.csv (one row per video), the decision log, |
+| POST | `/api/sessions/{session_id}/review-links` | `create_session_review_link` `app/main.py:955` | require_admin | Admin-only: Generate a signed shareable review link for blind tester evaluation. |
+| GET | `/api/sessions/{session_id}/review-links` | `list_session_review_links` `app/main.py:991` | require_admin | Admin-only: List all generated review links for a session with completion counts. |
+| GET | `/api/blind-review/{token}/videos` | `get_blind_review_videos` `app/main.py:1041` | none | Public / Tester: List videos for blind manual review without any AI scoring outputs. |
+| GET | `/api/blind-review/{token}/videos/{video_id}/card` | `get_blind_review_card` `app/main.py:1061` | none | Public / Tester: View video review card stripped of all AI outputs. |
+| POST | `/api/blind-review/{token}/videos/{video_id}/decision` | `submit_blind_decision` `app/main.py:1069` | none | Public / Tester: Submit independent human decision without exposure to AI results. |
+| GET | `/api/sessions/{session_id}/prompt-pack` | `prompt_pack` `app/main.py:1102` | get_current_user_optional | One Markdown file to hand another AI for tuning P6: the brief and constraints, the current P6, |
+| POST | `/api/sessions/{session_id}/open` | `open_session` `app/main.py:1118` | get_current_user |  |
+| GET | `/api/ground-truth` | `get_ground_truth` `app/main.py:1147` | none | The open campaign's real results per video: draft, or locked with its SHA-256. |
+| PUT | `/api/ground-truth` | `save_ground_truth` `app/main.py:1153` | require_admin | Autosave the draft. Refused (409) once locked. |
+| POST | `/api/ground-truth/lock` | `lock_ground_truth` `app/main.py:1159` | require_admin | Write ground_truth.csv and lock it for good. Evaluation measures against it. |
+| GET | `/api/manual-review` | `get_manual_review` `app/main.py:1165` | none | One reviewer's blind sheet: each video's videos.csv signals (no AI output) and their decisions. |
+| GET | `/api/reviews` | `get_reviews` `app/main.py:1171` | none | Every reviewer of the open campaign, with their submitted decisions per video. |
+| DELETE | `/api/manual-review` | `delete_manual_review` `app/main.py:1177` | none | Delete one reviewer's sheet (draft or submitted); manual_review.csv is rewritten without it. |
+| PUT | `/api/manual-review` | `save_manual_review` `app/main.py:1183` | get_current_user_optional | Autosave the reviewer's draft. Refused (409) once submitted. The sheet records the logged-in user's id + role. |
+| POST | `/api/manual-review/submit` | `submit_manual_review` `app/main.py:1191` | get_current_user_optional | Freeze the reviewer's sheet and rewrite manual_review.csv. Evaluation compares it with the AI. |
+| POST | `/api/dataset/answer-keys` | `upload_answer_keys` `app/main.py:1200` | require_admin | ground_truth.csv and/or ground_truth_media.csv for the Evaluation tab. |
+| POST | `/api/videos/{video_id}/clip` | `upload_clip` `app/main.py:1209` | none | Upload the video file itself, instead of giving a URL. Re-scores the video on the next run. |
+| POST | `/api/video-files` | `upload_video_file` `app/main.py:1222` | none | Upload a video to this machine instead of linking it. Returns a file:// URL for the |
+| PUT | `/api/videos/{video_id}/url` | `set_url` `app/main.py:1232` | none | The URL this video is downloaded from when the pipeline runs. |
+| GET | `/api/pipeline/plan` | `pipeline_plan` `app/main.py:1260` | get_current_user | What Start pipeline would do now (first run, resume, or a new child run) and the text to confirm. No model call. |
+| POST | `/api/pipeline/start` | `start_pipeline` `app/main.py:1274` | get_current_user | Start a run (see app/runs.py): the first run in place, a resume of an unfinished one, or a new child run when |
+| GET | `/api/pipeline/status` | `pipeline_status` `app/main.py:1296` | get_current_user_optional | The job's progress; session_id names the session it runs in (it may differ from the open one). |
+| GET | `/api/bulk/plan` | `bulk_plan` `app/main.py:1347` | require_admin | What a bulk job would do: per session the action (first / resume / child, or score_only), model calls (vision |
+| GET | `/api/bulk` | `bulk_jobs` `app/main.py:1356` | require_admin | Every bulk job, newest first: {job_id, status, settings, created_at, finished_at, cancelled, stop_error, |
+| POST | `/api/bulk` | `bulk_start` `app/main.py:1369` | require_admin | Start one bulk job over body.session_ids (sequential, in the background; poll GET /api/pipeline/status). |
+| POST | `/api/bulk/cancel` | `bulk_cancel` `app/main.py:1391` | require_admin | Stop the running bulk job after the video in progress (it ends partial, resumable). 409 when none runs. |
+| GET | `/api/bulk/{job_id}` | `bulk_job` `app/main.py:1399` | require_admin | A job's job.json plus "running", job-level "aggregate" KPIs, and per session "evaluation" (score_only: |
+| GET | `/api/bulk/{job_id}/resume/plan` | `bulk_resume_plan` `app/main.py:1435` | require_admin | What POST /api/bulk/{job_id}/resume would do with provider / model (default the job's): {kind: "bulk", job_id, |
+| POST | `/api/bulk/{job_id}/resume` | `bulk_resume` `app/main.py:1445` | require_admin | Run a partial job again: done sessions are skipped, score_only skips answered videos, a full run resumes its own |
+| GET | `/api/admin/stopped` | `admin_stopped` `app/main.py:1477` | require_admin | Every stopped run, newest first (resumes nothing; the only write is job.json when a bulk session is reconciled |
+| GET | `/api/admin/evaluations` | `admin_evaluations` `app/main.py:1488` | require_admin | Read-only all-runs evaluation metrics across full pipeline sessions/collections and score_only bulk jobs, |
+| GET | `/api/admin/runs/{session_id}/resume/plan` | `admin_run_resume_plan` `app/main.py:1517` | require_admin | What POST /api/admin/runs/{session_id}/resume would do: {kind: "run", session_id, run_n, run_status, action: |
+| POST | `/api/admin/runs/{session_id}/resume` | `admin_run_resume` `app/main.py:1526` | require_admin | Resume a session's stopped run (manual only) inside a one-session bulk-style job (origin "run_resume") in the |
+| GET | `/api/reports/session/{sid}` | `report_session` `app/main.py:1576` | require_admin | Read-only evaluation report for a single session (Markdown, JSON, or CSV). Admin only. |
+| GET | `/api/reports/sessions` | `report_sessions` `app/main.py:1601` | require_admin | Read-only comparative evaluation report across multiple sessions (Markdown, JSON, or CSV). Admin only. |
+| GET | `/api/reports/collection/{cid}` | `report_collection` `app/main.py:1633` | require_admin | Read-only evaluation report for a collection across all its runs (Markdown, JSON, or CSV). Admin only. |
+| GET | `/healthz` | `healthz` `app/main.py:1651` | none | Container health check, public: database, object store and changes still waiting to be stored. |
+| GET | `/api/health` | `health` `app/main.py:1658` | none |  |
+| GET | `/api/videos` | `list_videos` `app/main.py:1664` | get_current_user_optional | Step 1 - what was ingested, and how far each video is through the pipeline. `prompt` lists the |
+| POST | `/api/videos/{video_id}/process` | `process` `app/main.py:1690` | get_current_user_optional | Steps 2-7 for one video: preprocess, visual analysis, merge, P6 (or the chosen version), rule guard. |
+| POST | `/api/process-all` | `process_all` `app/main.py:1711` | get_current_user_optional |  |
+| GET | `/api/videos/{video_id}/card` | `get_card` `app/main.py:1730` | get_current_user_optional | Step 8 - the review card payload (the answer of `prompt`, default the active version). |
+| GET | `/api/videos/{video_id}/summary` | `get_summary` `app/main.py:1743` | none | Step 4 - the flatten() text: 6 sections, or 7 with CONTENT FEATURES. |
+| GET | `/api/campaigns` | `list_campaigns` `app/main.py:1771` | none | Step 10 - campaigns, how many of their videos are scored, and their recap if generated. |
+| POST | `/api/campaigns/{campaign_id}/recap` | `make_recap` `app/main.py:1795` | none | Step 10 - build the ~45 s recap video for a campaign (script, voice, overlays, captions). |
+| GET | `/api/campaigns/{campaign_id}/recap` | `get_recap` `app/main.py:1811` | none | The campaign's recap in `language`, or without it the first one made (Spanish first). |
+| GET | `/api/videos/{video_id}/clip` | `clip` `app/main.py:1837` | _media_paths |  |
+| GET | `/api/videos/{video_id}/captions.vtt` | `captions` `app/main.py:1847` | _media_paths |  |
+| POST | `/api/videos/{video_id}/decision` | `decide` `app/main.py:1854` | get_current_user_optional | Step 9 - the human decision, appended to runs/decisions.jsonl with the logged-in user's id + role |
+| GET | `/api/decisions` | `decisions` `app/main.py:1895` | none |  |
+| GET | `/api/thresholds` | `get_thresholds` `app/main.py:1900` | none | The rule guard thresholds of the open session, and their defaults. |
+| PUT | `/api/thresholds` | `put_thresholds` `app/main.py:1906` | none | Change the rule guard thresholds; cached P5/P6 verdicts follow at once, no model call. |
+| GET | `/api/llm` | `get_llm` `app/main.py:1915` | require_admin | The provider + model the open session runs on, the env default, and which providers are set up (admin only: |
+| GET | `/api/llm/status` | `llm_status` `app/main.py:1922` | get_current_user | Read-only, any role: the provider + model the open session's next run uses and where it runs |
+| GET | `/api/llm/models` | `llm_models` `app/main.py:1932` | require_admin | The models one provider offers now (Anthropic / OpenAI / Gemini list calls are free; local |
+| PUT | `/api/llm` | `put_llm` `app/main.py:1942` | require_admin | Admin only: choose the provider + model for the open session (brand runs use it). Cached answers of each |
+| GET | `/api/evaluate` | `get_evaluation` `app/main.py:1953` | require_admin | P5 vs P6 vs the blind manual review against ground truth, feature accuracy, reviewer timing. |
+| GET | `/api/prompts` | `list_prompts` `app/main.py:1979` | require_admin | Every prompt version (P5 baseline, built-in P6, P6.2, ...), the active one and the adoption log. |
+| POST | `/api/prompts/production` | `set_production_prompt` `app/main.py:1986` | require_admin | Set the system-wide production prompt version that non-admins will strictly use. |
+| POST | `/api/prompt-versions/set-production` | `set_production_prompt` `app/main.py:1986` | require_admin | Set the system-wide production prompt version that non-admins will strictly use. |
+| GET | `/api/prompts/production` | `get_production_prompt` `app/main.py:1993` | get_current_user | Get the current system-wide production prompt version. |
+| GET | `/api/prompt-versions/production` | `get_production_prompt` `app/main.py:1993` | get_current_user | Get the current system-wide production prompt version. |
+| GET | `/api/prompts/effective` | `get_effective_prompt` `app/main.py:1999` | get_current_user | The prompt the open session's next run uses, ids only (no text), for any role: |
+| GET | `/api/prompts/{prompt_id}` | `get_prompt` `app/main.py:2007` | require_admin |  |
+| GET | `/api/prompts/{prompt_id}/diff` | `diff_prompt` `app/main.py:2012` | require_admin | Unified diff of a version against its parent, or against ?against=<id>. |
+| POST | `/api/prompts` | `create_prompt` `app/main.py:2018` | require_admin | Save a new, immutable version derived from body.parent, in the global library (no campaign needed). |
+| DELETE | `/api/prompts/{prompt_id}` | `delete_prompt` `app/main.py:2024` | require_admin | Remove a version from the library. 409 while a run is in progress, a queued / running bulk job scores with it, |
+| PUT | `/api/prompts/active` | `adopt_prompt` `app/main.py:2035` | require_admin | Adopt a version for the review card. Refused (409) unless its latest iteration on the current |
+| GET | `/api/prompts/{prompt_id}/adoption` | `adoption_check` `app/main.py:2047` | require_admin | What the gate would say for this version right now, without adopting it. |
+| GET | `/api/iterations` | `list_iterations` `app/main.py:2053` | require_admin | Every iteration, newest first, each compared with P5 against the ground truth. |
+| GET | `/api/iterations/{n}` | `get_iteration` `app/main.py:2059` | require_admin |  |
+| POST | `/api/iterations` | `start_iteration` `app/main.py:2064` | require_admin | Score every video with body.prompt_id and with P5 in the background (poll /api/pipeline/status), |
+| GET | `/api/prompt-versions` | `list_prompt_versions` `app/main.py:2075` | require_admin |  |
+| POST | `/api/prompt-versions` | `create_prompt_version` `app/main.py:2080` | require_admin |  |
+| POST | `/api/prompt-versions/adopt` | `adopt_prompt_version` `app/main.py:2085` | require_admin |  |
+| POST | `/api/prompt-versions/iterate` | `iterate_prompt_version` `app/main.py:2090` | require_admin |  |
+| GET | `/api/verdicts` | `verdicts` `app/main.py:2095` | none |  |
+| GET | `/artifacts/{path:path}` | `artifact` `app/main.py:2105` | _media_paths | Pipeline artifacts (keyframes and recap media) of one session, see _media_paths. |
+| GET | `/` | `index` `app/main.py:2128` | none |  |
+| GET | `/review/blind/{token}` | `blind_review_page` `app/main.py:2133` | none | Serve the standalone blind review web interface. |
 
 ## Modules in detail
 
@@ -387,9 +386,9 @@ Tested by: test_integration_offline.py
 
 ### app/pipeline.py
 
-Orchestrates steps 1-8 for one video and caches each stage as JSON under runs/<video_id>/. — 405 lines.
+Orchestrates steps 1-8 for one video and caches each stage as JSON under runs/<video_id>/. — 407 lines.
 
-Tested by: test_admin_evaluations_offline.py, test_blind_review_offline.py, test_bulk_kpis_offline.py, test_bulk_qa_sprint8.py, test_bulk_runs_offline.py, test_claude_code.py, test_collection_evaluation.py, test_collection_harness.py, test_llm_providers.py, test_mandated_prompt_offline.py, test_mixed_attribution.py, test_mixed_runs.py, test_model_governance_offline.py, test_prompt_evidence.py, test_prompt_versions.py, test_recap_offline.py, test_resume_qa_sprint9.py, test_resume_stopped_runs.py, test_runs.py, test_score_only.py, test_score_only_core.py, test_score_only_qa.py, test_session_pinning_offline.py, test_sessions_ui.py, test_sprint6_qa_offline.py, test_tester_assignment_offline.py
+Tested by: test_admin_evaluations_offline.py, test_blind_review_offline.py, test_bulk_kpis_offline.py, test_bulk_qa_sprint8.py, test_bulk_runs_offline.py, test_claude_code.py, test_collection_evaluation.py, test_collection_harness.py, test_llm_providers.py, test_login_required_offline.py, test_mandated_prompt_offline.py, test_mixed_attribution.py, test_mixed_runs.py, test_model_governance_offline.py, test_prompt_evidence.py, test_prompt_versions.py, test_recap_offline.py, test_resume_qa_sprint9.py, test_resume_stopped_runs.py, test_runs.py, test_score_only.py, test_score_only_core.py, test_score_only_qa.py, test_session_pinning_offline.py, test_sessions_ui.py, test_sprint6_qa_offline.py, test_tester_assignment_offline.py
 
 - `is_model_stage(stage)` `app/pipeline.py:28`
 - `active_stage()` `app/pipeline.py:32` — The score stage of the open session's active prompt version (what the review card shows).
@@ -420,8 +419,8 @@ Tested by: test_admin_evaluations_offline.py, test_blind_review_offline.py, test
 - `_spoken_summary(row, s)` `app/pipeline.py:290` — Plain sentences for text-to-speech: no symbols, no markup.
 - `_frame_url(video_id, file)` `app/pipeline.py:306` — Frame files keep their names when a video is replaced, so the URL carries the file's
 - `card(video_id, prompt_id)` `app/pipeline.py:316` — Everything the review card renders, in one payload. prompt_id shows that version's answer (default: the active one).
-- `blind_card(video_id)` `app/pipeline.py:385` — The review card for blind manual review: only the allow-listed facts of card(). The AI keys older readers of
-- `captions_vtt(video_id)` `app/pipeline.py:395` — The transcript as WebVTT, for the player's captions track.
+- `blind_card(video_id)` `app/pipeline.py:387` — The review card for blind manual review: only the allow-listed facts of card(). The AI keys older readers of
+- `captions_vtt(video_id)` `app/pipeline.py:397` — The transcript as WebVTT, for the player's captions track.
 
 ### app/jobs.py
 
@@ -710,9 +709,9 @@ Tested by: test_mixed_attribution.py, test_tester_assignment_offline.py, test_tr
 
 ### app/auth.py
 
-Authentication, Role-Based Access Control (RBAC), and JWT token management. — 567 lines.
+Authentication, Role-Based Access Control (RBAC), and JWT token management. — 591 lines.
 
-Tested by: conftest.py, test_admin_session_parity_offline.py, test_auth_login_ui_offline.py, test_auth_rbac_offline.py, test_blind_review_offline.py, test_bulk_runs_offline.py, test_collection_auth.py, test_collection_delete_permissions_offline.py, test_jwt_secret_offline.py, test_mandated_prompt_offline.py, test_model_governance_offline.py, test_normal_user_pipeline_offline.py, test_report_api_offline.py, test_session_pinning_offline.py, test_sessions_ui.py, test_sprint5_qa_offline.py, test_sprint6_qa_offline.py, test_store_live.py, test_store_offline.py, test_tester_assignment_offline.py, test_trash_restore_offline.py, test_user_activity_offline.py, test_user_management_offline.py
+Tested by: conftest.py, test_admin_session_parity_offline.py, test_auth_login_ui_offline.py, test_auth_rbac_offline.py, test_blind_review_offline.py, test_bulk_runs_offline.py, test_collection_auth.py, test_collection_delete_permissions_offline.py, test_jwt_secret_offline.py, test_login_required_offline.py, test_mandated_prompt_offline.py, test_model_governance_offline.py, test_normal_user_pipeline_offline.py, test_report_api_offline.py, test_session_pinning_offline.py, test_sessions_ui.py, test_sprint5_qa_offline.py, test_sprint6_qa_offline.py, test_store_live.py, test_store_offline.py, test_tester_assignment_offline.py, test_trash_restore_offline.py, test_user_activity_offline.py, test_user_management_offline.py
 
 - class `Role(str, Enum)` `app/auth.py:52`
 - class `User(BaseModel)` `app/auth.py:58`
@@ -732,19 +731,22 @@ Tested by: conftest.py, test_admin_session_parity_offline.py, test_auth_login_ui
 - `decode_access_token(token)` `app/auth.py:174` — Decode and verify a signed HS256 JWT token. Raises ValueError on error.
 - `create_review_token(session_id, reviewer_name, expires_in_seconds)` `app/auth.py:204` — Create a signed JWT review token for external testers doing blind manual review.
 - `decode_review_token(token)` `app/auth.py:229` — Decode and verify a review token. Validates expiration and role.
-- `load_users()` `app/auth.py:277` — Load users from Postgres when configured, else from data/users.json or the default seeds.
-- `_users_unavailable()` `app/auth.py:297`
-- `save_users(users)` `app/auth.py:301` — Persist the user list: to Postgres when configured (one transaction), else to data/users.json atomically.
-- `resolve_user(identifier)` `app/auth.py:321` — Resolve a user by shorthand handle, user ID, or email address (case-insensitive).
-- `get_user_by_email(email)` `app/auth.py:353`
-- `get_user_by_id(user_id)` `app/auth.py:361`
-- `create_user(req)` `app/auth.py:368` — Create a new user account, hash their password, and save to users.json.
-- `update_user(user_id, req, current_admin)` `app/auth.py:408` — Update user profile or role. Blocks self-demotion if current_admin is demoting self.
-- `delete_user(user_id, current_admin)` `app/auth.py:455` — Delete a user account. Blocks self-deletion if current_admin is deleting self.
-- `authenticate_user(identifier, password)` `app/auth.py:481`
-- `get_current_user_optional(token)` `app/auth.py:503` — Return the User if valid Bearer token provided, otherwise None.
-- `get_current_user(token)` `app/auth.py:535` — Dependency that strictly requires an authenticated User. Raises 401 if missing/invalid.
-- `require_role(required_role)` `app/auth.py:547` — Dependency factory checking that current_user has the required role.
+- `_media_signature(path, session_id, expires)` `app/auth.py:246`
+- `sign_media_url(url, session_id)` `app/auth.py:251` — `url` with a signature for this path in this session; unchanged when there is no url or no session.
+- `media_signature_ok(path, session_id, expires, signature)` `app/auth.py:261`
+- `load_users()` `app/auth.py:306` — Load users from Postgres when configured, else from data/users.json or the default seeds.
+- `_users_unavailable()` `app/auth.py:326`
+- `save_users(users)` `app/auth.py:330` — Persist the user list: to Postgres when configured (one transaction), else to data/users.json atomically.
+- `resolve_user(identifier)` `app/auth.py:350` — Resolve a user by shorthand handle, user ID, or email address (case-insensitive).
+- `get_user_by_email(email)` `app/auth.py:382`
+- `get_user_by_id(user_id)` `app/auth.py:390`
+- `create_user(req)` `app/auth.py:397` — Create a new user account, hash their password, and save to users.json.
+- `update_user(user_id, req, current_admin)` `app/auth.py:437` — Update user profile or role. Blocks self-demotion if current_admin is demoting self.
+- `delete_user(user_id, current_admin)` `app/auth.py:484` — Delete a user account. Blocks self-deletion if current_admin is deleting self.
+- `authenticate_user(identifier, password)` `app/auth.py:510`
+- `get_current_user_optional(token)` `app/auth.py:532` — Return the User if valid Bearer token provided, otherwise None.
+- `get_current_user(token)` `app/auth.py:559` — Dependency that strictly requires an authenticated User. Raises 401 if missing/invalid.
+- `require_role(required_role)` `app/auth.py:571` — Dependency factory checking that current_user has the required role.
 
 ### app/collection.py
 
@@ -796,7 +798,7 @@ Tested by: conftest.py, test_admin_evaluations_offline.py, test_claude_code.py, 
 
 Paths, environment and the thresholds the rule guard enforces. — 252 lines.
 
-Tested by: conftest.py, test_admin_evaluations_offline.py, test_admin_session_parity_offline.py, test_auth_rbac_offline.py, test_bias_evaluation_offline.py, test_blind_review_offline.py, test_bulk_kpis_offline.py, test_bulk_reconcile.py, test_bulk_runs_offline.py, test_card_timing_split_offline.py, test_claude_code.py, test_collection_auth.py, test_collection_bulk_delete_offline.py, test_collection_delete_permissions_offline.py, test_collection_evaluation.py, test_collection_harness.py, test_evaluation_cache_offline.py, test_export.py, test_integration_offline.py, test_linux_media_fallback_offline.py, test_llm_providers.py, test_mandated_prompt_offline.py, test_mixed_attribution.py, test_mixed_runs.py, test_model_governance_offline.py, test_normal_user_pipeline_offline.py, test_prompt_evidence.py, test_prompt_evidence_qa.py, test_prompt_versions.py, test_qa_sprint10.py, test_recap_offline.py, test_report_api_offline.py, test_report_runs_offline.py, test_resume_qa_sprint9.py, test_resume_stopped_runs.py, test_runs.py, test_runs_pinned.py, test_score_only.py, test_score_only_core.py, test_score_only_qa.py, test_session_pinning_offline.py, test_sessions_ui.py, test_sprint5_qa_offline.py, test_sprint6_qa_offline.py, test_sprint7_qa_offline.py, test_store_live.py, test_store_offline.py, test_tester_assignment_offline.py, test_trash_restore_offline.py, test_uploads_guard.py, test_user_activity_offline.py
+Tested by: conftest.py, test_admin_evaluations_offline.py, test_admin_session_parity_offline.py, test_auth_rbac_offline.py, test_bias_evaluation_offline.py, test_blind_review_offline.py, test_bulk_kpis_offline.py, test_bulk_reconcile.py, test_bulk_runs_offline.py, test_card_timing_split_offline.py, test_claude_code.py, test_collection_auth.py, test_collection_bulk_delete_offline.py, test_collection_delete_permissions_offline.py, test_collection_evaluation.py, test_collection_harness.py, test_evaluation_cache_offline.py, test_export.py, test_integration_offline.py, test_linux_media_fallback_offline.py, test_llm_providers.py, test_login_required_offline.py, test_mandated_prompt_offline.py, test_mixed_attribution.py, test_mixed_runs.py, test_model_governance_offline.py, test_normal_user_pipeline_offline.py, test_prompt_evidence.py, test_prompt_evidence_qa.py, test_prompt_versions.py, test_qa_sprint10.py, test_recap_offline.py, test_report_api_offline.py, test_report_runs_offline.py, test_resume_qa_sprint9.py, test_resume_stopped_runs.py, test_runs.py, test_runs_pinned.py, test_score_only.py, test_score_only_core.py, test_score_only_qa.py, test_session_pinning_offline.py, test_sessions_ui.py, test_sprint5_qa_offline.py, test_sprint6_qa_offline.py, test_sprint7_qa_offline.py, test_store_live.py, test_store_offline.py, test_tester_assignment_offline.py, test_trash_restore_offline.py, test_uploads_guard.py, test_user_activity_offline.py
 
 - class `_ConfigModule(types.ModuleType)` `app/config.py:93`
 - `_env(name, fallback)` `app/config.py:23` — A setting from the environment, else from the fallback .env.
@@ -815,9 +817,9 @@ Tested by: conftest.py, test_admin_evaluations_offline.py, test_admin_session_pa
 
 ### app/dataset.py
 
-Sessions and the datasets built in them. — 1199 lines.
+Sessions and the datasets built in them. — 1200 lines.
 
-Tested by: test_admin_session_parity_offline.py, test_auth_rbac_offline.py, test_blind_review_offline.py, test_claude_code.py, test_collection_bulk_delete_offline.py, test_collection_delete_permissions_offline.py, test_collection_evaluation.py, test_llm_providers.py, test_mandated_prompt_offline.py, test_model_governance_offline.py, test_normal_user_pipeline_offline.py, test_prompt_versions.py, test_recap_offline.py, test_report_api_offline.py, test_report_runs_offline.py, test_runs.py, test_runs_pinned.py, test_session_pinning_offline.py, test_sessions_ui.py, test_sprint5_qa_offline.py, test_sprint6_qa_offline.py, test_sprint7_qa_offline.py, test_store_offline.py, test_tester_assignment_offline.py, test_trash_restore_offline.py, test_user_activity_offline.py
+Tested by: test_admin_session_parity_offline.py, test_auth_rbac_offline.py, test_blind_review_offline.py, test_claude_code.py, test_collection_bulk_delete_offline.py, test_collection_delete_permissions_offline.py, test_collection_evaluation.py, test_llm_providers.py, test_login_required_offline.py, test_mandated_prompt_offline.py, test_model_governance_offline.py, test_normal_user_pipeline_offline.py, test_prompt_versions.py, test_recap_offline.py, test_report_api_offline.py, test_report_runs_offline.py, test_runs.py, test_runs_pinned.py, test_session_pinning_offline.py, test_sessions_ui.py, test_sprint5_qa_offline.py, test_sprint6_qa_offline.py, test_sprint7_qa_offline.py, test_store_offline.py, test_tester_assignment_offline.py, test_trash_restore_offline.py, test_user_activity_offline.py
 
 - class `GroundTruthLocked(ValueError)` `app/dataset.py:147`
 - class `ReviewSubmitted(GroundTruthLocked)` `app/dataset.py:151`
@@ -867,98 +869,100 @@ Tested by: test_admin_session_parity_offline.py, test_auth_rbac_offline.py, test
 - `_gt_cols()` `app/dataset.py:768`
 - `_show(col, v)` `app/dataset.py:772` — One dataset value as display text for the video viewer.
 - `_video_info(row)` `app/dataset.py:789` — What the dataset says about a video and its creator, as labelled sections for the viewer.
-- `_viewer(vid, row)` `app/dataset.py:803` — What the video viewer needs: a link the browser can open (file:// URLs cannot), the clip, the info.
-- `ground_truth()` `app/dataset.py:810` — The open campaign's ground-truth form: one row per video, the saved draft or locked values.
-- `_gt_input(rows)` `app/dataset.py:830` — {video_id: {column: text}} from the form, for this campaign's videos only.
-- `save_ground_truth_draft(rows)` `app/dataset.py:841`
-- `lock_ground_truth(rows)` `app/dataset.py:853` — Validate, write ground_truth.csv (plus a dated copy) and lock it for good.
-- `_mr_cols()` `app/dataset.py:908`
-- `_mr_sheet(session, reviewer)` `app/dataset.py:912`
-- `_attribute(sheet, by)` `app/dataset.py:920` — Record who wrote a sheet: by = {"user_id", "role"} of the logged-in user (None: no login, nothing recorded).
-- `_open_session()` `app/dataset.py:929`
-- `manual_review(reviewer)` `app/dataset.py:936` — One reviewer's blind sheet for the open campaign: per video the signals they may see, and their answers.
-- `_mr_input(rows)` `app/dataset.py:952`
-- `save_manual_review_draft(reviewer, rows, by)` `app/dataset.py:958`
-- `submit_manual_review(reviewer, rows, by)` `app/dataset.py:969` — Validate one reviewer's sheet, freeze it and rewrite manual_review.csv from every submitted sheet.
-- `merge_calls(calls)` `app/dataset.py:1012` — One entry when 2+ submitted calls are identical (same decision and reason; minutes differ naturally), else None.
-- `reviews()` `app/dataset.py:1021` — Every reviewer of the open campaign and their decisions per video, for the Reviews overview.
-- `delete_manual_review(reviewer)` `app/dataset.py:1079` — Remove one reviewer's sheet, draft or submitted, and rewrite manual_review.csv without it.
-- `_write_manual_review(session)` `app/dataset.py:1096`
-- `save_answer_keys(files)` `app/dataset.py:1104` — files: [(filename, bytes)]. Adds ground_truth.csv / ground_truth_media.csv to the
-- `_store_video(upload, dest)` `app/dataset.py:1135` — Stream a binary file object to `dest`, checking it is a video ffmpeg can read.
-- `save_clip(video_id, upload)` `app/dataset.py:1156` — Store an uploaded video file as the clip for one video. upload is a binary file object.
-- `save_video_file(upload, filename)` `app/dataset.py:1163` — Keep an uploaded video in the session's videos/ folder and return its file:// URL,
-- `parse_csv_files(files_dict)` `app/dataset.py:1172` — Parse CSV contents {filename: bytes} into tables dict {filename: [row_dict]}.
-- `describe()` `app/dataset.py:1193`
+- `_viewer(vid, row)` `app/dataset.py:803` — What the video viewer needs: a link the browser can open (file:// URLs cannot), the clip's signed link, the info.
+- `ground_truth()` `app/dataset.py:811` — The open campaign's ground-truth form: one row per video, the saved draft or locked values.
+- `_gt_input(rows)` `app/dataset.py:831` — {video_id: {column: text}} from the form, for this campaign's videos only.
+- `save_ground_truth_draft(rows)` `app/dataset.py:842`
+- `lock_ground_truth(rows)` `app/dataset.py:854` — Validate, write ground_truth.csv (plus a dated copy) and lock it for good.
+- `_mr_cols()` `app/dataset.py:909`
+- `_mr_sheet(session, reviewer)` `app/dataset.py:913`
+- `_attribute(sheet, by)` `app/dataset.py:921` — Record who wrote a sheet: by = {"user_id", "role"} of the logged-in user (None: no login, nothing recorded).
+- `_open_session()` `app/dataset.py:930`
+- `manual_review(reviewer)` `app/dataset.py:937` — One reviewer's blind sheet for the open campaign: per video the signals they may see, and their answers.
+- `_mr_input(rows)` `app/dataset.py:953`
+- `save_manual_review_draft(reviewer, rows, by)` `app/dataset.py:959`
+- `submit_manual_review(reviewer, rows, by)` `app/dataset.py:970` — Validate one reviewer's sheet, freeze it and rewrite manual_review.csv from every submitted sheet.
+- `merge_calls(calls)` `app/dataset.py:1013` — One entry when 2+ submitted calls are identical (same decision and reason; minutes differ naturally), else None.
+- `reviews()` `app/dataset.py:1022` — Every reviewer of the open campaign and their decisions per video, for the Reviews overview.
+- `delete_manual_review(reviewer)` `app/dataset.py:1080` — Remove one reviewer's sheet, draft or submitted, and rewrite manual_review.csv without it.
+- `_write_manual_review(session)` `app/dataset.py:1097`
+- `save_answer_keys(files)` `app/dataset.py:1105` — files: [(filename, bytes)]. Adds ground_truth.csv / ground_truth_media.csv to the
+- `_store_video(upload, dest)` `app/dataset.py:1136` — Stream a binary file object to `dest`, checking it is a video ffmpeg can read.
+- `save_clip(video_id, upload)` `app/dataset.py:1157` — Store an uploaded video file as the clip for one video. upload is a binary file object.
+- `save_video_file(upload, filename)` `app/dataset.py:1164` — Keep an uploaded video in the session's videos/ folder and return its file:// URL,
+- `parse_csv_files(files_dict)` `app/dataset.py:1173` — Parse CSV contents {filename: bytes} into tables dict {filename: [row_dict]}.
+- `describe()` `app/dataset.py:1194`
 
 ### app/main.py
 
-FastAPI app: the pipeline as an API, plus the review-card UI at /. — 2107 lines.
+FastAPI app: the pipeline as an API, plus the review-card UI at /. — 2137 lines.
 
-Tested by: conftest.py, test_admin_evaluations_offline.py, test_auth_login_ui_offline.py, test_auth_rbac_offline.py, test_blind_review_offline.py, test_bulk_kpis_offline.py, test_bulk_qa_sprint8.py, test_bulk_runs_offline.py, test_bulk_start_key_check.py, test_claude_code.py, test_collection_auth.py, test_collection_bulk_delete_offline.py, test_collection_delete_permissions_offline.py, test_collection_evaluation.py, test_evaluation_cache_offline.py, test_export.py, test_jwt_secret_offline.py, test_llm_providers.py, test_mandated_prompt_offline.py, test_mixed_attribution.py, test_model_governance_offline.py, test_prompt_versions.py, test_recap_offline.py, test_report_api_offline.py, test_resume_stopped_runs.py, test_runs.py, test_runs_pinned.py, test_session_pinning_offline.py, test_sessions_ui.py, test_sprint5_qa_offline.py, test_sprint6_qa_offline.py, test_sprint7_qa_offline.py, test_store_offline.py, test_tester_assignment_offline.py, test_trash_restore_offline.py, test_user_activity_offline.py, test_user_management_offline.py
+Tested by: conftest.py, test_admin_evaluations_offline.py, test_auth_login_ui_offline.py, test_auth_rbac_offline.py, test_blind_review_offline.py, test_bulk_kpis_offline.py, test_bulk_qa_sprint8.py, test_bulk_runs_offline.py, test_bulk_start_key_check.py, test_claude_code.py, test_collection_auth.py, test_collection_bulk_delete_offline.py, test_collection_delete_permissions_offline.py, test_collection_evaluation.py, test_evaluation_cache_offline.py, test_export.py, test_jwt_secret_offline.py, test_llm_providers.py, test_login_required_offline.py, test_mandated_prompt_offline.py, test_mixed_attribution.py, test_model_governance_offline.py, test_prompt_versions.py, test_recap_offline.py, test_report_api_offline.py, test_resume_stopped_runs.py, test_runs.py, test_runs_pinned.py, test_session_pinning_offline.py, test_sessions_ui.py, test_sprint5_qa_offline.py, test_sprint6_qa_offline.py, test_sprint7_qa_offline.py, test_store_offline.py, test_tester_assignment_offline.py, test_trash_restore_offline.py, test_user_activity_offline.py, test_user_management_offline.py
 
-- class `Decision(BaseModel)` `app/main.py:42`
-- class `GroundTruthRows(BaseModel)` `app/main.py:51`
-- class `ManualReviewRows(BaseModel)` `app/main.py:55`
-- class `VideoUrl(BaseModel)` `app/main.py:60`
-- class `StartJob(BaseModel)` `app/main.py:64`
-- class `PromptVersion(BaseModel)` `app/main.py:71`
-- class `Adopt(BaseModel)` `app/main.py:77`
-- class `SetProductionPrompt(BaseModel)` `app/main.py:82`
-- class `CreateReviewLink(BaseModel)` `app/main.py:86`
-- class `BlindDecision(BaseModel)` `app/main.py:91`
-- class `AssignTester(BaseModel)` `app/main.py:97`
-- class `TesterSheet(BaseModel)` `app/main.py:101`
-- class `StartIteration(BaseModel)` `app/main.py:106`
-- class `BulkStart(BaseModel)` `app/main.py:112`
-- class `BulkResume(BaseModel)` `app/main.py:121`
-- class `RunResume(BaseModel)` `app/main.py:127`
-- class `NewCollection(BaseModel)` `app/main.py:133`
-- class `MoreChildren(BaseModel)` `app/main.py:139`
-- class `DeleteCollection(BaseModel)` `app/main.py:143`
-- class `RunIds(BaseModel)` `app/main.py:147`
-- class `DeleteRuns(RunIds)` `app/main.py:151`
-- class `TrashRestore(BaseModel)` `app/main.py:156`
-- class `TrashPurge(BaseModel)` `app/main.py:161`
-- class `DatasetForm(BaseModel)` `app/main.py:165`
-- class `_RevalidatedStatic(StaticFiles)` `app/main.py:2086` — Static files the browser must revalidate (ETag -> 304), so an edited app.js is never served stale. methods: get_response
+- class `Decision(BaseModel)` `app/main.py:62`
+- class `GroundTruthRows(BaseModel)` `app/main.py:71`
+- class `ManualReviewRows(BaseModel)` `app/main.py:75`
+- class `VideoUrl(BaseModel)` `app/main.py:80`
+- class `StartJob(BaseModel)` `app/main.py:84`
+- class `PromptVersion(BaseModel)` `app/main.py:91`
+- class `Adopt(BaseModel)` `app/main.py:97`
+- class `SetProductionPrompt(BaseModel)` `app/main.py:102`
+- class `CreateReviewLink(BaseModel)` `app/main.py:106`
+- class `BlindDecision(BaseModel)` `app/main.py:111`
+- class `AssignTester(BaseModel)` `app/main.py:117`
+- class `TesterSheet(BaseModel)` `app/main.py:121`
+- class `StartIteration(BaseModel)` `app/main.py:126`
+- class `BulkStart(BaseModel)` `app/main.py:132`
+- class `BulkResume(BaseModel)` `app/main.py:141`
+- class `RunResume(BaseModel)` `app/main.py:147`
+- class `NewCollection(BaseModel)` `app/main.py:153`
+- class `MoreChildren(BaseModel)` `app/main.py:159`
+- class `DeleteCollection(BaseModel)` `app/main.py:163`
+- class `RunIds(BaseModel)` `app/main.py:167`
+- class `DeleteRuns(RunIds)` `app/main.py:171`
+- class `TrashRestore(BaseModel)` `app/main.py:176`
+- class `TrashPurge(BaseModel)` `app/main.py:181`
+- class `DatasetForm(BaseModel)` `app/main.py:185`
+- class `_RevalidatedStatic(StaticFiles)` `app/main.py:2116` — Static files the browser must revalidate (ETag -> 304), so an edited app.js is never served stale. methods: get_response
 - `_lifespan(_app)` `app/main.py:26`
-- `_check(video_id)` `app/main.py:170`
-- `_set_url(video_id, url)` `app/main.py:175`
-- `_not_while_running()` `app/main.py:187`
-- `_not_while_collection_test(cid)` `app/main.py:192` — scripts/run_collection_test.py runs in its own process; its test_summary.json says which runs are in progress.
-- `_deleted(m, before)` `app/main.py:199` — The response of a delete: the trash entry, what moved, what failed, and whether the open session was closed.
-- `_check_session_access(session_id, current_user)` `app/main.py:207` — Ensure Brand users cannot access sessions owned by another brand, and testers reach only assigned sessions.
-- `_by(user)` `app/main.py:228` — Who made a write: {"user_id", "role"} of the logged-in user, or None without a login.
-- `_deny_tester(current_user)` `app/main.py:233` — Testers see no AI output and change nothing outside their own blind review (FEAT-012): every route that shows
-- `_check_current_session_access(current_user)` `app/main.py:244` — Ensure Brand users cannot access or run pipeline on active session owned by another brand.
-- `_tester_summary(x, user_id)` `app/main.py:472` — One session list entry for a tester: the campaign and their own sheet's state, nothing about the AI.
-- `_saved_session_or_404(session_id)` `app/main.py:480`
-- `_strip_ai(x)` `app/main.py:530` — Server-side blinding for tester payloads: drop every AI field at any depth.
-- `_tester_paths(session_id, user)` `app/main.py:539` — The folders of a session a tester may review: 403 unless assigned (admins may preview any), 404 if unknown.
-- `_check_own_sheet(user)` `app/main.py:549` — A tester's sheet is keyed by their user id; refuse one already written by someone else under that name.
-- `_scan_notes(*texts)` `app/main.py:556`
-- `_tester_sheet(m)` `app/main.py:561`
-- `_trash_entry(eid)` `app/main.py:812`
-- `_trash_not_busy(m)` `app/main.py:819` — 409 while the pipeline runs, or a collection test runs on the entry's collection or a parent of its items.
-- `_get_tester_session(token)` `app/main.py:1013`
-- `_read_upload(f, limit)` `app/main.py:1117`
-- `_gt(call)` `app/main.py:1124`
-- `_run_prompt(prompt_id)` `app/main.py:1227` — A prompt id chosen for a run (not adopted by choosing it). None means the active one.
-- `_admin_only_prompt(prompt_id, user)` `app/main.py:1242` — Only admins choose a run's prompt; everyone else runs the effective one (adoption, else production).
-- `_bulk_ids(session_ids)` `app/main.py:1301` — ?session_ids=a&session_ids=b or ?session_ids=a,b
-- `_bulk_plan(session_ids, prompt_id, provider, model, mode)` `app/main.py:1306`
-- `_bulk_gate(plan, confirm, what)` `app/main.py:1313` — 409 unless the plan may run now: no job running, no missing features (score_only), confirm for a paid provider.
-- `_key_gate(plan)` `app/main.py:1327` — The free key check (llm.check_key: Models API, no model call; a no-op for claude_code / ollama /
-- `_resume_plan(call)` `app/main.py:1399` — A resume preview, HTTP-mapped: 404 unknown job / session, 409 no recorded run, 422 unusable settings.
-- `_resume_gate(plan, confirm)` `app/main.py:1411` — 409 unless the resume may start now (complete, running, busy, model_changed, missing features, paid without
-- `_validate_report_params(report_type, report_format, prompt_id)` `app/main.py:1544`
-- `_report_response(content, report_format, stem, download)` `app/main.py:1558`
-- `_recap_payload(campaign_id, language)` `app/main.py:1738` — A recap's metadata plus the URLs of its files, or None when it has not been generated.
-- `_check_campaign(campaign_id)` `app/main.py:1752`
-- `_decide(video_id, body, current_user)` `app/main.py:1832`
-- `_pv(call)` `app/main.py:1937`
-- 125 route handlers (see API routes)
+- `_require_login(request, current_user)` `app/main.py:51`
+- `_check(video_id)` `app/main.py:190`
+- `_set_url(video_id, url)` `app/main.py:195`
+- `_not_while_running()` `app/main.py:207`
+- `_not_while_collection_test(cid)` `app/main.py:212` — scripts/run_collection_test.py runs in its own process; its test_summary.json says which runs are in progress.
+- `_deleted(m, before)` `app/main.py:219` — The response of a delete: the trash entry, what moved, what failed, and whether the open session was closed.
+- `_check_session_access(session_id, current_user)` `app/main.py:227` — Ensure Brand users cannot access sessions owned by another brand, and testers reach only assigned sessions.
+- `_by(user)` `app/main.py:248` — Who made a write: {"user_id", "role"} of the logged-in user, or None without a login.
+- `_deny_tester(current_user)` `app/main.py:253` — Testers see no AI output and change nothing outside their own blind review (FEAT-012): every route that shows
+- `_check_current_session_access(current_user)` `app/main.py:264` — Ensure Brand users cannot access or run pipeline on active session owned by another brand.
+- `_tester_summary(x, user_id)` `app/main.py:483` — One session list entry for a tester: the campaign and their own sheet's state, nothing about the AI.
+- `_saved_session_or_404(session_id)` `app/main.py:491`
+- `_strip_ai(x)` `app/main.py:541` — Server-side blinding for tester payloads: drop every AI field at any depth.
+- `_tester_paths(session_id, user)` `app/main.py:550` — The folders of a session a tester may review: 403 unless assigned (admins may preview any), 404 if unknown.
+- `_check_own_sheet(user)` `app/main.py:560` — A tester's sheet is keyed by their user id; refuse one already written by someone else under that name.
+- `_scan_notes(*texts)` `app/main.py:567`
+- `_tester_sheet(m)` `app/main.py:572`
+- `_trash_entry(eid)` `app/main.py:823`
+- `_trash_not_busy(m)` `app/main.py:830` — 409 while the pipeline runs, or a collection test runs on the entry's collection or a parent of its items.
+- `_get_tester_session(token)` `app/main.py:1024`
+- `_read_upload(f, limit)` `app/main.py:1128`
+- `_gt(call)` `app/main.py:1135`
+- `_run_prompt(prompt_id)` `app/main.py:1238` — A prompt id chosen for a run (not adopted by choosing it). None means the active one.
+- `_admin_only_prompt(prompt_id, user)` `app/main.py:1253` — Only admins choose a run's prompt; everyone else runs the effective one (adoption, else production).
+- `_bulk_ids(session_ids)` `app/main.py:1312` — ?session_ids=a&session_ids=b or ?session_ids=a,b
+- `_bulk_plan(session_ids, prompt_id, provider, model, mode)` `app/main.py:1317`
+- `_bulk_gate(plan, confirm, what)` `app/main.py:1324` — 409 unless the plan may run now: no job running, no missing features (score_only), confirm for a paid provider.
+- `_key_gate(plan)` `app/main.py:1338` — The free key check (llm.check_key: Models API, no model call; a no-op for claude_code / ollama /
+- `_resume_plan(call)` `app/main.py:1410` — A resume preview, HTTP-mapped: 404 unknown job / session, 409 no recorded run, 422 unusable settings.
+- `_resume_gate(plan, confirm)` `app/main.py:1422` — 409 unless the resume may start now (complete, running, busy, model_changed, missing features, paid without
+- `_validate_report_params(report_type, report_format, prompt_id)` `app/main.py:1555`
+- `_report_response(content, report_format, stem, download)` `app/main.py:1569`
+- `_recap_payload(campaign_id, language)` `app/main.py:1749` — A recap's metadata plus the URLs of its files, or None when it has not been generated.
+- `_check_campaign(campaign_id)` `app/main.py:1764`
+- `_media_paths(request, sid, exp, sig, current_user)` `app/main.py:1820` — The folders a media request may read: those of the session a signed link names, whatever session is open now;
+- `_decide(video_id, body, current_user)` `app/main.py:1862`
+- `_pv(call)` `app/main.py:1967`
+- 124 route handlers (see API routes)
 
 ### app/report.py
 
@@ -1105,21 +1109,21 @@ Tested by: conftest.py, test_admin_evaluations_offline.py, test_admin_session_pa
 
 - Entry pages: `app/static/blind_review.html`, `app/static/index.html`
 
-### app/static/app.js (5420 lines)
+### app/static/app.js (5447 lines)
 
-- **(top)** (`app/static/app.js:1`): `$`:4, `esc`:9, `mode`:11, `fmtTs`:12, `pct`:13, `int`:14, `label`:15, `chip`:16, `showLoginModal`:21, `api`:31, `linkTs`:62, `seek`:65
-- **sidebar** (`app/static/app.js:72`): `videosUrl`:75, `listVideos`:76, `loadList`:77
-- **dataset + pipeline run** (`app/static/app.js:94`): `dur`:100, `jobIsHere`:104, `jobElsewhere`:105, `sessionName`:107, `videoStatus`:109, `jobLine`:118, `updateJobBanner`:128, `campaign`:159, `campaignReady`:160, `plural`:172, `formCols`:173, `blankRow`:174, `loadForm`:177, `setForm`:183, `clearForm`:192, `formIsBlank`:198, `localTime`:201, `setSaveStatus`:203, `saveDraft`:207, `draftBody`:215, `flushDraft`:219, `refreshSessionList`:242, `copySession`:250, `delDialog`:266, `afterRemoved`:280, `askDeleteSession`:294, `runSel`:342, `runNo`:344, `isSourceRun`:345, `whoLabel`:346, `runCheckbox`:348, `selectAllBox`:355, `bulkBar`:361, `removedRunsBlock`:370, `memberLine`:381, `collDeleteBody`:390, `runsDeleteBody`:405, `delForm`:423, `deleteFailures`:431, `askDeleteCollection`:435, `askDeleteRuns`:463, `syncRunSel`:498, `isAdminUser`:508, `isTesterUser`:509, `ownerLabel`:510, `filterByOwner`:516, `ownerFilterControl`:521, `loadUserNames`:528, `sessionList`:537, `collectionGroup`:551, `sessionItem`:580, `openSession`:624, `renderHome`:648, `collRoute`:690, `parseCollRoute`:691, `openCollection`:699, `collectionMenu`:731, `routeFromHash`:736, `refIds`:750, `refOptions`:755, `formCell`:762, `formSection`:781, `bulkPanel`:810, `bulkRows`:827, `addBulk`:847, `campaignCard`:897, `renderForm`:906, `refreshRefs`:933, `parseDelimited`:944, `parseCsv`:968, `matchSchemaFile`:970, `importCsvs`:980, `generateDataset`:1045, `resetDataset`:1068, `renderSetup`:1081, `brandRunSection`:1163
-- **which LLM runs the pipeline** (`app/static/app.js:1173`): `visionNote`:1176, `llmReason`:1182, `llmTwoChoice`:1188, `renderLlmPicker`:1200, `refreshRunLine`:1229, `startChoice`:1245, `saveLlm`:1250, `pvMetric`:1274, `evalBasis`:1277, `pvResult`:1280, `renderPrompts`:1288, `openPromptLibrary`:1355, `renderPromptLibrary`:1362, `pvJobLine`:1400, `pvPoll`:1402, `promptAction`:1413, `rerenderPrompts`:1459, `poll`:1461, `cardInUse`:1493, `cardAfterJob`:1501, `startPipeline`:1515, `uploadClip`:1542, `uploadVideoFile`:1560, `uploadAnswerKeys`:1581
-- **card pieces** (`app/static/app.js:1592`): `scoreBlock`:1594, `reasonsBlock`:1611, `banners`:1617, `strip`:1635, `features`:1648, `chart`:1666, `decisionBar`:1686
-- **views** (`app/static/app.js:1706`): `renderCard`:1707, `startTimer`:1755, `openVideo`:1764, `showCard`:1779, `decide`:1783, `renderEval`:1812, `reviewerFilter`:1823, `thresholdPanel`:1836, `saveThresholds`:1853, `pname`:1862, `shown`:1865, `classificationPanel`:1868, `aiVsHuman`:1905, `timingPanel`:1910, `collectionDashboard`:1936, `collByLlm`:1982, `collectionReviews`:1995, `renderResults`:2019
-- **bulk run (admin, FEAT-018)** (`app/static/app.js:2144`): `brNa`:2153, `brPct`:2154, `brIds`:2155, `brKey`:2156, `brProviderOk`:2157, `brStatus`:2158, `brCanStart`:2160, `brDefaultModel`:2163, `renderBulkPanel`:2168, `brForm`:2202, `brPlanHtml`:2231, `brJobOverlap`:2258, `brJobsHtml`:2275, `brModels`:2302, `brChanged`:2313, `brPreview`:2320, `brErrorText`:2337, `brStart`:2344, `brAfterStart`:2364, `brRefreshJobs`:2373, `brPoll`:2381, `brCancel`:2401, `brMetrics`:2409, `brVerdicts`:2418, `brDetailHtml`:2428, `brOpenJob`:2460, `collPaint`:2482, `collRefreshDashboard`:2492, `brSelectBulkKpis`:2503, `collResetBulkKpis`:2525, `collBulkDashboard`:2531, `brResume`:2658
-- **ground truth (real results, locked)** (`app/static/app.js:2677`): `gtCell`:2678, `renderTruth`:2700, `embedUrl`:2750, `playVideo`:2766, `saveTruth`:2791, `gtBody`:2799, `flushTruth`:2802, `lockTruth`:2819, `importTruth`:2836
-- **reviews: every reviewer at a glance** (`app/static/app.js:2855`): `renderReviews`:2858
-- **manual review (blind human baseline)** (`app/static/app.js:2914`): `reviewerName`:2915, `blindSignals`:2919, `mrCell`:2928, `mrUrl`:2942, `mrShown`:2943, `renderManual`:2945, `saveManual`:3004, `flushManual`:3010, `submitManual`:3023, `importManual`:3040
-- **campaign recap (step 10)** (`app/static/app.js:3057`): `recapsOf`:3062, `recapPanel`:3064, `renderRecap`:3092, `makeRecap`:3125
-- **stopped runs (admin, FEAT-019)** (`app/static/app.js:3142`): `srNa`:3156, `hhmm`:3157, `srResets`:3159, `srKind`:3165, `srMixed`:3166, `srCount`:3167, `srRowKey`:3168, `srKey`:3169, `srPaid`:3170, `srCanResume`:3171, `srRow`:3173, `openStoppedRuns`:3175, `renderStopped`:3183, `srListHtml`:3204, `srPickerHtml`:3221, `srPlanHtml`:3238, `srDialogHtml`:3255, `srRedrawPlan`:3269, `srOpen`:3275, `srModels`:3288, `srChanged`:3300, `srBase`:3302, `srPreview`:3304, `srErrorText`:3321, `srResume`:3327, `srPoll`:3354
-- **events** (`app/static/app.js:3368`): `refreshCrumb`:3636, `setView`:3640, `savedName`:3671, `createCollection`:3684, `openUsersView`:3698, `renderUsers`:3708, `agreeRate`:3815, `activitySummary`:3817, `verdictCounts`:3824, `inferredMark`:3829, `agreeCell`:3830, `elapsedCell`:3831, `activityRunRows`:3833, `activitySession`:3842, `openActivityDrawer`:3860, `openUserModal`:3880, `closeUserModal`:3920, `handleUserFormSubmit`:3925, `assigneeControl`:3985, `assignTester`:4004, `unassignTester`:4016, `testerInputsTable`:4026, `testerInputsPanel`:4042, `toggleTesterInputs`:4047, `testerSessionRow`:4057, `renderTesterHome`:4065, `openTesterReview`:4081, `authBlobUrl`:4090, `openTesterCard`:4097, `fmtBytes`:4132, `trashNames`:4134, `trashList`:4141, `trashParent`:4159, `trashDetail`:4167, `openTrash`:4205, `renderTrash`:4213, `trashSelected`:4228, `refreshLists`:4231, `restoreTrash`:4239, `purgeTrash`:4260, `initAuth`:4275, `repDefaultState`:4461, `parseReportsRoute`:4490, `reportsRoute`:4508, `repEvalQuery`:4517, `repReportUrl`:4531, `repNaSpan`:4552, `repPctNum`:4553, `repPctCell`:4554, `repSpreadPct`:4558, `repSpreadCount`:4564, `repBasisBadge`:4570, `repFalseScale`:4575, `repWinners`:4580, `repHumanCell`:4585, `repProviderHtml`:4594, `repModeBadge`:4602, `repStatusBadge`:4607, `repHumanTimeTxt`:4614, `repTimeCellHtml`:4623, `repMeterHtml`:4631, `repSortCampaigns`:4645, `repByLlmHtml`:4675, `repRunRowHtml`:4700, `repCampaignGroupHtml`:4732, `repActiveFilterChipsHtml`:4758, `repEvalSectionHtml`:4775, `repParseMarkdown`:4939, `repPreviewHtml`:4974, `repGeneratorSectionHtml`:4996, `reportsPageHtml`:5092, `repCsvEscape`:5110, `repAllRunsCsv`:5115, `repAllRunsMarkdown`:5142, `repTriggerBlobDownload`:5169, `repRedrawRoot`:5181, `repRedrawEval`:5187, `repRedrawGen`:5191, `repFetchEvaluations`:5196, `repGenerateReport`:5212, `repDownloadReport`:5233, `repHandleChange`:5257, `repHandleClick`:5284, `openReports`:5368, `renderReports`:5397
+- **(top)** (`app/static/app.js:1`): `$`:4, `esc`:9, `mode`:11, `fmtTs`:12, `pct`:13, `int`:14, `label`:15, `chip`:16, `showLoginModal`:21, `api`:31, `linkTs`:64, `seek`:67
+- **sidebar** (`app/static/app.js:74`): `videosUrl`:77, `listVideos`:78, `loadList`:79
+- **dataset + pipeline run** (`app/static/app.js:96`): `dur`:102, `jobIsHere`:106, `jobElsewhere`:107, `sessionName`:109, `videoStatus`:111, `jobLine`:120, `updateJobBanner`:130, `campaign`:161, `campaignReady`:162, `plural`:174, `formCols`:175, `blankRow`:176, `loadForm`:179, `setForm`:185, `clearForm`:194, `formIsBlank`:200, `localTime`:203, `setSaveStatus`:205, `saveDraft`:209, `draftBody`:217, `flushDraft`:221, `downloadFile`:247, `refreshSessionList`:269, `copySession`:277, `delDialog`:293, `afterRemoved`:307, `askDeleteSession`:321, `runSel`:369, `runNo`:371, `isSourceRun`:372, `whoLabel`:373, `runCheckbox`:375, `selectAllBox`:382, `bulkBar`:388, `removedRunsBlock`:397, `memberLine`:408, `collDeleteBody`:417, `runsDeleteBody`:432, `delForm`:450, `deleteFailures`:458, `askDeleteCollection`:462, `askDeleteRuns`:490, `syncRunSel`:525, `isAdminUser`:535, `isTesterUser`:536, `ownerLabel`:537, `filterByOwner`:543, `ownerFilterControl`:548, `loadUserNames`:555, `sessionList`:564, `collectionGroup`:578, `sessionItem`:607, `openSession`:651, `renderHome`:675, `collRoute`:717, `parseCollRoute`:718, `openCollection`:726, `collectionMenu`:758, `routeFromHash`:763, `refIds`:777, `refOptions`:782, `formCell`:789, `formSection`:808, `bulkPanel`:837, `bulkRows`:854, `addBulk`:874, `campaignCard`:924, `renderForm`:933, `refreshRefs`:960, `parseDelimited`:971, `parseCsv`:995, `matchSchemaFile`:997, `importCsvs`:1007, `generateDataset`:1072, `resetDataset`:1095, `renderSetup`:1108, `brandRunSection`:1190
+- **which LLM runs the pipeline** (`app/static/app.js:1200`): `visionNote`:1203, `llmReason`:1209, `llmTwoChoice`:1215, `renderLlmPicker`:1227, `refreshRunLine`:1256, `startChoice`:1272, `saveLlm`:1277, `pvMetric`:1301, `evalBasis`:1304, `pvResult`:1307, `renderPrompts`:1315, `openPromptLibrary`:1382, `renderPromptLibrary`:1389, `pvJobLine`:1427, `pvPoll`:1429, `promptAction`:1440, `rerenderPrompts`:1486, `poll`:1488, `cardInUse`:1520, `cardAfterJob`:1528, `startPipeline`:1542, `uploadClip`:1569, `uploadVideoFile`:1587, `uploadAnswerKeys`:1608
+- **card pieces** (`app/static/app.js:1619`): `scoreBlock`:1621, `reasonsBlock`:1638, `banners`:1644, `strip`:1662, `features`:1675, `chart`:1693, `decisionBar`:1713
+- **views** (`app/static/app.js:1733`): `renderCard`:1734, `startTimer`:1782, `openVideo`:1791, `showCard`:1806, `decide`:1810, `renderEval`:1839, `reviewerFilter`:1850, `thresholdPanel`:1863, `saveThresholds`:1880, `pname`:1889, `shown`:1892, `classificationPanel`:1895, `aiVsHuman`:1932, `timingPanel`:1937, `collectionDashboard`:1963, `collByLlm`:2009, `collectionReviews`:2022, `renderResults`:2046
+- **bulk run (admin, FEAT-018)** (`app/static/app.js:2171`): `brNa`:2180, `brPct`:2181, `brIds`:2182, `brKey`:2183, `brProviderOk`:2184, `brStatus`:2185, `brCanStart`:2187, `brDefaultModel`:2190, `renderBulkPanel`:2195, `brForm`:2229, `brPlanHtml`:2258, `brJobOverlap`:2285, `brJobsHtml`:2302, `brModels`:2329, `brChanged`:2340, `brPreview`:2347, `brErrorText`:2364, `brStart`:2371, `brAfterStart`:2391, `brRefreshJobs`:2400, `brPoll`:2408, `brCancel`:2428, `brMetrics`:2436, `brVerdicts`:2445, `brDetailHtml`:2455, `brOpenJob`:2487, `collPaint`:2509, `collRefreshDashboard`:2519, `brSelectBulkKpis`:2530, `collResetBulkKpis`:2552, `collBulkDashboard`:2558, `brResume`:2685
+- **ground truth (real results, locked)** (`app/static/app.js:2704`): `gtCell`:2705, `renderTruth`:2727, `embedUrl`:2777, `playVideo`:2793, `saveTruth`:2818, `gtBody`:2826, `flushTruth`:2829, `lockTruth`:2846, `importTruth`:2863
+- **reviews: every reviewer at a glance** (`app/static/app.js:2882`): `renderReviews`:2885
+- **manual review (blind human baseline)** (`app/static/app.js:2941`): `reviewerName`:2942, `blindSignals`:2946, `mrCell`:2955, `mrUrl`:2969, `mrShown`:2970, `renderManual`:2972, `saveManual`:3031, `flushManual`:3037, `submitManual`:3050, `importManual`:3067
+- **campaign recap (step 10)** (`app/static/app.js:3084`): `recapsOf`:3089, `recapPanel`:3091, `renderRecap`:3119, `makeRecap`:3152
+- **stopped runs (admin, FEAT-019)** (`app/static/app.js:3169`): `srNa`:3183, `hhmm`:3184, `srResets`:3186, `srKind`:3192, `srMixed`:3193, `srCount`:3194, `srRowKey`:3195, `srKey`:3196, `srPaid`:3197, `srCanResume`:3198, `srRow`:3200, `openStoppedRuns`:3202, `renderStopped`:3210, `srListHtml`:3231, `srPickerHtml`:3248, `srPlanHtml`:3265, `srDialogHtml`:3282, `srRedrawPlan`:3296, `srOpen`:3302, `srModels`:3315, `srChanged`:3327, `srBase`:3329, `srPreview`:3331, `srErrorText`:3348, `srResume`:3354, `srPoll`:3381
+- **events** (`app/static/app.js:3395`): `refreshCrumb`:3663, `setView`:3667, `savedName`:3698, `createCollection`:3711, `openUsersView`:3725, `renderUsers`:3735, `agreeRate`:3842, `activitySummary`:3844, `verdictCounts`:3851, `inferredMark`:3856, `agreeCell`:3857, `elapsedCell`:3858, `activityRunRows`:3860, `activitySession`:3869, `openActivityDrawer`:3887, `openUserModal`:3907, `closeUserModal`:3947, `handleUserFormSubmit`:3952, `assigneeControl`:4012, `assignTester`:4031, `unassignTester`:4043, `testerInputsTable`:4053, `testerInputsPanel`:4069, `toggleTesterInputs`:4074, `testerSessionRow`:4084, `renderTesterHome`:4092, `openTesterReview`:4108, `authBlobUrl`:4117, `openTesterCard`:4124, `fmtBytes`:4159, `trashNames`:4161, `trashList`:4168, `trashParent`:4186, `trashDetail`:4194, `openTrash`:4232, `renderTrash`:4240, `trashSelected`:4255, `refreshLists`:4258, `restoreTrash`:4266, `purgeTrash`:4287, `initAuth`:4302, `repDefaultState`:4488, `parseReportsRoute`:4517, `reportsRoute`:4535, `repEvalQuery`:4544, `repReportUrl`:4558, `repNaSpan`:4579, `repPctNum`:4580, `repPctCell`:4581, `repSpreadPct`:4585, `repSpreadCount`:4591, `repBasisBadge`:4597, `repFalseScale`:4602, `repWinners`:4607, `repHumanCell`:4612, `repProviderHtml`:4621, `repModeBadge`:4629, `repStatusBadge`:4634, `repHumanTimeTxt`:4641, `repTimeCellHtml`:4650, `repMeterHtml`:4658, `repSortCampaigns`:4672, `repByLlmHtml`:4702, `repRunRowHtml`:4727, `repCampaignGroupHtml`:4759, `repActiveFilterChipsHtml`:4785, `repEvalSectionHtml`:4802, `repParseMarkdown`:4966, `repPreviewHtml`:5001, `repGeneratorSectionHtml`:5023, `reportsPageHtml`:5119, `repCsvEscape`:5137, `repAllRunsCsv`:5142, `repAllRunsMarkdown`:5169, `repTriggerBlobDownload`:5196, `repRedrawRoot`:5208, `repRedrawEval`:5214, `repRedrawGen`:5218, `repFetchEvaluations`:5223, `repGenerateReport`:5239, `repDownloadReport`:5260, `repHandleChange`:5284, `repHandleClick`:5311, `openReports`:5395, `renderReports`:5424
 
 #### UI → API
 
@@ -1214,6 +1218,7 @@ Tested by: conftest.py, test_admin_evaluations_offline.py, test_admin_session_pa
 | `tests/test_jwt_secret_offline.py` | 3 | SEC-001: the public default JWT secret is for local development only. | auth, main |
 | `tests/test_linux_media_fallback_offline.py` | 3 | Recap fonts and voice where macOS Arial and `say` do not exist (the Docker image, FEAT-024). | config, genmedia, recap |
 | `tests/test_llm_providers.py` | 21 | Offline tests for the non-Anthropic providers in app/llm.py (OpenAI, OpenAI-compatible, Gemini, | config, dataset, llm, main, pipeline, scoring, vision |
+| `tests/test_login_required_offline.py` | 8 | SEC-002, SEC-003, SEC-005: every route needs a login unless it is on the public list, a token counts only while its | auth, config, dataset, main, pipeline |
 | `tests/test_mandated_prompt_offline.py` | 9 | Offline tests for Admin-mandated production prompt configuration (TASK-2-01 / FEAT-004). | auth, config, dataset, jobs, llm, main, pipeline, prompt_versions, prompts, scoring |
 | `tests/test_mixed_attribution.py` | 2 | Offline tests for mixed-run attribution (sprint-9 / FEAT-019 / TASK-9-03): every reader of a run's score caches | activity, collection, config, evaluate, export, ingest, main, pipeline, recap, runs |
 | `tests/test_mixed_runs.py` | 13 | Offline tests for mixed runs (sprint-9 / FEAT-019 / TASK-9-02): an unfinished run resumed with the same prompt and the | config, llm, pipeline, runs |

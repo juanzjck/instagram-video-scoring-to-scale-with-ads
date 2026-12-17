@@ -235,6 +235,35 @@ def decode_review_token(token: str) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Signed media links (SEC-005)
+# ---------------------------------------------------------------------------
+# <img> and <video> cannot send the Authorization header, so a payload the caller was allowed to read carries links that
+# open one file of one session for 12 to 13 hours. Rounded to the hour, so a redrawn page reuses the browser's cache.
+
+MEDIA_LINK_HOURS = 12
+
+
+def _media_signature(path: str, session_id: str, expires: int) -> str:
+    message = json.dumps(["media-link", path, session_id, expires]).encode("utf-8")
+    return hmac.new(JWT_SECRET, message, hashlib.sha256).hexdigest()
+
+
+def sign_media_url(url: Optional[str], session_id: Optional[str]) -> Optional[str]:
+    """`url` with a signature for this path in this session; unchanged when there is no url or no session."""
+    if not url or not session_id:
+        return url
+    path, _, query = url.partition("?")
+    expires = (int(time.time()) // 3600 + MEDIA_LINK_HOURS + 1) * 3600
+    signed = f"sid={session_id}&exp={expires}&sig={_media_signature(path, session_id, expires)}"
+    return f"{path}?{query}&{signed}" if query else f"{path}?{signed}"
+
+
+def media_signature_ok(path: str, session_id: str, expires: int, signature: str) -> bool:
+    good = hmac.compare_digest(_media_signature(path, session_id, expires).encode(), signature.encode("utf-8"))
+    return good and time.time() < expires
+
+
+# ---------------------------------------------------------------------------
 # User Repository
 # ---------------------------------------------------------------------------
 
@@ -509,22 +538,17 @@ def get_current_user_optional(token: Optional[str] = Depends(oauth2_scheme)) -> 
         uid = payload.get("sub")
         if not uid:
             return None
+        # The stored account decides, never the token's own claims: a deleted user is out at once, a changed role
+        # counts at once, and a blind review link's token is not a login (SEC-002).
         user_db = get_user_by_id(uid)
-        if user_db:
-            return User(
-                id=user_db.id,
-                email=user_db.email,
-                name=user_db.name,
-                role=user_db.role,
-                brand_name=user_db.brand_name,
-            )
-        # Fallback to claims in token if user not found in file
+        if not user_db:
+            return None
         return User(
-            id=uid,
-            email=payload.get("email", ""),
-            name=payload.get("name", ""),
-            role=Role(payload.get("role", "brand")),
-            brand_name=payload.get("brand_name"),
+            id=user_db.id,
+            email=user_db.email,
+            name=user_db.name,
+            role=user_db.role,
+            brand_name=user_db.brand_name,
         )
     except HTTPException:                                    # user storage is down: say so, not "invalid token"
         raise

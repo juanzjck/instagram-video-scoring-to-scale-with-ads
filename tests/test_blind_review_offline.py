@@ -137,17 +137,17 @@ def test_tester_token_blocked_from_admin_endpoints(admin_client, unauth_client, 
     token = link_res.json()["token"]
     headers = {"Authorization": f"Bearer {token}"}
 
-    # Cannot access admin prompt routes
+    # The link's token is not a login at all (SEC-002). Cannot access admin prompt routes
     res1 = unauth_client.get("/api/prompts", headers=headers)
-    assert res1.status_code == 403
+    assert res1.status_code == 401
 
     # Cannot set production prompt
     res2 = unauth_client.post("/api/prompts/production", json={"id": "P6"}, headers=headers)
-    assert res2.status_code == 403
+    assert res2.status_code == 401
 
     # Cannot access iterations
     res3 = unauth_client.get("/api/iterations", headers=headers)
-    assert res3.status_code == 403
+    assert res3.status_code == 401
 
 
 def test_blind_review_page_serves_html(admin_client, unauth_client, test_session_id):
@@ -258,14 +258,14 @@ def test_tester_card_with_keyframes_that_have_no_image(unauth_client, planted, m
     assert r.status_code == 200 and r.json()["frames"] == [{"t_s": 3, "frame_id": "kf01", "url": None}]
 
 
-def test_artifacts_serve_media_but_not_cached_answers(unauth_client, planted):
-    assert unauth_client.get(f"/artifacts/{VID}/frames/kf_00_t001.jpg").status_code == 200
-    assert unauth_client.get("/artifacts/x%00.png").status_code == 404          # was a 500
+def test_artifacts_serve_media_but_not_cached_answers(admin_client, planted):
+    assert admin_client.get(f"/artifacts/{VID}/frames/kf_00_t001.jpg").status_code == 200
+    assert admin_client.get("/artifacts/x%00.png").status_code == 404          # was a 500
     config.DECISIONS_LOG.write_text('{"ai_verdict": "ZZVERDICT"}')
     cached = [p for p in config.RUNS.rglob("*") if p.suffix in (".json", ".jsonl")]
     assert len(cached) == 4                             # preprocess, features, the score and the decision log
     for p in cached:
-        assert unauth_client.get(f"/artifacts/{p.relative_to(config.RUNS).as_posix()}").status_code == 404, p
+        assert admin_client.get(f"/artifacts/{p.relative_to(config.RUNS).as_posix()}").status_code == 404, p
 
 
 def test_blind_page_escapes_quotes(tmp_path):
