@@ -99,7 +99,7 @@ def test_open_session_lands_on_results_and_breadcrumb_follows_renames():
     assert 'then === "eval" || scored > 0 ? "eval" : "setup"' in js     # scored -> Evaluation, else Dataset
     assert "+t.dataset.scored || 0" in js
     assert js.count("refreshCrumb()") >= 5 and "function refreshCrumb" in js
-    assert "app.js?v=47" in _static("index.html")
+    assert "app.js?v=48" in _static("index.html")
     if shutil.which("node"):
         p = subprocess.run(["node", "--check", str(STATIC / "app.js")], capture_output=True, text=True)
         assert p.returncode == 0, p.stderr
@@ -187,11 +187,39 @@ def test_reviews_merge_zero_and_single_reviewer(uploads):
     assert all(x["merged"] is None for x in dataset.reviews()["videos"])
 
 
-def test_collection_dashboard_shows_only_the_cac_outcome_measure():
-    js = _static("app.js")
-    dash = js[js.index("function collectionDashboard"):js.index("async function renderResults")]
-    assert "vs CAC outcome" in dash and "vs expected verdict" not in dash
-    assert "expected_verdict" not in dash and "verdict_accuracy[n]?.cac" in dash
+def test_collection_dashboard_uses_cac_first_and_the_expected_verdict_only_without_any_cac(tmp_path):
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    js = tmp_path / "t.js"
+    js.write_text(r"""
+const src = require('fs').readFileSync(process.argv[2], 'utf8');
+const body = src.slice(src.indexOf('function collectionDashboard'), src.indexOf('// Every run'));
+const esc = (s) => String(s ?? '');
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+eval(body + ';globalThis.f = collectionDashboard');
+const ok = (x, m) => { if (!x) { console.log('FAIL ' + m); process.exit(1); } };
+const none = {runs: 0, mean_accuracy: null, min_accuracy: null, max_accuracy: null, mean_recall: null};
+const some = (a, r) => ({runs: 2, mean_accuracy: a, min_accuracy: a, max_accuracy: a, mean_recall: r});
+const blank = {n: 0, correct: 0, accuracy: null, recall: null};
+const make = (exp, cac, rowCac) => { const agg = {'P6.4 multimodal, after rule guard': {expected_verdict: exp, cac_outcome: cac},
+    'P5 text-only, after rule guard': {expected_verdict: none, cac_outcome: none}};
+  const run = (id) => ({id, name: id, llm: {}, scored: 10, videos: 10, error: null, verdict_accuracy: {
+    'P6.4 multimodal, after rule guard': {n: 10, correct: 6, accuracy: 0.6, cac: rowCac}, 'P5 text-only, after rule guard': {...blank, cac: blank}}});
+  return f({name: 'c', evaluated: 2, failed: 0, aggregate: agg, aggregate_by_llm: {'a / m': agg, 'b / m': agg}, runs: [run('a'), run('b')]}); };
+// labels only (no CAC in any run): the results show, and say what they are measured against
+let h = make(some(0.6, 0.571), none, blank);
+ok(h.includes('>60%<') && h.includes('>57%<') && h.split('6/10').length === 3, 'label results in tile and rows');
+ok(h.includes('No run has a real CAC outcome yet') && h.includes('Accuracy vs expected verdict') && !h.includes('vs CAC outcome'), 'labelled');
+ok(h.includes('<b>60%</b>') && !/NaN|undefined|null|\b0%/.test(h), 'by model table, blanks never 0');
+// any real CAC outcome: only CAC is shown, never mixed with the labels
+h = make(some(0.6, 0.571), some(0.9, 0.8), {n: 10, correct: 9, accuracy: 0.9});
+ok(h.includes('>90%<') && h.includes('9/10') && !h.includes('60%') && !h.includes('6/10') && !h.includes('expected verdict'), 'CAC first');
+// neither: not available, and no claim about labels
+h = make(none, none, blank);
+ok(h.includes('not available') && h.includes('vs CAC outcome') && !h.includes('measured against the expected verdict'), 'nothing known');
+""")
+    p = subprocess.run(["node", str(js), str(STATIC / "app.js")], capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr + p.stdout
 
 
 def test_collection_dashboard_renders_blank_and_error_runs_without_throwing(tmp_path):
@@ -390,7 +418,7 @@ def test_two_way_run_on_choice_shows_availability_without_a_model_call_or_a_key(
 
 def test_run_on_choice_renders_disabled_with_reason(tmp_path):
     js = _static("app.js")
-    assert 'name="llm-which"' in js and "saveLlm(ev.target.value)" in js and "app.js?v=47" in _static("index.html")
+    assert 'name="llm-which"' in js and "saveLlm(ev.target.value)" in js and "app.js?v=48" in _static("index.html")
     if not shutil.which("node"):
         pytest.skip("node not installed")
     t = tmp_path / "t.js"
@@ -514,12 +542,12 @@ def test_views_follow_the_runs_prompt_and_the_selector_only_picks_the_next_run()
     assert 'const videosUrl = () => "/api/videos"' in js                       # no ?prompt=: the server defaults to the run's
     assert "?prompt=${encodeURIComponent(state.runPrompt)}" not in js and "&prompt=${encodeURIComponent(state.runPrompt)}" not in js
     assert 'state.runPrompt = ev.target.value; refreshRunLine()' in js and "Prompt for the next run" in js
-    assert "app.js?v=47" in _static("index.html")
+    assert "app.js?v=48" in _static("index.html")
 
 
 def test_evaluation_relabels_p6_rows_with_the_evaluated_version(tmp_path):
     js = _static("app.js")
-    assert "Methods evaluated" in js and "app.js?v=47" in _static("index.html")
+    assert "Methods evaluated" in js and "app.js?v=48" in _static("index.html")
     if not shutil.which("node"):
         pytest.skip("node not installed")
     t = tmp_path / "t.js"
@@ -1138,7 +1166,7 @@ def test_reports_nav_admin_only_and_routing(tmp_path):
     and styles live cleanly in style.css with zero inline <style> tags in index.html."""
     html, js, css = _static("index.html"), _static("app.js"), _static("style.css")
     assert "<style" not in html.lower(), "index.html must have zero inline <style> tags"
-    assert "style.css?v=30" in html and "app.js?v=47" in html
+    assert "style.css?v=30" in html and "app.js?v=48" in html
     for cls in (".rep-subtabs", ".rep-kpis", ".rep-meter", ".rep-active-chips", ".rep-sort", ".rep-camp-row", ".rep-run-row"):
         assert cls in css, f"style.css missing {cls}"
 

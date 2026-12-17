@@ -2148,28 +2148,33 @@ function collectionDashboard(r, opts = {}) {
   if (bj && typeof collBulkDashboard === "function") return `<section class="panel">${collBulkDashboard(r, bj, opts)}</section>`;
   const na = '<span class="na">not available</span>';
   const pc = (x) => (x == null ? na : `${Math.round(x * 100)}%`);
+  // CAC first; only when no run has a real CAC outcome is the whole dashboard measured against the expected verdict
+  const aggs = Object.values(r.aggregate);
+  const basis = !aggs.some((m) => m.cac_outcome?.runs) && aggs.some((m) => m.expected_verdict?.runs) ? "expected_verdict" : "cac_outcome";
+  const byLabel = basis === "expected_verdict", versus = byLabel ? "expected verdict" : "CAC outcome";
   // one tile per prompt: "P6.2 multimodal, after rule guard" and "..., model verdict" belong to the same one
   const prompts = {};
   for (const [name, m] of Object.entries(r.aggregate)) {
     const [prompt, kind = ""] = name.split(/, (?=[^,]*$)/);
-    (prompts[prompt] ||= []).push({ kind, m: m.cac_outcome });
+    (prompts[prompt] ||= []).push({ kind, m: m[basis] });
   }
   const over = (m) => `mean of ${plural(m.runs, "run")}${m.runs > 1 && m.min_accuracy != null ? `, from ${pc(m.min_accuracy)} to ${pc(m.max_accuracy)}` : ""}`;
   const count = Object.keys(prompts).length, size = count === 1 ? "t-12" : count === 2 || count === 4 ? "t-6" : "t-4";
   const tiles = Object.entries(prompts).map(([prompt, kinds]) => {
     const top = kinds.find((x) => x.kind === "after rule guard") || kinds[0];
     return `<section class="panel tile ${size}"><h3 class="tile-name">${esc(prompt)}</h3>
-      <div class="tile-pair"><div><p class="tile-value">${pc(top.m.mean_accuracy)}</p><p class="tile-note">Accuracy vs CAC outcome${top.m.runs ? `<br>${over(top.m)}` : ""}</p></div>
+      <div class="tile-pair"><div><p class="tile-value">${pc(top.m.mean_accuracy)}</p><p class="tile-note">Accuracy vs ${versus}${top.m.runs ? `<br>${over(top.m)}` : ""}</p></div>
         <div><p class="tile-value">${pc(top.m.mean_recall)}</p><p class="tile-note">Recall: winners caught${top.m.mean_recall != null ? "<br>mean of the runs with a winner" : ""}</p></div></div>
       <p class="tile-note">${top.m.runs ? `${top.kind ? `Verdicts ${esc(top.kind)}.` : ""}${kinds.filter((x) => x !== top && x.m.runs).map((x) =>
         ` ${esc(x.kind[0].toUpperCase() + x.kind.slice(1))} alone: accuracy ${pc(x.m.mean_accuracy)} (${over(x.m)}), recall ${pc(x.m.mean_recall)}.`).join("")}`
-        : "No run has both a score from this prompt and a real CAC outcome yet."}</p></section>`;
+        : byLabel ? "No run has both a score from this prompt and an expected verdict yet." : "No run has both a score from this prompt and a real CAC outcome yet."}</p></section>`;
   }).join("");
   const cellAcc = (a) => (a && a.n ? `${pc(a.accuracy)} <span class="hint">${a.correct}/${a.n}</span>` : na);
   const names = Object.keys(r.aggregate);
   const sel = opts.admin ? r.runs.filter((x) => !isSourceRun(x.id, opts)).map((x) => x.id) : [];
   const box = (x) => (opts.admin ? `<td>${runCheckbox(opts.cid, x.id, opts)}</td>` : "");
   return `<h4>${esc(r.name)}: ${r.evaluated} of ${r.runs.length} runs evaluated${r.failed ? `, ${r.failed} failed` : ""}</h4>
+    ${byLabel ? `<p class="hint">No run has a real CAC outcome yet, so these results are measured against the expected verdict in the ground truth.</p>` : ""}
     ${tiles && r.runs.length ? `<div class="bento">${tiles}</div>` : ""}
     <section class="panel"><h3>Runs</h3>
     ${r.removed_count || r.removed_runs?.length ? removedRunsBlock(r) : ""}
@@ -2179,25 +2184,26 @@ function collectionDashboard(r, opts = {}) {
           ? ` <span class="chip mixed" title="Resumed on another provider with the same model id">mixed${x.providers?.length ? `: ${x.providers.map(esc).join(" + ")}` : ""}</span>` : ""}${
           opts.admin && x.run?.status === "partial" ? ' <a class="chip stopped" href="#/stopped">Stopped</a>' : ""}</td>
         ${x.error ? `<td colspan="${names.length + 1}" class="bad">${esc(x.error)}</td>`
-          : `<td class="num">${x.scored ?? na} / ${x.videos ?? na}</td>${names.map((n) => `<td class="num">${cellAcc(x.verdict_accuracy[n]?.cac)}</td>`).join("")}`}
+          : `<td class="num">${x.scored ?? na} / ${x.videos ?? na}</td>${names.map((n) => `<td class="num">${cellAcc(byLabel ? x.verdict_accuracy[n] : x.verdict_accuracy[n]?.cac)}</td>`).join("")}`}
         <td><button class="btn ghost small" data-open-session="${esc(x.id)}" data-then="eval">Open</button></td></tr>`).join("")}</table></div>
-      <p class="hint">Accuracy against the real CAC outcome (CAC vs target CAC). "Not available" means that run has no scored video with a real outcome. Averages skip those runs, never count them as 0.</p>
-      ${collByLlm(r)}`
+      <p class="hint">${byLabel ? `Accuracy against the expected verdict in the ground truth. "Not available" means that run has no scored video with an expected verdict.`
+        : `Accuracy against the real CAC outcome (CAC vs target CAC). "Not available" means that run has no scored video with a real outcome.`} Averages skip those runs, never count them as 0.</p>
+      ${collByLlm(r, basis)}`
       : `<p class="hint">This collection has no runs.</p>`}
     ${opts.admin ? bulkBar(opts.cid) : ""}</section>`;
 }
 
 // The per provider / model comparison (aggregate_by_llm). Mixed runs span providers, so the server leaves them out of it;
 // they are named here and still count in the per-prompt means above. Shown only when there is something to compare.
-function collByLlm(r) {
+function collByLlm(r, basis = "cac_outcome") {
   const by = r.aggregate_by_llm || {}, mixed = r.mixed_runs || [];
   if (Object.keys(by).length < 2 && !mixed.length) return "";
   const pc = (x) => (x == null ? '<span class="na">not available</span>' : `${Math.round(x * 100)}%`);
   const rows = Object.entries(by).flatMap(([llm, agg]) => Object.entries(agg).map(([name, m]) => `<tr><td>${esc(llm)}</td><td>${esc(name)}</td>
-    <td class="num">${m.cac_outcome?.runs ? `<b>${pc(m.cac_outcome.mean_accuracy)}</b> <span class="hint">${plural(m.cac_outcome.runs, "run")}</span>` : '<span class="na">not available</span>'}</td>
-    <td class="num">${pc(m.cac_outcome?.mean_recall)}</td></tr>`)).join("");
+    <td class="num">${m[basis]?.runs ? `<b>${pc(m[basis].mean_accuracy)}</b> <span class="hint">${plural(m[basis].runs, "run")}</span>` : '<span class="na">not available</span>'}</td>
+    <td class="num">${pc(m[basis]?.mean_recall)}</td></tr>`)).join("");
   const name = (id) => esc(r.runs.find((x) => x.id === id)?.name ?? id);
-  return `<h4>By provider / model</h4>${rows ? `<div class="tablewrap"><table><tr><th>Provider / model</th><th>Prompt</th><th>Accuracy vs CAC outcome</th><th>Recall</th></tr>${rows}</table></div>` : '<p class="hint">No unmixed run to compare.</p>'}
+  return `<h4>By provider / model</h4>${rows ? `<div class="tablewrap"><table><tr><th>Provider / model</th><th>Prompt</th><th>Accuracy vs ${basis === "expected_verdict" ? "expected verdict" : "CAC outcome"}</th><th>Recall</th></tr>${rows}</table></div>` : '<p class="hint">No unmixed run to compare.</p>'}
     ${mixed.length ? `<p class="hint">${plural(mixed.length, "mixed run")} (${mixed.map(name).join(", ")}) left out of this comparison: each spans more than one provider.</p>` : ""}`;
 }
 
