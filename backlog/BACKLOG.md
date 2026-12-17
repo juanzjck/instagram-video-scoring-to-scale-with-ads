@@ -1,6 +1,6 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-12-17T08:12:53.541706+00:00*
+*Last updated: 2026-12-17T08:16:38.637852+00:00*
 
 ## Summary
 
@@ -47,6 +47,7 @@
 | **FEAT-026** | feature | P2 | Bento redesign of the review card, Evaluation results, collection Dashboard and Recap | `completed` | sprint-14 | 9 criteria |
 | **SEC-004** | security | P1 | Blind review cards send AI notes to the reviewer's browser | `completed` | sprint-14 | 2 criteria |
 | **SEC-005** | security | P1 | Admin routes work without a login | `ready_for_sprint` | - | 3 criteria |
+| **FEAT-027** | feature | P2 | Admin form to enter a new prompt on the Prompts page | `ready_for_sprint` | - | 8 criteria |
 
 ## Ticket Details
 
@@ -1364,5 +1365,37 @@
 #### Test Plan
 - Route walk against an explicit public list
 - Admin, brand, tester and blind link flows
+
+---
+
+### FEAT-027: Admin form to enter a new prompt on the Prompts page
+- **Type:** feature
+- **Priority:** P2
+- **Status:** `ready_for_sprint`
+- **Sprint:** Unassigned
+- **Description:** The Prompts page (#/prompts, e.g. http://localhost:8080/#/prompts) has no direct way to enter a new prompt. The only path is the small 'New version from this' button in a table row, which opens an editor below the table pre-filled with that parent's text. Add an admin-only 'New prompt' button at the top of the page that opens a form: start from (P6 or any saved version; default the production prompt), note, prompt text (typed, pasted or loaded from a .txt/.md file), live checks, and Save. Saving creates the next immutable P6.x version; it never scores, adopts or sets production.
+- **Affected:** app/static/app.js, app/static/style.css, app/static/index.html, tests/test_prompt_versions.py
+- **Related:** FEAT-004
+
+#### Deliberation Summary
+- **Dev 1 (Architecture & Strategy):** Frontend change in app/static/app.js (renderPromptLibrary, promptAction, state.pvEdit) plus style.css. Reuse the existing editor and POST /api/prompts {parent, text, note}; pv.create already validates, hashes, allocates the id and refuses duplicates. The form adds a parent select (P5 left out), a 'start empty' choice, a file picker read in the browser, and a character counter. Keep the row button: it opens the same form with the parent chosen.
+- **Dev 2 (Invariants & Edge Cases):** P5 stays fixed and cannot be a parent. Versions stay immutable and ids are never reused. The server remains the authority: client checks only mirror pv.validate ({video_summary} exactly once, other braces doubled, 100,000 characters). A parent is still required because lineage and diff use it, also when the text is written from scratch. Every prompt route is already require_admin; brand and tester must not see the form. No model call, so saving costs nothing. Escape all text with esc(). Switching parent must not silently discard typed text.
+- **QA (Testability & Acceptance):** Offline tests for the form markup and the POST body, refusals shown next to the field with the text kept, and 403 for brand and tester. Browser check at 360, 768 and 1440 px and by keyboard only.
+- **Agreed Technical Strategy:** One shared form component for 'New prompt' and 'New version from this', backed by the existing POST /api/prompts. No new endpoint and no change to the library format.
+
+#### Acceptance Criteria
+- [ ] An admin sees a 'New prompt' button at the top of #/prompts that opens the form and moves focus to it
+- [ ] The form has parent (no P5), note and text fields, and can load the text from a local .txt or .md file
+- [ ] Saving creates the next P6.x version, shows its id and lists it in the table without a page reload
+- [ ] A missing or repeated {video_summary}, a single literal brace, an empty text, over 100,000 characters or a duplicate is refused with a clear message, and the typed text is kept
+- [ ] Changing the parent or cancelling asks first when typed text would be lost
+- [ ] Saving makes no model call, starts no run, and does not change the production or any session's active prompt
+- [ ] Brand and tester users cannot open the form and get 403 from POST /api/prompts
+- [ ] The form works by keyboard and does not scroll sideways at 360 px
+
+#### Test Plan
+- Node test of the rendered form: admin only, parent list without P5, POST body, error keeps the text
+- API tests: 201 with the next id, 400 for each validation rule, 403 for brand and tester, production and active prompt unchanged
+- Browser check on a throwaway server with a throwaway library, never the real one
 
 ---
