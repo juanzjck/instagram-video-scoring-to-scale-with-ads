@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-17T04:23:41.587240+00:00",
+  "updated_at": "2026-12-17T04:37:54.689697+00:00",
   "features": [
     {
       "id": "FEAT-001",
@@ -1464,6 +1464,39 @@
       "related": [
         "SEC-001",
         "SEC-002"
+      ]
+    },
+    {
+      "id": "PERF-001",
+      "type": "perf",
+      "priority": "P1",
+      "title": "Slow runs list and evaluations: session.json re-read ~41,000 times, results not persisted",
+      "description": "GET /api/admin/evaluations takes about 17 s on the first call after a start (405 sessions) and 1.9 s when cached in memory. GET /api/collections/{cid}/evaluation takes 2.2-3.8 s on every call for 100 runs.",
+      "status": "ready_for_sprint",
+      "created_at": "2026-12-17T04:37:54.689287+00:00",
+      "updated_at": "2026-12-17T04:37:54.689287+00:00",
+      "deliberation": {
+        "dev1_perspective": "config._session_value parses session.json on every call; per-session results live only in process memory. Cache the parsed file by stat signature and persist the per-session results.",
+        "dev2_perspective": "Numbers must stay identical. The cache key must change with every input: scores, features, CSVs, ground truth, reviews, decisions, prompt library, session.json and the code itself.",
+        "qa_perspective": "Compare old and new output for every session and collection; change each input and check that the result refreshes.",
+        "agreed_strategy": "1) memoise session.json by stat signature; 2) persist evaluation results and reuse them in both pages."
+      },
+      "acceptance_criteria": [
+        "Output identical to the old code for all sessions and collections",
+        "Evaluations load in about 2 s after a restart when nothing changed",
+        "A changed input is never served from the cache"
+      ],
+      "test_plan": [
+        "Offline tests for invalidation per input",
+        "Before/after comparison on the real data (read only)"
+      ],
+      "open_questions": [],
+      "sprint_id": null,
+      "affected": [
+        "app/config.py",
+        "app/jobs.py",
+        "app/collection.py",
+        "app/store.py"
       ]
     }
   ]

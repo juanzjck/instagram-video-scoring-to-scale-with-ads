@@ -40,7 +40,7 @@
 | [`app/llm.py`](#appllmpy) | 671 | Every LLM call goes through complete(). The provider and model come from config.llm_choice() | config | dataset, genmedia, jobs, main, recap, score_only, scoring, vision |
 | [`app/guard.py`](#appguardpy) | 66 | Step 7 - injection guard. | — | flatten, main, pipeline, recap, score_only, vision |
 | [`app/pipeline.py`](#apppipelinepy) | 399 | Orchestrates steps 1-8 for one video and caches each stage as JSON under runs/<video_id>/. | config, fetch, flatten, guard, ingest, media, prompt_versions, runs, scoring, vision | activity, dataset, evaluate, export, iterations, jobs, main, recap, runs, score_only |
-| [`app/jobs.py`](#appjobspy) | 2104 | The "Start pipeline" job: runs every video of the active dataset in a background thread | collection, config, evaluate, ingest, llm, pipeline, prompt_versions, runs, score_only | collection, dataset, iterations, main, prompt_versions, runs |
+| [`app/jobs.py`](#appjobspy) | 2137 | The "Start pipeline" job: runs every video of the active dataset in a background thread | collection, config, evaluate, ingest, llm, pipeline, prompt_versions, runs, score_only, store | collection, dataset, iterations, main, prompt_versions, runs |
 | [`app/runs.py`](#apprunspy) | 564 | Runs: one pipeline execution with a fixed (prompt version, provider, model), recorded on the session. | collection, config, dataset, ingest, jobs, pipeline, prompt_versions, score_only | collection, jobs, main, pipeline, recap, report |
 | [`app/iterations.py`](#appiterationspy) | 120 | Iterations: run one prompt version over the whole campaign, next to the P5 baseline, and freeze the result. | config, evaluate, ingest, jobs, pipeline, prompt_versions | main |
 | [`app/recap.py`](#apprecappy) | 624 | Step 10 - campaign recap video: a ~45 second mp4 for the brand, one per campaign. | config, flatten, genmedia, guard, ingest, llm, media, pipeline, prompt_versions, runs | main |
@@ -49,13 +49,13 @@
 | [`app/export.py`](#appexportpy) | 377 | Download a session's results as one ZIP. | config, evaluate, ingest, pipeline, prompt_versions | main |
 | [`app/activity.py`](#appactivitypy) | 388 | Who did what: read-only per-user activity across every session, for the admin (FEAT-014; reused by FEAT-012). | auth, config, dataset, pipeline, prompt_versions | main |
 | [`app/auth.py`](#appauthpy) | 567 | Authentication, Role-Based Access Control (RBAC), and JWT token management. | config, store | activity, main, trash |
-| [`app/collection.py`](#appcollectionpy) | 577 | Collections: a parent that groups many copies ("runs") of one source session. | config, dataset, evaluate, jobs, runs, trash | dataset, jobs, main, report, runs, trash |
-| [`app/config.py`](#appconfigpy) | 234 | Paths, environment and the thresholds the rule guard enforces. | — | activity, auth, collection, dataset, evaluate, export, fetch, flatten, genmedia, ingest, iterations, jobs, llm, main, media, pipeline, prompt_versions, recap, report, runs, score_only, scoring, store, trash, vision |
+| [`app/collection.py`](#appcollectionpy) | 586 | Collections: a parent that groups many copies ("runs") of one source session. | config, dataset, evaluate, jobs, runs, trash | dataset, jobs, main, report, runs, trash |
+| [`app/config.py`](#appconfigpy) | 248 | Paths, environment and the thresholds the rule guard enforces. | — | activity, auth, collection, dataset, evaluate, export, fetch, flatten, genmedia, ingest, iterations, jobs, llm, main, media, pipeline, prompt_versions, recap, report, runs, score_only, scoring, store, trash, vision |
 | [`app/dataset.py`](#appdatasetpy) | 1199 | Sessions and the datasets built in them. | collection, config, flatten, ingest, jobs, llm, media, pipeline, prompt_versions, store, trash | activity, collection, main, report, runs, trash |
 | [`app/main.py`](#appmainpy) | 2100 | FastAPI app: the pipeline as an API, plus the review-card UI at /. | activity, auth, collection, config, dataset, evaluate, export, fetch, genmedia, guard, ingest, iterations, jobs, llm, pipeline, prompt_versions, recap, report, runs, score_only, scoring, store, trash | — |
 | [`app/report.py`](#appreportpy) | 1054 | Evaluation report builders and table/Markdown/CSV/JSON formatters. | collection, config, dataset, evaluate, runs | main |
 | [`app/score_only.py`](#appscore_onlypy) | 329 | Score-only: re-run just the P6-family scoring on a session's cached inputs, with no session copies. | config, evaluate, guard, llm, pipeline, prompt_versions, scoring | jobs, main, runs |
-| [`app/store.py`](#appstorepy) | 1128 | Durable storage for the Docker stack: text data in Postgres, media in S3, users in Postgres. | config | auth, dataset, main |
+| [`app/store.py`](#appstorepy) | 1142 | Durable storage for the Docker stack: text data in Postgres, media in S3, users in Postgres. | config | auth, dataset, jobs, main |
 | [`app/trash.py`](#apptrashpy) | 537 | Trash: every user delete is a rename into uploads/_trash/, kept until an admin purges it by hand. | auth, collection, config, dataset, prompt_versions | collection, dataset, main |
 
 ## API routes
@@ -279,7 +279,7 @@ Tested by: test_admin_evaluations_offline.py, test_bulk_qa_sprint8.py, test_bulk
 
 Prompt versions: the tuning loop of the Section 6 workflow design. — 399 lines.
 
-Tested by: conftest.py, test_admin_evaluations_offline.py, test_bulk_qa_sprint8.py, test_bulk_runs_offline.py, test_bulk_start_key_check.py, test_mandated_prompt_offline.py, test_normal_user_pipeline_offline.py, test_prompt_evidence.py, test_prompt_evidence_qa.py, test_prompt_versions.py, test_qa_sprint10.py, test_runs.py, test_score_only_core.py, test_trash_restore_offline.py, test_uploads_guard.py
+Tested by: conftest.py, test_admin_evaluations_offline.py, test_bulk_qa_sprint8.py, test_bulk_runs_offline.py, test_bulk_start_key_check.py, test_evaluation_cache_offline.py, test_mandated_prompt_offline.py, test_normal_user_pipeline_offline.py, test_prompt_evidence.py, test_prompt_evidence_qa.py, test_prompt_versions.py, test_qa_sprint10.py, test_runs.py, test_score_only_core.py, test_trash_restore_offline.py, test_uploads_guard.py
 
 - class `Conflict(Exception)` `app/prompt_versions.py:34` — The request is valid but the state refuses it (HTTP 409).
 - `sha256(text)` `app/prompt_versions.py:38`
@@ -425,91 +425,93 @@ Tested by: test_admin_evaluations_offline.py, test_bulk_kpis_offline.py, test_bu
 
 ### app/jobs.py
 
-The "Start pipeline" job: runs every video of the active dataset in a background thread — 2104 lines.
+The "Start pipeline" job: runs every video of the active dataset in a background thread — 2137 lines.
 
-Tested by: conftest.py, test_admin_evaluations_offline.py, test_bulk_kpis_offline.py, test_bulk_qa_sprint8.py, test_bulk_reconcile.py, test_bulk_runs_offline.py, test_bulk_start_key_check.py, test_claude_code.py, test_collection_bulk_delete_offline.py, test_collection_delete_permissions_offline.py, test_collection_evaluation.py, test_mandated_prompt_offline.py, test_model_governance_offline.py, test_prompt_versions.py, test_qa_sprint10.py, test_resume_qa_sprint9.py, test_resume_stopped_runs.py, test_runs.py, test_runs_pinned.py, test_score_only.py, test_session_pinning_offline.py, test_sessions_ui.py, test_sprint5_qa_offline.py, test_stop_errors.py, test_trash_restore_offline.py, test_uploads_guard.py
+Tested by: conftest.py, test_admin_evaluations_offline.py, test_bulk_kpis_offline.py, test_bulk_qa_sprint8.py, test_bulk_reconcile.py, test_bulk_runs_offline.py, test_bulk_start_key_check.py, test_claude_code.py, test_collection_bulk_delete_offline.py, test_collection_delete_permissions_offline.py, test_collection_evaluation.py, test_evaluation_cache_offline.py, test_mandated_prompt_offline.py, test_model_governance_offline.py, test_prompt_versions.py, test_qa_sprint10.py, test_resume_qa_sprint9.py, test_resume_stopped_runs.py, test_runs.py, test_runs_pinned.py, test_score_only.py, test_session_pinning_offline.py, test_sessions_ui.py, test_sprint5_qa_offline.py, test_stop_errors.py, test_trash_restore_offline.py, test_uploads_guard.py
 
-- class `BulkConflict(Exception)` `app/jobs.py:149` — The request is valid but the state refuses it (HTTP 409).
-- class `BulkMissingFeatures(BulkConflict)` `app/jobs.py:153` — Score-only over sessions lacking cached features for the chosen provider + model. .missing: {sid: [video ids]}. methods: __init__
-- `_now()` `app/jobs.py:34`
-- `snapshot()` `app/jobs.py:38`
-- `running()` `app/jobs.py:43`
-- `reset()` `app/jobs.py:48` — Forget the last run; called when the dataset changes. No-op while a job runs.
-- `_set(video_id, **fields)` `app/jobs.py:57`
-- `_run(video_ids, force, prompt_id, baseline, on_finish, paths)` `app/jobs.py:62`
-- `_run_pinned(video_ids, force, prompt_id, baseline, on_finish)` `app/jobs.py:67`
-- `start(video_ids, force, prompt_id, baseline, on_finish, iteration)` `app/jobs.py:103` — Returns False when a job is already running.
-- `bulk_root()` `app/jobs.py:163`
-- `job_path(job_id)` `app/jobs.py:167`
-- `read_job(job_id)` `app/jobs.py:173` — A bulk job's job.json. KeyError when there is none.
-- `_write_job(job)` `app/jobs.py:181`
-- `list_jobs()` `app/jobs.py:189` — Every persisted bulk job, newest first (unreadable files skipped).
-- `_new_job_id()` `app/jobs.py:200`
-- `_session_videos(sid)` `app/jobs.py:204` — Video ids of a saved session, read without opening it and without creating anything.
-- `check_bulk(session_ids, prompt_id, provider, model, mode)` `app/jobs.py:210` — Validated bulk settings {session_ids, prompt_id, prompt_sha256, provider, model, mode, videos: {sid: n}}.
-- `_missing_features(settings, sids)` `app/jobs.py:243` — {sid: [video ids]} of the sessions (default all) lacking cached features for the settings' provider + model.
-- `_disk_estimate(sid)` `app/jobs.py:253` — Bytes a new child run of `sid` copies (approximate: every file but the per-model answer caches).
-- `_plan_full(sid, settings, allow_switch)` `app/jobs.py:259` — What a full bulk run does to one session (mirrors runs.run_for_session): action, model calls, disk.
-- `_confirm_text(settings, calls, disk, paid)` `app/jobs.py:294`
-- `bulk_plan(session_ids, prompt_id, provider, model, mode)` `app/jobs.py:308` — What a bulk start would do, and the text to confirm. No model call, nothing written. ValueError as check_bulk.
-- `_resume_shape(settings, sessions, blocking, kind, **extra)` `app/jobs.py:342` — The resume preview: {kind, action: resume|mixed|child, calls: {vision, scoring, total}, paid, confirm_required,
-- `_settings(st)` `app/jobs.py:368`
-- `_finished_for(job, sid, ent)` `app/jobs.py:372` — The recorded run that finished full-mode session `sid` of `job` outside it (BUG-004), else None.
-- `_run_mark(run)` `app/jobs.py:407` — What identifies one execution of a session's recorded run: {n, started_at}, or None (no recorded run).
-- `_reconcile(job)` `app/jobs.py:414` — Mark full-mode sessions of a stopped job done whose target run was finished another way (_finished_for: admin run
-- `run_resume_plan(sid, provider, model)` `app/jobs.py:443` — What POST /api/admin/runs/{sid}/resume would do to session `sid`'s recorded run: resume (same provider),
-- `bulk_resume_plan(job_id, provider, model)` `app/jobs.py:471` — What POST /api/bulk/{job_id}/resume would do with provider / model (default the job's): per session not done
-- `_reason(rec, last_start)` `app/jobs.py:519` — Why a job / run stopped: stop_error, cancelled, interrupted (server restart) or errors (a video failed).
-- `_session_json(sid)` `app/jobs.py:530`
-- `_collection_mark(s)` `app/jobs.py:537`
-- `stopped()` `app/jobs.py:543` — Every stopped run, newest first (nothing resumes; the only write is _reconcile's job.json update):
-- `_block(job)` `app/jobs.py:595` — The "bulk" block of the status snapshot: a projection of job.json.
-- `_sync(persist)` `app/jobs.py:609` — Publish the job to the status snapshot (and job.json).
-- `_should_stop()` `app/jobs.py:621`
-- `_on_video(ent, vid, state, error, verdict, stop_error, resets_at)` `app/jobs.py:625` — One video event of the running session: snapshot row, per-session counts, and stop on a STOP_ERRORS error
-- `_bulk_full(job, sid, ent, started_by)` `app/jobs.py:644`
-- `_bulk_score(job, sid, ent)` `app/jobs.py:671`
-- `_bulk_run(started_by)` `app/jobs.py:688`
-- `_launch(job, settings_videos, started_by, background)` `app/jobs.py:726` — Take the one-job slot for `job` (False when a job runs), persist it and run it (thread or this call).
-- `_require_features(settings, sids)` `app/jobs.py:751`
-- `start_bulk(session_ids, prompt_id, provider, model, mode, started_by, background, allow_switch, origin)` `app/jobs.py:758` — Start a bulk job. Returns its job.json dict; False when a job (any kind) is running.
-- `resume_bulk(job_id, started_by, background, provider, model)` `app/jobs.py:785` — Run a stopped job again (partial: cancelled, provider error or server restart). Sessions already done are
-- `cancel_bulk()` `app/jobs.py:833` — Ask the running bulk job to stop after the video in progress. False when no bulk job runs.
-- `wait_bulk(timeout)` `app/jobs.py:843` — Join the bulk job's thread (tests, scripts). True when it is finished.
-- `bulk_using_prompt(pid)` `app/jobs.py:852` — Ids of queued / running bulk jobs that score with prompt `pid` (its version cannot be deleted meanwhile).
-- `recover_bulk_orphans()` `app/jobs.py:865` — Server startup: a job.json still "running" (or "queued") has no thread behind it any more, so it becomes
-- `_mean(xs)` `app/jobs.py:885`
-- `_kpi_summary(tp, fp, fn, tn, runs, accs, recalls, exact_correct, exact_n)` `app/jobs.py:890` — Pooled confusion KPIs plus per-session summary stats. Blank is not zero: None when denominator is 0.
-- `_empty_session_eval(sid, why, target_session, answered, locked, run)` `app/jobs.py:936`
-- `_evaluate_score_only_session(job_id, sid)` `app/jobs.py:953`
-- `_evaluate_full_session(job, sid, ent)` `app/jobs.py:968` — Evaluate one full-mode bulk session read-only using config.pinned + evaluate.run(run_missing=False).
-- `_aggregate_human(human_sessions, primary_source)` `app/jobs.py:1054`
-- `aggregate_bulk_kpis(job, human_sessions)` `app/jobs.py:1121` — Aggregate read-only KPIs across all sessions of a bulk job dict.
-- `evaluate_bulk_job(job_id)` `app/jobs.py:1236` — Read-only view of one bulk job: job.json plus "running", per-session "evaluation" (and "run" for full),
-- `clear_evaluations_cache()` `app/jobs.py:1262` — Clear the in-memory all-runs evaluation summary cache.
-- `_stat_sig(path)` `app/jobs.py:1268`
-- `_prompt_lib_sig()` `app/jobs.py:1276`
-- `_is_soft_deleted(rec)` `app/jobs.py:1283`
-- `_live_collection_meta(sj)` `app/jobs.py:1289` — Return (col_meta_dict_or_None, col_file_or_None, collection_soft_deleted_bool).
-- `_campaign_info(sid, sj, col_meta)` `app/jobs.py:1308` — Resolve campaign grouping key and display metadata without mutating active session.
-- `_parse_iso(ts)` `app/jobs.py:1348`
-- `_elapsed_s(start_ts, end_ts)` `app/jobs.py:1358`
-- `_confusion_to_kpi(c, exact)` `app/jobs.py:1366`
-- `_run_metrics_payload(raw_metrics)` `app/jobs.py:1381` — Normalize per-run confusion metrics with cac_outcome -> expected_verdict fallback and blank-is-not-zero.
-- `_spread_stats(vals)` `app/jobs.py:1410`
-- `_extend_kpi_spread(base, per_run)` `app/jobs.py:1417` — Add mean/min/max across eligible runs for Accuracy, Recall, Precision, F1, False SCALE, Winners Caught.
-- `_run_mean_per_video_s(timing)` `app/jobs.py:1436`
-- `_duration_summary(runs)` `app/jobs.py:1441` — Null-safe AI execution duration aggregates across run rows (blank is not zero).
-- `_aggregate_eval_rows(run_entries)` `app/jobs.py:1454` — Aggregate summary KPIs, AI duration stats, and human baseline across [(run_row, raw_human), ...].
-- `_cache_get(key, sig)` `app/jobs.py:1558`
-- `_cache_put(key, sig, entry)` `app/jobs.py:1566`
-- `_full_run_sig(folder, col_file)` `app/jobs.py:1573`
-- `_eval_full_session_entry(sid, live)` `app/jobs.py:1594` — Read-only evaluation of one full session/collection run under uploads/<sid>/, using mtime cache.
-- `_companion_variants(ev, run_prompt, videos, locked)` `app/jobs.py:1767` — The other prompts with answers in the pinned session, besides the run's own: the P5 baseline (read from the
-- `_variant_from_eval(ev, pid, scored, va_key, clf_key, llm)` `app/jobs.py:1805`
-- `_eval_score_only_entry(job, job_file, sid, ent, live)` `app/jobs.py:1820` — Read-only evaluation of one session inside a score_only bulk job, using mtime cache.
-- `_matches_eval_filters(r, campaign, collection_id, prompt_id, model, mode, status)` `app/jobs.py:1927`
-- `all_evaluations(campaign, collection_id, prompt_id, model, mode, status, page, limit)` `app/jobs.py:1959` — Strictly read-only aggregator of all full pipeline sessions/collection runs and score_only bulk job runs,
+- class `BulkConflict(Exception)` `app/jobs.py:154` — The request is valid but the state refuses it (HTTP 409).
+- class `BulkMissingFeatures(BulkConflict)` `app/jobs.py:158` — Score-only over sessions lacking cached features for the chosen provider + model. .missing: {sid: [video ids]}. methods: __init__
+- `_now()` `app/jobs.py:39`
+- `snapshot()` `app/jobs.py:43`
+- `running()` `app/jobs.py:48`
+- `reset()` `app/jobs.py:53` — Forget the last run; called when the dataset changes. No-op while a job runs.
+- `_set(video_id, **fields)` `app/jobs.py:62`
+- `_run(video_ids, force, prompt_id, baseline, on_finish, paths)` `app/jobs.py:67`
+- `_run_pinned(video_ids, force, prompt_id, baseline, on_finish)` `app/jobs.py:72`
+- `start(video_ids, force, prompt_id, baseline, on_finish, iteration)` `app/jobs.py:108` — Returns False when a job is already running.
+- `bulk_root()` `app/jobs.py:168`
+- `job_path(job_id)` `app/jobs.py:172`
+- `read_job(job_id)` `app/jobs.py:178` — A bulk job's job.json. KeyError when there is none.
+- `_write_job(job)` `app/jobs.py:186`
+- `list_jobs()` `app/jobs.py:194` — Every persisted bulk job, newest first (unreadable files skipped).
+- `_new_job_id()` `app/jobs.py:205`
+- `_session_videos(sid)` `app/jobs.py:209` — Video ids of a saved session, read without opening it and without creating anything.
+- `check_bulk(session_ids, prompt_id, provider, model, mode)` `app/jobs.py:215` — Validated bulk settings {session_ids, prompt_id, prompt_sha256, provider, model, mode, videos: {sid: n}}.
+- `_missing_features(settings, sids)` `app/jobs.py:248` — {sid: [video ids]} of the sessions (default all) lacking cached features for the settings' provider + model.
+- `_disk_estimate(sid)` `app/jobs.py:258` — Bytes a new child run of `sid` copies (approximate: every file but the per-model answer caches).
+- `_plan_full(sid, settings, allow_switch)` `app/jobs.py:264` — What a full bulk run does to one session (mirrors runs.run_for_session): action, model calls, disk.
+- `_confirm_text(settings, calls, disk, paid)` `app/jobs.py:299`
+- `bulk_plan(session_ids, prompt_id, provider, model, mode)` `app/jobs.py:313` — What a bulk start would do, and the text to confirm. No model call, nothing written. ValueError as check_bulk.
+- `_resume_shape(settings, sessions, blocking, kind, **extra)` `app/jobs.py:347` — The resume preview: {kind, action: resume|mixed|child, calls: {vision, scoring, total}, paid, confirm_required,
+- `_settings(st)` `app/jobs.py:373`
+- `_finished_for(job, sid, ent)` `app/jobs.py:377` — The recorded run that finished full-mode session `sid` of `job` outside it (BUG-004), else None.
+- `_run_mark(run)` `app/jobs.py:412` — What identifies one execution of a session's recorded run: {n, started_at}, or None (no recorded run).
+- `_reconcile(job)` `app/jobs.py:419` — Mark full-mode sessions of a stopped job done whose target run was finished another way (_finished_for: admin run
+- `run_resume_plan(sid, provider, model)` `app/jobs.py:448` — What POST /api/admin/runs/{sid}/resume would do to session `sid`'s recorded run: resume (same provider),
+- `bulk_resume_plan(job_id, provider, model)` `app/jobs.py:476` — What POST /api/bulk/{job_id}/resume would do with provider / model (default the job's): per session not done
+- `_reason(rec, last_start)` `app/jobs.py:524` — Why a job / run stopped: stop_error, cancelled, interrupted (server restart) or errors (a video failed).
+- `_session_json(sid)` `app/jobs.py:535`
+- `_collection_mark(s)` `app/jobs.py:542`
+- `stopped()` `app/jobs.py:548` — Every stopped run, newest first (nothing resumes; the only write is _reconcile's job.json update):
+- `_block(job)` `app/jobs.py:600` — The "bulk" block of the status snapshot: a projection of job.json.
+- `_sync(persist)` `app/jobs.py:614` — Publish the job to the status snapshot (and job.json).
+- `_should_stop()` `app/jobs.py:626`
+- `_on_video(ent, vid, state, error, verdict, stop_error, resets_at)` `app/jobs.py:630` — One video event of the running session: snapshot row, per-session counts, and stop on a STOP_ERRORS error
+- `_bulk_full(job, sid, ent, started_by)` `app/jobs.py:649`
+- `_bulk_score(job, sid, ent)` `app/jobs.py:676`
+- `_bulk_run(started_by)` `app/jobs.py:693`
+- `_launch(job, settings_videos, started_by, background)` `app/jobs.py:731` — Take the one-job slot for `job` (False when a job runs), persist it and run it (thread or this call).
+- `_require_features(settings, sids)` `app/jobs.py:756`
+- `start_bulk(session_ids, prompt_id, provider, model, mode, started_by, background, allow_switch, origin)` `app/jobs.py:763` — Start a bulk job. Returns its job.json dict; False when a job (any kind) is running.
+- `resume_bulk(job_id, started_by, background, provider, model)` `app/jobs.py:790` — Run a stopped job again (partial: cancelled, provider error or server restart). Sessions already done are
+- `cancel_bulk()` `app/jobs.py:838` — Ask the running bulk job to stop after the video in progress. False when no bulk job runs.
+- `wait_bulk(timeout)` `app/jobs.py:848` — Join the bulk job's thread (tests, scripts). True when it is finished.
+- `bulk_using_prompt(pid)` `app/jobs.py:857` — Ids of queued / running bulk jobs that score with prompt `pid` (its version cannot be deleted meanwhile).
+- `recover_bulk_orphans()` `app/jobs.py:870` — Server startup: a job.json still "running" (or "queued") has no thread behind it any more, so it becomes
+- `_mean(xs)` `app/jobs.py:890`
+- `_kpi_summary(tp, fp, fn, tn, runs, accs, recalls, exact_correct, exact_n)` `app/jobs.py:895` — Pooled confusion KPIs plus per-session summary stats. Blank is not zero: None when denominator is 0.
+- `_empty_session_eval(sid, why, target_session, answered, locked, run)` `app/jobs.py:941`
+- `_evaluate_score_only_session(job_id, sid)` `app/jobs.py:958`
+- `_evaluate_full_session(job, sid, ent)` `app/jobs.py:973` — Evaluate one full-mode bulk session read-only using config.pinned + evaluate.run(run_missing=False).
+- `_aggregate_human(human_sessions, primary_source)` `app/jobs.py:1059`
+- `aggregate_bulk_kpis(job, human_sessions)` `app/jobs.py:1126` — Aggregate read-only KPIs across all sessions of a bulk job dict.
+- `evaluate_bulk_job(job_id)` `app/jobs.py:1241` — Read-only view of one bulk job: job.json plus "running", per-session "evaluation" (and "run" for full),
+- `clear_evaluations_cache()` `app/jobs.py:1268` — Forget the evaluation results held in memory; saved ones are read again (their signature decides).
+- `_stat_sig(path)` `app/jobs.py:1276`
+- `_prompt_lib_sig()` `app/jobs.py:1284`
+- `_is_soft_deleted(rec)` `app/jobs.py:1291`
+- `_live_collection_meta(sj)` `app/jobs.py:1297` — Return (col_meta_dict_or_None, col_file_or_None, collection_soft_deleted_bool).
+- `_campaign_info(sid, sj, col_meta)` `app/jobs.py:1316` — Resolve campaign grouping key and display metadata without mutating active session.
+- `_parse_iso(ts)` `app/jobs.py:1356`
+- `_elapsed_s(start_ts, end_ts)` `app/jobs.py:1366`
+- `_confusion_to_kpi(c, exact)` `app/jobs.py:1374`
+- `_run_metrics_payload(raw_metrics)` `app/jobs.py:1389` — Normalize per-run confusion metrics with cac_outcome -> expected_verdict fallback and blank-is-not-zero.
+- `_spread_stats(vals)` `app/jobs.py:1418`
+- `_extend_kpi_spread(base, per_run)` `app/jobs.py:1425` — Add mean/min/max across eligible runs for Accuracy, Recall, Precision, F1, False SCALE, Winners Caught.
+- `_run_mean_per_video_s(timing)` `app/jobs.py:1444`
+- `_duration_summary(runs)` `app/jobs.py:1449` — Null-safe AI execution duration aggregates across run rows (blank is not zero).
+- `_aggregate_eval_rows(run_entries)` `app/jobs.py:1462` — Aggregate summary KPIs, AI duration stats, and human baseline across [(run_row, raw_human), ...].
+- `_cache_load_saved()` `app/jobs.py:1566` — Once per process: the results saved in Postgres (Docker stack). Without a database the cache is memory only.
+- `_cache_get(key, sig)` `app/jobs.py:1582`
+- `_cache_put(key, sig, entry)` `app/jobs.py:1591`
+- `_code_sig()` `app/jobs.py:1604` — Changes with the app's code, so a result computed by older code is never reused.
+- `session_sig(folder, *more)` `app/jobs.py:1612` — Signature of everything an evaluation of this session can depend on: every file in its folder except the
+- `_eval_full_session_entry(sid, live)` `app/jobs.py:1636` — Read-only evaluation of one full session/collection run under uploads/<sid>/, using mtime cache.
+- `_companion_variants(ev, run_prompt, videos, locked)` `app/jobs.py:1811` — The other prompts with answers in the pinned session, besides the run's own: the P5 baseline (read from the
+- `_variant_from_eval(ev, pid, scored, va_key, clf_key, llm)` `app/jobs.py:1849`
+- `_eval_score_only_entry(job, job_file, sid, ent, live)` `app/jobs.py:1864` — Read-only evaluation of one session inside a score_only bulk job, using mtime cache.
+- `_matches_eval_filters(r, campaign, collection_id, prompt_id, model, mode, status)` `app/jobs.py:1960`
+- `all_evaluations(campaign, collection_id, prompt_id, model, mode, status, page, limit)` `app/jobs.py:1992` — Strictly read-only aggregator of all full pipeline sessions/collection runs and score_only bulk job runs,
 
 ### app/runs.py
 
@@ -622,7 +624,7 @@ Tested by: test_linux_media_fallback_offline.py, test_recap_offline.py
 
 Evaluate. The only module that opens the answer keys. — 407 lines.
 
-Tested by: test_admin_evaluations_offline.py, test_bulk_kpis_offline.py, test_collection_evaluation.py, test_mixed_attribution.py, test_prompt_evidence.py, test_prompt_evidence_qa.py, test_prompt_versions.py, test_report_runs_offline.py
+Tested by: test_admin_evaluations_offline.py, test_bulk_kpis_offline.py, test_collection_evaluation.py, test_evaluation_cache_offline.py, test_mixed_attribution.py, test_prompt_evidence.py, test_prompt_evidence_qa.py, test_prompt_versions.py, test_report_runs_offline.py
 
 - `has_ground_truth(folder)` `app/evaluate.py:21` — Whether ground_truth.csv exists for the given session folder (default: config.DATA).
 - `is_ground_truth_locked(folder)` `app/evaluate.py:27` — Whether ground truth is locked (session.json ground_truth.locked_at is truthy) for folder (default config.DATA).
@@ -745,9 +747,9 @@ Tested by: conftest.py, test_admin_session_parity_offline.py, test_auth_login_ui
 
 ### app/collection.py
 
-Collections: a parent that groups many copies ("runs") of one source session. — 577 lines.
+Collections: a parent that groups many copies ("runs") of one source session. — 586 lines.
 
-Tested by: conftest.py, test_admin_evaluations_offline.py, test_claude_code.py, test_collection_auth.py, test_collection_bulk_delete_offline.py, test_collection_delete_permissions_offline.py, test_collection_evaluation.py, test_collection_harness.py, test_mixed_attribution.py, test_resume_stopped_runs.py, test_runs.py, test_runs_pinned.py, test_score_only.py, test_score_only_qa.py, test_sessions_ui.py, test_sprint7_qa_offline.py, test_tester_assignment_offline.py, test_trash_restore_offline.py, test_uploads_guard.py
+Tested by: conftest.py, test_admin_evaluations_offline.py, test_claude_code.py, test_collection_auth.py, test_collection_bulk_delete_offline.py, test_collection_delete_permissions_offline.py, test_collection_evaluation.py, test_collection_harness.py, test_evaluation_cache_offline.py, test_mixed_attribution.py, test_resume_stopped_runs.py, test_runs.py, test_runs_pinned.py, test_score_only.py, test_score_only_qa.py, test_sessions_ui.py, test_sprint7_qa_offline.py, test_tester_assignment_offline.py, test_trash_restore_offline.py, test_uploads_guard.py
 
 - `root()` `app/collection.py:27`
 - `_now()` `app/collection.py:31`
@@ -769,46 +771,46 @@ Tested by: conftest.py, test_admin_evaluations_offline.py, test_claude_code.py, 
 - `_mean(xs)` `app/collection.py:180`
 - `_aggregate(runs)` `app/collection.py:185` — Per prompt row, across the runs that have a value: mean / min / max accuracy and mean recall, vs the
 - `evaluations(cid)` `app/collection.py:201` — Evaluate every run of the collection from what is already cached (no model call, nothing scored).
-- `_unique_calls(allc)` `app/collection.py:256` — One entry per reviewer: their distinct calls (reviewer + decision + reason, case/space-insensitive) as
-- `reviews(cid, unique)` `app/collection.py:276` — Every run's submitted manual reviews, per video, in one view (drafts stay hidden, as in dataset.reviews).
-- `_index_of(sid)` `app/collection.py:343`
-- `next_index(cid)` `app/collection.py:350` — The number the next run of the collection gets: one past the highest run number present or ever handed out
-- `run_records(cid)` `app/collection.py:357` — [(index, session id, recorded run or None)] of every run present, in run order.
-- `live_mark(session)` `app/collection.py:366` — A session's "collection" marker when its parent still exists, else None (an orphan left by a delete).
-- `ensure_for(sid)` `app/collection.py:378` — The collection `sid` belongs to, creating a parent for it when it is a plain session: the session stays
-- `add_run(cid, from_sid, keep_features)` `app/collection.py:395` — A new run: a clean copy of `from_sid` (no scores, reviews or decisions; vision only when keep_features, a
-- `remove_run(cid, child)` `app/collection.py:411` — Undo add_run (a start that could not go ahead leaves no empty child).
-- `discard_if_empty(cid)` `app/collection.py:420` — Drop an auto-created parent that never got a child, and the marker on its source.
-- `_removal(item, by, reason, eid, via)` `app/collection.py:435`
-- `forget(cid, sid, by, reason, eid, item)` `app/collection.py:441` — Prune a deleted run from its parent: out of `children` (run 001 of an auto parent: source_is_run off), plus a
-- `_member(sid, rec, job)` `app/collection.py:459` — What the preview shows for one run: who owns it, what it holds, and whether it is open or running now.
-- `_members(rec)` `app/collection.py:480` — The runs a whole-collection delete moves: the children, then run 001 when the parent was auto-created.
-- `delete_preview(cid)` `app/collection.py:486` — What delete(cid) would move, read only.
-- `delete(cid, by)` `app/collection.py:500` — Delete a whole collection: every run present (run 001 too when the parent was auto-created) and then the parent
-- `_check_runs(rec, ids)` `app/collection.py:517` — Validated, deduplicated ids of runs to delete (ValueError for the whole request otherwise).
-- `runs_delete_preview(cid, ids)` `app/collection.py:536` — What delete_runs(cid, ids) would move, read only: each selected run, and the ids it would refuse with why.
-- `delete_runs(cid, ids, by, reason)` `app/collection.py:559` — Delete selected runs of one collection (never run 001 of an auto-created parent): they move into one trash
+- `_unique_calls(allc)` `app/collection.py:265` — One entry per reviewer: their distinct calls (reviewer + decision + reason, case/space-insensitive) as
+- `reviews(cid, unique)` `app/collection.py:285` — Every run's submitted manual reviews, per video, in one view (drafts stay hidden, as in dataset.reviews).
+- `_index_of(sid)` `app/collection.py:352`
+- `next_index(cid)` `app/collection.py:359` — The number the next run of the collection gets: one past the highest run number present or ever handed out
+- `run_records(cid)` `app/collection.py:366` — [(index, session id, recorded run or None)] of every run present, in run order.
+- `live_mark(session)` `app/collection.py:375` — A session's "collection" marker when its parent still exists, else None (an orphan left by a delete).
+- `ensure_for(sid)` `app/collection.py:387` — The collection `sid` belongs to, creating a parent for it when it is a plain session: the session stays
+- `add_run(cid, from_sid, keep_features)` `app/collection.py:404` — A new run: a clean copy of `from_sid` (no scores, reviews or decisions; vision only when keep_features, a
+- `remove_run(cid, child)` `app/collection.py:420` — Undo add_run (a start that could not go ahead leaves no empty child).
+- `discard_if_empty(cid)` `app/collection.py:429` — Drop an auto-created parent that never got a child, and the marker on its source.
+- `_removal(item, by, reason, eid, via)` `app/collection.py:444`
+- `forget(cid, sid, by, reason, eid, item)` `app/collection.py:450` — Prune a deleted run from its parent: out of `children` (run 001 of an auto parent: source_is_run off), plus a
+- `_member(sid, rec, job)` `app/collection.py:468` — What the preview shows for one run: who owns it, what it holds, and whether it is open or running now.
+- `_members(rec)` `app/collection.py:489` — The runs a whole-collection delete moves: the children, then run 001 when the parent was auto-created.
+- `delete_preview(cid)` `app/collection.py:495` — What delete(cid) would move, read only.
+- `delete(cid, by)` `app/collection.py:509` — Delete a whole collection: every run present (run 001 too when the parent was auto-created) and then the parent
+- `_check_runs(rec, ids)` `app/collection.py:526` — Validated, deduplicated ids of runs to delete (ValueError for the whole request otherwise).
+- `runs_delete_preview(cid, ids)` `app/collection.py:545` — What delete_runs(cid, ids) would move, read only: each selected run, and the ids it would refuse with why.
+- `delete_runs(cid, ids, by, reason)` `app/collection.py:568` — Delete selected runs of one collection (never run 001 of an auto-created parent): they move into one trash
 
 ### app/config.py
 
-Paths, environment and the thresholds the rule guard enforces. — 234 lines.
+Paths, environment and the thresholds the rule guard enforces. — 248 lines.
 
-Tested by: conftest.py, test_admin_evaluations_offline.py, test_admin_session_parity_offline.py, test_auth_rbac_offline.py, test_bias_evaluation_offline.py, test_blind_review_offline.py, test_bulk_kpis_offline.py, test_bulk_reconcile.py, test_bulk_runs_offline.py, test_claude_code.py, test_collection_auth.py, test_collection_bulk_delete_offline.py, test_collection_delete_permissions_offline.py, test_collection_evaluation.py, test_collection_harness.py, test_export.py, test_integration_offline.py, test_linux_media_fallback_offline.py, test_llm_providers.py, test_mandated_prompt_offline.py, test_mixed_attribution.py, test_mixed_runs.py, test_model_governance_offline.py, test_normal_user_pipeline_offline.py, test_prompt_evidence.py, test_prompt_evidence_qa.py, test_prompt_versions.py, test_qa_sprint10.py, test_recap_offline.py, test_report_api_offline.py, test_report_runs_offline.py, test_resume_qa_sprint9.py, test_resume_stopped_runs.py, test_runs.py, test_runs_pinned.py, test_score_only.py, test_score_only_core.py, test_score_only_qa.py, test_session_pinning_offline.py, test_sessions_ui.py, test_sprint5_qa_offline.py, test_sprint6_qa_offline.py, test_sprint7_qa_offline.py, test_store_live.py, test_store_offline.py, test_tester_assignment_offline.py, test_trash_restore_offline.py, test_uploads_guard.py, test_user_activity_offline.py
+Tested by: conftest.py, test_admin_evaluations_offline.py, test_admin_session_parity_offline.py, test_auth_rbac_offline.py, test_bias_evaluation_offline.py, test_blind_review_offline.py, test_bulk_kpis_offline.py, test_bulk_reconcile.py, test_bulk_runs_offline.py, test_claude_code.py, test_collection_auth.py, test_collection_bulk_delete_offline.py, test_collection_delete_permissions_offline.py, test_collection_evaluation.py, test_collection_harness.py, test_evaluation_cache_offline.py, test_export.py, test_integration_offline.py, test_linux_media_fallback_offline.py, test_llm_providers.py, test_mandated_prompt_offline.py, test_mixed_attribution.py, test_mixed_runs.py, test_model_governance_offline.py, test_normal_user_pipeline_offline.py, test_prompt_evidence.py, test_prompt_evidence_qa.py, test_prompt_versions.py, test_qa_sprint10.py, test_recap_offline.py, test_report_api_offline.py, test_report_runs_offline.py, test_resume_qa_sprint9.py, test_resume_stopped_runs.py, test_runs.py, test_runs_pinned.py, test_score_only.py, test_score_only_core.py, test_score_only_qa.py, test_session_pinning_offline.py, test_sessions_ui.py, test_sprint5_qa_offline.py, test_sprint6_qa_offline.py, test_sprint7_qa_offline.py, test_store_live.py, test_store_offline.py, test_tester_assignment_offline.py, test_trash_restore_offline.py, test_uploads_guard.py, test_user_activity_offline.py
 
-- class `_ConfigModule(types.ModuleType)` `app/config.py:88`
-- `_env(name, fallback)` `app/config.py:22` — A setting from the environment, else from the fallback .env.
-- `_cur(key)` `app/config.py:57`
-- `current_paths()` `app/config.py:62` — The session folders this thread sees now; pass to pinned() to keep them in another thread.
-- `pinned(paths)` `app/config.py:68` — Inside the block this thread reads `paths` (a current_paths() dict) as config.DATA etc.,
-- `_session_property(key)` `app/config.py:79`
-- `activate(dataset_id)` `app/config.py:97` — Point the app at a dataset under uploads/, or at no dataset when None.
-- `session_paths(dataset_id)` `app/config.py:109` — The folders of one saved session as a current_paths() dict, without activating it: pass to pinned() to read
-- `default_llm()` `app/config.py:162`
-- `llm_choice()` `app/config.py:166` — {"provider", "model"} the open session runs on: session.json's "llm", else the env default.
-- `resolve_llm(saved)` `app/config.py:171` — A session.json "llm" entry (or None) -> {"provider", "model"}.
-- `execution_mode(provider)` `app/config.py:181` — Where a provider's model runs: "cloud_api" (Anthropic / OpenAI / Gemini) or "local_machine" (Ollama, the
-- `_session_value(key)` `app/config.py:212` — One key of the open session's session.json, or None.
-- `thresholds()` `app/config.py:224` — The open session's rule guard thresholds: the defaults above unless changed in session.json.
+- class `_ConfigModule(types.ModuleType)` `app/config.py:89`
+- `_env(name, fallback)` `app/config.py:23` — A setting from the environment, else from the fallback .env.
+- `_cur(key)` `app/config.py:58`
+- `current_paths()` `app/config.py:63` — The session folders this thread sees now; pass to pinned() to keep them in another thread.
+- `pinned(paths)` `app/config.py:69` — Inside the block this thread reads `paths` (a current_paths() dict) as config.DATA etc.,
+- `_session_property(key)` `app/config.py:80`
+- `activate(dataset_id)` `app/config.py:98` — Point the app at a dataset under uploads/, or at no dataset when None.
+- `session_paths(dataset_id)` `app/config.py:110` — The folders of one saved session as a current_paths() dict, without activating it: pass to pinned() to read
+- `default_llm()` `app/config.py:163`
+- `llm_choice()` `app/config.py:167` — {"provider", "model"} the open session runs on: session.json's "llm", else the env default.
+- `resolve_llm(saved)` `app/config.py:172` — A session.json "llm" entry (or None) -> {"provider", "model"}.
+- `execution_mode(provider)` `app/config.py:182` — Where a provider's model runs: "cloud_api" (Anthropic / OpenAI / Gemini) or "local_machine" (Ollama, the
+- `_session_value(key)` `app/config.py:216` — One key of the open session's session.json, or None.
+- `thresholds()` `app/config.py:238` — The open session's rule guard thresholds: the defaults above unless changed in session.json.
 
 ### app/dataset.py
 
@@ -892,7 +894,7 @@ Tested by: test_admin_session_parity_offline.py, test_auth_rbac_offline.py, test
 
 FastAPI app: the pipeline as an API, plus the review-card UI at /. — 2100 lines.
 
-Tested by: conftest.py, test_admin_evaluations_offline.py, test_auth_login_ui_offline.py, test_auth_rbac_offline.py, test_bulk_kpis_offline.py, test_bulk_qa_sprint8.py, test_bulk_runs_offline.py, test_bulk_start_key_check.py, test_claude_code.py, test_collection_auth.py, test_collection_bulk_delete_offline.py, test_collection_delete_permissions_offline.py, test_collection_evaluation.py, test_export.py, test_jwt_secret_offline.py, test_llm_providers.py, test_mandated_prompt_offline.py, test_mixed_attribution.py, test_model_governance_offline.py, test_prompt_versions.py, test_recap_offline.py, test_report_api_offline.py, test_resume_stopped_runs.py, test_runs.py, test_runs_pinned.py, test_session_pinning_offline.py, test_sessions_ui.py, test_sprint5_qa_offline.py, test_sprint6_qa_offline.py, test_sprint7_qa_offline.py, test_store_offline.py, test_tester_assignment_offline.py, test_trash_restore_offline.py, test_user_activity_offline.py, test_user_management_offline.py
+Tested by: conftest.py, test_admin_evaluations_offline.py, test_auth_login_ui_offline.py, test_auth_rbac_offline.py, test_bulk_kpis_offline.py, test_bulk_qa_sprint8.py, test_bulk_runs_offline.py, test_bulk_start_key_check.py, test_claude_code.py, test_collection_auth.py, test_collection_bulk_delete_offline.py, test_collection_delete_permissions_offline.py, test_collection_evaluation.py, test_evaluation_cache_offline.py, test_export.py, test_jwt_secret_offline.py, test_llm_providers.py, test_mandated_prompt_offline.py, test_mixed_attribution.py, test_model_governance_offline.py, test_prompt_versions.py, test_recap_offline.py, test_report_api_offline.py, test_resume_stopped_runs.py, test_runs.py, test_runs_pinned.py, test_session_pinning_offline.py, test_sessions_ui.py, test_sprint5_qa_offline.py, test_sprint6_qa_offline.py, test_sprint7_qa_offline.py, test_store_offline.py, test_tester_assignment_offline.py, test_trash_restore_offline.py, test_user_activity_offline.py, test_user_management_offline.py
 
 - class `Decision(BaseModel)` `app/main.py:42`
 - class `GroundTruthRows(BaseModel)` `app/main.py:51`
@@ -1022,15 +1024,15 @@ Tested by: test_bulk_qa_sprint8.py, test_bulk_runs_offline.py, test_resume_stopp
 
 ### app/store.py
 
-Durable storage for the Docker stack: text data in Postgres, media in S3, users in Postgres. — 1128 lines.
+Durable storage for the Docker stack: text data in Postgres, media in S3, users in Postgres. — 1142 lines.
 
-Tested by: test_store_live.py, test_store_offline.py
+Tested by: test_evaluation_cache_offline.py, test_store_live.py, test_store_offline.py
 
 - class `StoreDown(Exception)` `app/store.py:55` — Postgres or S3 cannot be reached (or refused); the work is kept and retried.
 - class `Rec` `app/store.py:246`
-- class `Backend` `app/store.py:332` — Everything that talks to Postgres and S3. Connection problems are raised as StoreDown. methods: __init__, close, _tx, ensure, meta, counts, ping, manifest, apply, _copy_text, load_all, iter_documents, log_counts, unreferenced, key, _s3, has_object, put_object, get_object, delete_object, users, save_users, _put_users
-- class `_Guarded` `app/store.py:562` — A pool connection (one transaction) whose connection errors come out as StoreDown. methods: __init__, __enter__, __exit__
-- class `Sync` `app/store.py:718` — Sends local changes to the stores. `pending` maps a path to the number of its latest change and loses it only methods: __init__, add, _done, _suspect, scan, round, _fail, _read, _flush, _send, _deletes, _unexplained, _deletes_allowed, _block, _collect_garbage, _stamp, start, stop, alive, _watch, _work
+- class `Backend` `app/store.py:334` — Everything that talks to Postgres and S3. Connection problems are raised as StoreDown. methods: __init__, close, _tx, ensure, meta, counts, ping, manifest, apply, _copy_text, load_all, iter_documents, log_counts, unreferenced, key, _s3, has_object, put_object, get_object, delete_object, users, save_users, _put_users
+- class `_Guarded` `app/store.py:564` — A pool connection (one transaction) whose connection errors come out as StoreDown. methods: __init__, __enter__, __exit__
+- class `Sync` `app/store.py:720` — Sends local changes to the stores. `pending` maps a path to the number of its latest change and loses it only methods: __init__, add, _done, _suspect, scan, round, _fail, _read, _flush, _send, _deletes, _unexplained, _deletes_allowed, _block, _collect_garbage, _stamp, start, stop, alive, _watch, _work
 - `retry(call, tries)` `app/store.py:59` — One dropped connection must not abort a restore or an import of 160k files.
 - `enabled()` `app/store.py:70`
 - `skipped(rel)` `app/store.py:75` — Files that are never stored: our marker, OS noise and the app's own temporary names.
@@ -1047,17 +1049,19 @@ Tested by: test_store_live.py, test_store_offline.py
 - `snapshot(p)` `app/store.py:227` — (sha, size, file object): a private copy, so what is uploaded is exactly what was hashed even if the original
 - `read_marker(root)` `app/store.py:256`
 - `write_marker(root, **values)` `app/store.py:264` — {store_id, state: restoring | ready | blocked, synced_ns, recheck}. synced_ns: every local change with an older
-- `_file_row(r)` `app/store.py:558`
-- `backend()` `app/store.py:588`
-- `_mtime(p, ns)` `app/store.py:597`
-- `restore(root, be, say)` `app/store.py:601` — Fill the working folder from the stores. Returns counts. Only ever writes local files, never the stores.
-- `_link(src, dst)` `app/store.py:701`
-- `link_or_copy(src, dst)` `app/store.py:708` — copy_function for shutil.copytree: a hard link for the media names linkable() allows, else a normal copy.
-- `start()` `app/store.py:1088` — App startup: begin syncing. Refuses to run on a folder that was not restored.
-- `stop()` `app/store.py:1095`
-- `health()` `app/store.py:1106` — (http status, body) for /healthz. No addresses, paths or secrets: it is public.
-- `load_users()` `app/store.py:1121` — The user rows as dicts, in list order. Raises StoreDown; there is no fallback.
-- `save_users(users)` `app/store.py:1126`
+- `_file_row(r)` `app/store.py:560`
+- `backend()` `app/store.py:590`
+- `_mtime(p, ns)` `app/store.py:599`
+- `restore(root, be, say)` `app/store.py:603` — Fill the working folder from the stores. Returns counts. Only ever writes local files, never the stores.
+- `_link(src, dst)` `app/store.py:703`
+- `link_or_copy(src, dst)` `app/store.py:710` — copy_function for shutil.copytree: a hard link for the media names linkable() allows, else a normal copy.
+- `start()` `app/store.py:1090` — App startup: begin syncing. Refuses to run on a folder that was not restored.
+- `stop()` `app/store.py:1097`
+- `health()` `app/store.py:1108` — (http status, body) for /healthz. No addresses, paths or secrets: it is public.
+- `eval_cache_load()` `app/store.py:1123` — Every saved evaluation result as (key, signature, JSON text).
+- `eval_cache_put(key, sig, entry)` `app/store.py:1129`
+- `load_users()` `app/store.py:1135` — The user rows as dicts, in list order. Raises StoreDown; there is no fallback.
+- `save_users(users)` `app/store.py:1140`
 
 ### app/trash.py
 
@@ -1200,6 +1204,7 @@ Tested by: conftest.py, test_admin_evaluations_offline.py, test_admin_session_pa
 | `tests/test_collection_delete_permissions_offline.py` | 6 | Offline tests for deleting a whole collection via the trash (TASK-7-02 / FEAT-015): admin only, preview first, | auth, collection, config, dataset, jobs, main, trash |
 | `tests/test_collection_evaluation.py` | 23 | Offline tests for evaluating every run of a collection (collection.evaluations, GET | collection, config, dataset, evaluate, jobs, main, pipeline |
 | `tests/test_collection_harness.py` | 15 | Offline QA tests for scripts/run_collection_test.py: the parent's scheduling (resume, retries, the | collection, config, pipeline |
+| `tests/test_evaluation_cache_offline.py` | 6 | PERF-001: evaluation results are reused only while nothing they depend on changed, also after a restart. | collection, config, evaluate, jobs, main, prompt_versions, store |
 | `tests/test_export.py` | 7 | Session export (app/export.py): offline, on a throwaway uploads/ folder. | config, export, ingest, main |
 | `tests/test_integration_offline.py` | 16 | Offline tests for the Python <-> AI API integration. | config, guard, llm, prompts, scoring, vision |
 | `tests/test_jwt_secret_offline.py` | 3 | SEC-001: the public default JWT secret is for local development only. | auth, main |
