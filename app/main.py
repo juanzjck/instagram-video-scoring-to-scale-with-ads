@@ -256,6 +256,27 @@ def _check_current_session_access(current_user: Optional[auth.User]):
             raise HTTPException(403, "Forbidden: active session belongs to another brand")
 
 
+def _own_open_session(current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
+    """The open session is shared by the whole server: a brand may read or change it only when it owns it (or nobody does)."""
+    _check_current_session_access(current_user)
+
+
+OPEN_SESSION = [*NO_TESTER, Depends(_own_open_session)]      # every route that works on the open session
+
+
+def _check_collection_access(rec, current_user: Optional[auth.User]):
+    """A brand reaches a collection only when no source or run in it belongs to another brand."""
+    for sid in {rec["source"], *collection.run_ids(rec)}:
+        _check_session_access(sid, current_user)
+
+
+def _collection_for(cid, current_user):
+    try:
+        _check_collection_access(collection._read(cid), current_user)
+    except KeyError as e:
+        raise HTTPException(404, f"unknown collection {cid!r}") from e
+
+
 
 # --- Authentication & User Management Endpoints -----------------------------
 
@@ -374,7 +395,7 @@ def admin_user_activity(user_id: str, session_id: Optional[str] = None,
     return out
 
 
-@app.get("/api/dataset", dependencies=NO_TESTER)
+@app.get("/api/dataset", dependencies=OPEN_SESSION)
 def get_dataset():
     return dataset.describe()
 
@@ -385,7 +406,7 @@ def get_schema():
     return dataset.schema()
 
 
-@app.post("/api/dataset", dependencies=NO_TESTER)
+@app.post("/api/dataset", dependencies=OPEN_SESSION)
 def create_dataset(body: DatasetForm, current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """Build a dataset from the form rows. It becomes the active dataset, with a fresh runs/ folder."""
     _not_while_running()
@@ -563,6 +584,46 @@ def _tester_sheet(m):
     return _strip_ai(m)
 
 
+def _scoped_media(c, base):
+    """Point a blind card's media at the session-scoped routes under `base`, so they serve that session's files whatever
+    session is open."""
+    vid = c["video_id"]
+    if c.get("video_url"):
+        c["video_url"] = f"{base}/videos/{vid}/clip" + ("?" + c["video_url"].split("?", 1)[1] if "?" in c["video_url"] else "")
+    if c.get("captions_url"):
+        c["captions_url"] = f"{base}/videos/{vid}/captions.vtt"
+    for f in c.get("frames") or []:
+        if (f.get("url") or "").startswith("/artifacts/"):       # None: a dataset keyframe without an image
+            f["url"] = f"{base}/artifacts/" + f["url"][len("/artifacts/"):]
+    return c
+
+
+def _clip_of(paths, video_id):
+    with config.pinned(paths):
+        _check(video_id)
+        p = ingest.clip_path(video_id)
+    if p is None:
+        raise HTTPException(404, "no clip for this video")
+    return FileResponse(p, media_type="video/mp4", headers={"Cache-Control": "no-cache"})
+
+
+def _captions_of(paths, video_id):
+    with config.pinned(paths):
+        _check(video_id)
+        return PlainTextResponse(pipeline.captions_vtt(video_id), media_type="text/vtt")
+
+
+def _frame_of(paths, video_id, file):
+    """One keyframe. Only frames: recaps (which show AI verdicts) are not reachable."""
+    if "\0" in video_id + file:
+        raise HTTPException(404, "not found")
+    root = (paths["RUNS"] / video_id / "frames").resolve()
+    p = (root / file).resolve()
+    if not p.is_relative_to(paths["RUNS"].resolve()) or p.parent != root or not p.is_file():
+        raise HTTPException(404, "not found")
+    return FileResponse(p, headers={"Cache-Control": "no-cache"})
+
+
 @app.get("/api/tester/sessions/{session_id}/videos")
 def tester_videos(session_id: str, user: auth.User = Depends(auth.get_current_user)):
     """Tester: the assigned session's videos for blind review (no AI output), and which ones they decided."""
@@ -582,45 +643,22 @@ def tester_card(session_id: str, video_id: str, user: auth.User = Depends(auth.g
     with config.pinned(_tester_paths(session_id, user)):
         _check(video_id)
         c = _strip_ai(pipeline.blind_card(video_id))
-    base = f"/api/tester/sessions/{session_id}"
-    if c.get("video_url"):
-        c["video_url"] = f"{base}/videos/{video_id}/clip" + ("?" + c["video_url"].split("?", 1)[1] if "?" in c["video_url"] else "")
-    if c.get("captions_url"):
-        c["captions_url"] = f"{base}/videos/{video_id}/captions.vtt"
-    for f in c.get("frames") or []:
-        if (f.get("url") or "").startswith("/artifacts/"):       # None: a dataset keyframe without an image
-            f["url"] = f"{base}/artifacts/" + f["url"][len("/artifacts/"):]
-    return c
+    return _scoped_media(c, f"/api/tester/sessions/{session_id}")
 
 
 @app.get("/api/tester/sessions/{session_id}/videos/{video_id}/clip")
 def tester_clip(session_id: str, video_id: str, user: auth.User = Depends(auth.get_current_user)):
-    with config.pinned(_tester_paths(session_id, user)):
-        _check(video_id)
-        p = ingest.clip_path(video_id)
-    if p is None:
-        raise HTTPException(404, "no clip for this video")
-    return FileResponse(p, media_type="video/mp4", headers={"Cache-Control": "no-cache"})
+    return _clip_of(_tester_paths(session_id, user), video_id)
 
 
 @app.get("/api/tester/sessions/{session_id}/videos/{video_id}/captions.vtt")
 def tester_captions(session_id: str, video_id: str, user: auth.User = Depends(auth.get_current_user)):
-    with config.pinned(_tester_paths(session_id, user)):
-        _check(video_id)
-        return PlainTextResponse(pipeline.captions_vtt(video_id), media_type="text/vtt")
+    return _captions_of(_tester_paths(session_id, user), video_id)
 
 
 @app.get("/api/tester/sessions/{session_id}/artifacts/{video_id}/frames/{file}")
 def tester_frame(session_id: str, video_id: str, file: str, user: auth.User = Depends(auth.get_current_user)):
-    """Tester: a keyframe of the assigned session. Only frames: recaps (which show AI verdicts) are not reachable."""
-    paths = _tester_paths(session_id, user)
-    if "\0" in video_id + file:
-        raise HTTPException(404, "not found")
-    root = (paths["RUNS"] / video_id / "frames").resolve()
-    p = (root / file).resolve()
-    if not p.is_relative_to(paths["RUNS"].resolve()) or p.parent != root or not p.is_file():
-        raise HTTPException(404, "not found")
-    return FileResponse(p, headers={"Cache-Control": "no-cache"})
+    return _frame_of(_tester_paths(session_id, user), video_id, file)
 
 
 @app.get("/api/tester/sessions/{session_id}/manual-review")
@@ -682,8 +720,16 @@ def tester_decision(session_id: str, video_id: str, body: BlindDecision,
 
 @app.get("/api/collections", dependencies=NO_TESTER)
 def list_collections(current_user: auth.User = Depends(auth.get_current_user)):
-    """Parent collections of sessions (runs of one source session), newest first, with a summary each."""
-    return collection.listing()
+    """Parent collections of sessions (runs of one source session), newest first, with a summary each. A brand sees
+    only those made of its own sessions."""
+    out = []
+    for c in collection.listing():
+        try:
+            _check_collection_access(collection._read(c["id"]), current_user)
+        except HTTPException:
+            continue
+        out.append(c)
+    return out
 
 
 @app.post("/api/collections", dependencies=NO_TESTER)
@@ -698,8 +744,9 @@ def create_collection(body: NewCollection, _admin: auth.User = Depends(auth.requ
 
 
 @app.get("/api/collections/{cid}", dependencies=NO_TESTER)
-def get_collection(cid: str):
+def get_collection(cid: str, current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """One collection: its runs' session ids and, once a batch has run, its test summary and report."""
+    _collection_for(cid, current_user)
     try:
         return collection.get(cid)
     except KeyError as e:
@@ -707,9 +754,10 @@ def get_collection(cid: str):
 
 
 @app.get("/api/collections/{cid}/evaluation", dependencies=NO_TESTER)
-def evaluate_collection(cid: str):
+def evaluate_collection(cid: str, current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """The evaluation of every run (child session) of a collection, plus the mean across runs.
     Reads cached scores only: no model call. Whichever session was open stays open."""
+    _collection_for(cid, current_user)
     _not_while_running()
     try:
         return collection.evaluations(cid)
@@ -718,8 +766,10 @@ def evaluate_collection(cid: str):
 
 
 @app.get("/api/collections/{cid}/reviews", dependencies=NO_TESTER)
-def collection_reviews(cid: str, unique: bool = False):
+def collection_reviews(cid: str, unique: bool = False,
+                       current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """Submitted manual reviews of every run of a collection, per video; identical calls merged."""
+    _collection_for(cid, current_user)
     _not_while_running()
     try:
         return collection.reviews(cid, unique)
@@ -883,18 +933,21 @@ def admin_trash_purge(eid: str, body: TrashPurge, admin: auth.User = Depends(aut
         raise HTTPException(404, f"unknown trash entry {eid!r}") from e
 
 
-@app.get("/api/session", dependencies=NO_TESTER)
+@app.get("/api/session", dependencies=OPEN_SESSION)
 def get_session():
     """The open session's memory (name, timestamps, form rows), or null."""
     return dataset.current_session()
 
 
-@app.api_route("/api/session", methods=["PUT", "POST"], dependencies=NO_TESTER)
-def save_session(body: DatasetForm):
-    """Autosave the form. Opens a new session when none is open. POST is for sendBeacon on page close."""
+@app.api_route("/api/session", methods=["PUT", "POST"], dependencies=OPEN_SESSION)
+def save_session(body: DatasetForm, current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
+    """Autosave the form. Opens a new session, owned by the logged-in user, when none is open. POST is for sendBeacon
+    on page close. An open session never changes owner here."""
+    owner_id = None
     if dataset.current_session() is None:
         _not_while_running()
-    return dataset.save_draft(body.tables, body.name)
+        owner_id = current_user.id if current_user else None
+    return dataset.save_draft(body.tables, body.name, owner_id=owner_id)
 
 
 @app.post("/api/sessions/{session_id}/copy", dependencies=NO_TESTER)
@@ -1010,7 +1063,9 @@ def list_session_review_links(
     return links
 
 
-def _get_tester_session(token: str) -> dict:
+def _get_tester_session(token: str) -> tuple[dict, dict]:
+    """(the link's payload, the folders of its session). The session is read pinned, never opened: a reviewer's visit
+    must not switch the session other users are working in."""
     try:
         payload = auth.decode_review_token(token)
     except Exception as e:
@@ -1021,69 +1076,73 @@ def _get_tester_session(token: str) -> dict:
     if not sess_folder.is_dir() or not (sess_folder / "session.json").is_file():
         raise HTTPException(404, f"Session {session_id} not found")
 
-    if config.DATASET_ID != session_id:
-        dataset.open_session(session_id)
-    return payload
+    return payload, config.session_paths(session_id)
 
 
 @app.get("/api/blind-review/{token}/videos")
 def get_blind_review_videos(token: str):
     """Public / Tester: List videos for blind manual review without any AI scoring outputs."""
-    token_data = _get_tester_session(token)
+    token_data, paths = _get_tester_session(token)
     rev_name = token_data.get("name") or "guest_tester"
-    decided = {d["video_id"] for d in evaluate.read_decisions() if d.get("reviewer") == rev_name}
-    out = []
-    for vid, row in ingest.load_inputs()[0].items():
-        out.append({
-            "video_id": vid,
-            "brand": row.get("brand"),
-            "creator": row.get("handle"),
-            "caption": row.get("caption"),
-            "decided": vid in decided,
-            "hours_since_post": pipeline.num(row.get("hours_since_post")),
-            "duration_s": pipeline.num(row.get("duration_s")),
-        })
+    with config.pinned(paths):
+        decided = {d["video_id"] for d in evaluate.read_decisions() if d.get("reviewer") == rev_name}
+        out = [{"video_id": vid, "brand": row.get("brand"), "creator": row.get("handle"), "caption": row.get("caption"),
+                "decided": vid in decided, "hours_since_post": pipeline.num(row.get("hours_since_post")),
+                "duration_s": pipeline.num(row.get("duration_s"))}
+               for vid, row in ingest.load_inputs()[0].items()]
     return {"session_id": token_data.get("session_id"), "reviewer": rev_name, "videos": out}
 
 
 @app.get("/api/blind-review/{token}/videos/{video_id}/card")
 def get_blind_review_card(token: str, video_id: str):
     """Public / Tester: View video review card stripped of all AI outputs."""
-    _get_tester_session(token)
-    _check(video_id)
-    return pipeline.blind_card(video_id)
+    _, paths = _get_tester_session(token)
+    with config.pinned(paths):
+        _check(video_id)
+        c = pipeline.blind_card(video_id)
+    return _scoped_media(c, f"/api/blind-review/{token}")
+
+
+@app.get("/api/blind-review/{token}/videos/{video_id}/clip")
+def blind_clip(token: str, video_id: str):
+    return _clip_of(_get_tester_session(token)[1], video_id)
+
+
+@app.get("/api/blind-review/{token}/videos/{video_id}/captions.vtt")
+def blind_captions(token: str, video_id: str):
+    return _captions_of(_get_tester_session(token)[1], video_id)
+
+
+@app.get("/api/blind-review/{token}/artifacts/{video_id}/frames/{file}")
+def blind_frame(token: str, video_id: str, file: str):
+    return _frame_of(_get_tester_session(token)[1], video_id, file)
 
 
 @app.post("/api/blind-review/{token}/videos/{video_id}/decision")
 def submit_blind_decision(token: str, video_id: str, body: BlindDecision):
     """Public / Tester: Submit independent human decision without exposure to AI results."""
-    token_data = _get_tester_session(token)
-    _check(video_id)
-
-    if body.note:
-        from . import guard
-        if guard.scan(body.note):
-            raise HTTPException(422, "Review note contains blocked injection patterns")
-
-    s = pipeline.load_run(video_id, pipeline.active_stage()) or {}   # a mixed run: from the provider that scored it
-    record = {
-        "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "video_id": video_id,
-        "reviewer": token_data.get("name") or "guest_tester",
-        "action": body.verdict.lower(),
-        "human_verdict": body.verdict,
-        "ai_verdict": s.get("verdict"),
-        "ai_model_verdict": s.get("model_verdict"),
-        "ai_score": s.get("score"),
-        "ai_prompt": s.get("prompt_id"),
-        "agrees_with_ai": body.verdict == s.get("verdict") if s.get("verdict") else None,
-        "note": body.note.strip(),
-        "mode": "blind_card",
-        "elapsed_ms": body.elapsed_ms,
-    }
-    with config.DECISIONS_LOG.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(record, ensure_ascii=False) + "\n")
-
+    token_data, paths = _get_tester_session(token)
+    _scan_notes(body.note)
+    with config.pinned(paths):
+        _check(video_id)
+        s = pipeline.load_run(video_id, pipeline.active_stage()) or {}   # a mixed run: from the provider that scored it
+        record = {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "video_id": video_id,
+            "reviewer": token_data.get("name") or "guest_tester",
+            "action": body.verdict.lower(),
+            "human_verdict": body.verdict,
+            "ai_verdict": s.get("verdict"),
+            "ai_model_verdict": s.get("model_verdict"),
+            "ai_score": s.get("score"),
+            "ai_prompt": s.get("prompt_id"),
+            "agrees_with_ai": body.verdict == s.get("verdict") if s.get("verdict") else None,
+            "note": body.note.strip(),
+            "mode": "blind_card",
+            "elapsed_ms": body.elapsed_ms,
+        }
+        with config.DECISIONS_LOG.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
     return {"status": "ok", "video_id": video_id, "verdict": body.verdict, "reviewer": record["reviewer"]}
 
 
@@ -1132,7 +1191,7 @@ def _gt(call):
         raise HTTPException(404, str(e)) from e
 
 
-@app.get("/api/ground-truth", dependencies=NO_TESTER)
+@app.get("/api/ground-truth", dependencies=OPEN_SESSION)
 def get_ground_truth():
     """The open campaign's real results per video: draft, or locked with its SHA-256."""
     return _gt(dataset.ground_truth)
@@ -1150,25 +1209,25 @@ def lock_ground_truth(body: GroundTruthRows, _user: auth.User = Depends(auth.req
     return _gt(lambda: dataset.lock_ground_truth(body.rows))
 
 
-@app.get("/api/manual-review", dependencies=NO_TESTER)
+@app.get("/api/manual-review", dependencies=OPEN_SESSION)
 def get_manual_review(reviewer: str):
     """One reviewer's blind sheet: each video's videos.csv signals (no AI output) and their decisions."""
     return _gt(lambda: dataset.manual_review(reviewer))
 
 
-@app.get("/api/reviews", dependencies=NO_TESTER)
+@app.get("/api/reviews", dependencies=OPEN_SESSION)
 def get_reviews():
     """Every reviewer of the open campaign, with their submitted decisions per video."""
     return _gt(dataset.reviews)
 
 
-@app.delete("/api/manual-review", dependencies=NO_TESTER)
+@app.delete("/api/manual-review", dependencies=OPEN_SESSION)
 def delete_manual_review(reviewer: str):
     """Delete one reviewer's sheet (draft or submitted); manual_review.csv is rewritten without it."""
     return _gt(lambda: dataset.delete_manual_review(reviewer))
 
 
-@app.put("/api/manual-review", dependencies=NO_TESTER)
+@app.put("/api/manual-review", dependencies=OPEN_SESSION)
 def save_manual_review(body: ManualReviewRows,
                        current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """Autosave the reviewer's draft. Refused (409) once submitted. The sheet records the logged-in user's id + role."""
@@ -1176,7 +1235,7 @@ def save_manual_review(body: ManualReviewRows,
         return _gt(lambda: dataset.save_manual_review_draft(body.reviewer, body.rows, by=_by(current_user)))
 
 
-@app.post("/api/manual-review/submit", dependencies=NO_TESTER)
+@app.post("/api/manual-review/submit", dependencies=OPEN_SESSION)
 def submit_manual_review(body: ManualReviewRows,
                          current_user: Optional[auth.User] = Depends(auth.get_current_user_optional)):
     """Freeze the reviewer's sheet and rewrite manual_review.csv. Evaluation compares it with the AI.
@@ -1194,7 +1253,7 @@ def upload_answer_keys(files: list[UploadFile] = File(...), _user: auth.User = D
         raise HTTPException(422, str(e)) from e
 
 
-@app.post("/api/videos/{video_id}/clip", dependencies=NO_TESTER)
+@app.post("/api/videos/{video_id}/clip", dependencies=OPEN_SESSION)
 def upload_clip(video_id: str, file: UploadFile = File(...)):
     """Upload the video file itself, instead of giving a URL. Re-scores the video on the next run."""
     _check(video_id)
@@ -1217,7 +1276,7 @@ def upload_video_file(file: UploadFile = File(...)):
         raise HTTPException(422, f"{file.filename}: {e}") from e
 
 
-@app.put("/api/videos/{video_id}/url", dependencies=NO_TESTER)
+@app.put("/api/videos/{video_id}/url", dependencies=OPEN_SESSION)
 def set_url(video_id: str, body: VideoUrl):
     """The URL this video is downloaded from when the pipeline runs."""
     _set_url(video_id, body.url)
@@ -1287,12 +1346,17 @@ def pipeline_status(current_user: Optional[auth.User] = Depends(auth.get_current
     "bulk" (an admin bulk job, kind "bulk"): {job_id, mode, prompt_id, provider, model, status, runs_total, runs_done,
     current_session, current_target, cancel_requested, stop_error, sessions: {sid: {status, videos, done, errors, error,
     target_session, created_child, run_n, answers_path}}}; non-admins get only {job_id, mode, status, runs_total,
-    runs_done} (no other sessions' ids)."""
+    runs_done} (no other sessions' ids). A brand gets no per-video states of another brand's job."""
     snap = jobs.snapshot()
     b = snap.get("bulk")
     if b and (current_user is None or current_user.role != auth.Role.ADMIN):
         snap["bulk"] = {k: b[k] for k in ("job_id", "mode", "status", "runs_total", "runs_done")}
         snap["videos"], snap["session_id"] = {}, None
+    elif snap.get("session_id"):
+        try:
+            _check_session_access(snap["session_id"], current_user)
+        except HTTPException:
+            snap["videos"] = {}                      # another brand's verdicts and errors; the progress counts stay
     return snap
 
 
@@ -1728,7 +1792,7 @@ def get_card(video_id: str, prompt: Optional[str] = None,
     return pipeline.card(video_id, prompt)
 
 
-@app.get("/api/videos/{video_id}/summary", response_class=PlainTextResponse, dependencies=NO_TESTER)
+@app.get("/api/videos/{video_id}/summary", response_class=PlainTextResponse, dependencies=OPEN_SESSION)
 def get_summary(video_id: str, multimodal: bool = True):
     """Step 4 - the flatten() text: 6 sections, or 7 with CONTENT FEATURES."""
     _check(video_id)
@@ -1755,7 +1819,7 @@ def _check_campaign(campaign_id):
         raise HTTPException(404, f"unknown campaign_id {campaign_id!r}")
 
 
-@app.get("/api/campaigns", dependencies=NO_TESTER)
+@app.get("/api/campaigns", dependencies=OPEN_SESSION)
 def list_campaigns(prompt_id: Optional[str] = None):
     """Step 10 - campaigns, how many of their videos are scored, and their recap if generated."""
     out = {}
@@ -1779,7 +1843,7 @@ def list_campaigns(prompt_id: Optional[str] = None):
     return list(out.values())
 
 
-@app.post("/api/campaigns/{campaign_id}/recap", dependencies=NO_TESTER)
+@app.post("/api/campaigns/{campaign_id}/recap", dependencies=OPEN_SESSION)
 def make_recap(campaign_id: str, force: bool = False, language: Optional[Literal["en", "es"]] = None,
                prompt_id: Optional[str] = None):
     """Step 10 - build the ~45 s recap video for a campaign (script, voice, overlays, captions).
@@ -1795,7 +1859,7 @@ def make_recap(campaign_id: str, force: bool = False, language: Optional[Literal
     return _recap_payload(campaign_id, meta.get("language"))
 
 
-@app.get("/api/campaigns/{campaign_id}/recap", dependencies=NO_TESTER)
+@app.get("/api/campaigns/{campaign_id}/recap", dependencies=OPEN_SESSION)
 def get_recap(campaign_id: str, language: Optional[Literal["en", "es"]] = None):
     """The campaign's recap in `language`, or without it the first one made (Spanish first)."""
     _check_campaign(campaign_id)
@@ -1861,7 +1925,7 @@ def _decide(video_id: str, body: Decision, current_user: Optional[auth.User]):
     return record
 
 
-@app.get("/api/decisions", dependencies=NO_TESTER)
+@app.get("/api/decisions", dependencies=OPEN_SESSION)
 def decisions():
     return evaluate.read_decisions()
 
@@ -1872,7 +1936,7 @@ def get_thresholds():
     return dataset.get_thresholds()
 
 
-@app.put("/api/thresholds", dependencies=NO_TESTER)
+@app.put("/api/thresholds", dependencies=OPEN_SESSION)
 def put_thresholds(body: dict):
     """Change the rule guard thresholds; cached P5/P6 verdicts follow at once, no model call."""
     try:
