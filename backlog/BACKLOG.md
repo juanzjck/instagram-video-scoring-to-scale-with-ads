@@ -1,6 +1,6 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-12-17T04:37:54.689697+00:00*
+*Last updated: 2026-12-17T04:42:51.508801+00:00*
 
 ## Summary
 
@@ -43,7 +43,7 @@
 | **CHORE-003** | chore | P2 | Cutover: password document on the Desktop, then remove uploads/ from the Mac | `in_sprint` | sprint-13 | 4 criteria |
 | **SEC-002** | security | P1 | Deleted or demoted users keep access until their token expires | `ready_for_sprint` | - | 2 criteria |
 | **SEC-003** | security | P1 | GET /api/auth/users lists every account without login | `ready_for_sprint` | - | 1 criteria |
-| **PERF-001** | perf | P1 | Slow runs list and evaluations: session.json re-read ~41,000 times, results not persisted | `ready_for_sprint` | - | 3 criteria |
+| **PERF-001** | perf | P1 | Slow runs list and evaluations: session.json re-read ~41,000 times, results not persisted | `completed` | - | 3 criteria |
 
 ## Ticket Details
 
@@ -1240,7 +1240,7 @@
 ### PERF-001: Slow runs list and evaluations: session.json re-read ~41,000 times, results not persisted
 - **Type:** perf
 - **Priority:** P1
-- **Status:** `ready_for_sprint`
+- **Status:** `completed`
 - **Sprint:** Unassigned
 - **Description:** GET /api/admin/evaluations takes about 17 s on the first call after a start (405 sessions) and 1.9 s when cached in memory. GET /api/collections/{cid}/evaluation takes 2.2-3.8 s on every call for 100 runs.
 - **Affected:** app/config.py, app/jobs.py, app/collection.py, app/store.py
