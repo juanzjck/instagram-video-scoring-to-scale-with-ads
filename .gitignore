@@ -41,3 +41,6 @@ logs/
 
 # local run backups
 backups/
+
+# user accounts with password hashes: local only
+data/users.json
