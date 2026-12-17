@@ -1,0 +1,25 @@
+collection_id,collection_name,evaluated_prompt,model,prompt,modality,stage,target,runs,mean_accuracy_pct,min_accuracy_pct,max_accuracy_pct,mean_recall_pct
+col-20261114-183338-925667,Test 1 - XTB campaign,P6,claude-opus-5-5,P5,text-only,model verdict,expected_verdict,100,62.9,50.0,80.0,67.0
+col-20261114-183338-925667,Test 1 - XTB campaign,P6,claude-opus-5-5,P5,text-only,model verdict,cac_outcome,100,62.9,50.0,80.0,67.0
+col-20261114-183338-925667,Test 1 - XTB campaign,P6,claude-opus-5-5,P5,text-only,after rule guard,expected_verdict,100,62.9,50.0,80.0,67.0
+col-20261114-183338-925667,Test 1 - XTB campaign,P6,claude-opus-5-5,P5,text-only,after rule guard,cac_outcome,100,62.9,50.0,80.0,67.0
+col-20261114-183338-925667,Test 1 - XTB campaign,P6,claude-opus-5-5,P6,multimodal,model verdict,expected_verdict,100,68.3,50.0,90.0,24.0
+col-20261114-183338-925667,Test 1 - XTB campaign,P6,claude-opus-5-5,P6,multimodal,model verdict,cac_outcome,100,68.3,50.0,90.0,24.0
+col-20261114-183338-925667,Test 1 - XTB campaign,P6,claude-opus-5-5,P6,multimodal,after rule guard,expected_verdict,100,68.3,50.0,90.0,24.0
+col-20261114-183338-925667,Test 1 - XTB campaign,P6,claude-opus-5-5,P6,multimodal,after rule guard,cac_outcome,100,68.3,50.0,90.0,24.0
+col-20261119-180338-923160,XTB · 1 (copy) · P6.2 x100,P6.2,claude-opus-5-5,P5,text-only,model verdict,expected_verdict,100,63.5,50.0,80.0,66.4
+col-20261119-180338-923160,XTB · 1 (copy) · P6.2 x100,P6.2,claude-opus-5-5,P5,text-only,model verdict,cac_outcome,100,63.5,50.0,80.0,66.4
+col-20261119-180338-923160,XTB · 1 (copy) · P6.2 x100,P6.2,claude-opus-5-5,P5,text-only,after rule guard,expected_verdict,100,63.5,50.0,80.0,66.4
+col-20261119-180338-923160,XTB · 1 (copy) · P6.2 x100,P6.2,claude-opus-5-5,P5,text-only,after rule guard,cac_outcome,100,63.5,50.0,80.0,66.4
+col-20261119-180338-923160,XTB · 1 (copy) · P6.2 x100,P6.2,claude-opus-5-5,P6.2,multimodal,model verdict,expected_verdict,100,81.2,70.0,90.0,42.7
+col-20261119-180338-923160,XTB · 1 (copy) · P6.2 x100,P6.2,claude-opus-5-5,P6.2,multimodal,model verdict,cac_outcome,100,81.2,70.0,90.0,42.7
+col-20261119-180338-923160,XTB · 1 (copy) · P6.2 x100,P6.2,claude-opus-5-5,P6.2,multimodal,after rule guard,expected_verdict,100,81.2,70.0,90.0,42.7
+col-20261119-180338-923160,XTB · 1 (copy) · P6.2 x100,P6.2,claude-opus-5-5,P6.2,multimodal,after rule guard,cac_outcome,100,81.2,70.0,90.0,42.7
+col-20261121-151432-747476,XTB · 1 (copy) · P6.4 x100,P6.4,claude-opus-5-5,P5,text-only,model verdict,expected_verdict,100,63.3,50.0,80.0,67.0
+col-20261121-151432-747476,XTB · 1 (copy) · P6.4 x100,P6.4,claude-opus-5-5,P5,text-only,model verdict,cac_outcome,100,63.3,50.0,80.0,67.0
+col-20261121-151432-747476,XTB · 1 (copy) · P6.4 x100,P6.4,claude-opus-5-5,P5,text-only,after rule guard,expected_verdict,100,63.3,50.0,80.0,67.0
+col-20261121-151432-747476,XTB · 1 (copy) · P6.4 x100,P6.4,claude-opus-5-5,P5,text-only,after rule guard,cac_outcome,100,63.3,50.0,80.0,67.0
+col-20261121-151432-747476,XTB · 1 (copy) · P6.4 x100,P6.4,claude-opus-5-5,P6.4,multimodal,model verdict,expected_verdict,100,94.0,90.0,100.0,80.0
+col-20261121-151432-747476,XTB · 1 (copy) · P6.4 x100,P6.4,claude-opus-5-5,P6.4,multimodal,model verdict,cac_outcome,100,94.0,90.0,100.0,80.0
+col-20261121-151432-747476,XTB · 1 (copy) · P6.4 x100,P6.4,claude-opus-5-5,P6.4,multimodal,after rule guard,expected_verdict,100,94.0,90.0,100.0,80.0
+col-20261121-151432-747476,XTB · 1 (copy) · P6.4 x100,P6.4,claude-opus-5-5,P6.4,multimodal,after rule guard,cac_outcome,100,94.0,90.0,100.0,80.0

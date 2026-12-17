@@ -1,0 +1,5 @@
+prompt_version,model,sessions,sessions_with_p5,p5_false_scale_total,p6_family_false_scale_total,beats_p5_sessions,beats_p5_pct
+P6,claude-opus-5-5,100,100,272,89,84,84.0
+P6.2,claude-opus-5-5,101,100,264,17,100,99.0
+P6.4,claude-opus-5-5,100,100,268,0,100,100.0
+P6.4,claude-sonnet-4-6,1,0,,1,0,0.0
