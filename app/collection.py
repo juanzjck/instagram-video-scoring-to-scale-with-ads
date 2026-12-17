@@ -211,10 +211,17 @@ def evaluations(cid):
     rec = _read(cid)
     runs = []
     with _eval_lock:
-        before = config.DATASET_ID
+        before, switched = config.DATASET_ID, False
         try:
             for child in _children_present(rec):
+                key = (str(config.UPLOADS.resolve()), "collection_run", child)
+                sig = jobs.session_sig(config.UPLOADS / child)
+                row = jobs._cache_get(key, sig)
+                if row is not None:                             # nothing it depends on changed: no need to open the run
+                    runs.append(row)
+                    continue
                 row = {"id": child, "name": None, "index": None, "llm": {}}
+                switched = True
                 try:
                     s = dataset._load_session(config.UPLOADS / child)
                     row.update(name=s.get("name"), index=(s.get("collection") or {}).get("index"),
@@ -229,13 +236,15 @@ def evaluations(cid):
                                run=dict(info or {}, prompt_id=pid) if info or pid else None,
                                verdict_accuracy={(pid + k[2:] if k.startswith("P6") else k): v    # "P6.2 multimodal, ..."
                                                  for k, v in e["verdict_accuracy"].items()})
+                    jobs._cache_put(key, sig, row)
                 except Exception as ex:                         # one bad run must not hide the rest
                     row.update(scored=None, videos=None, verdict_accuracy=None, run=None, mixed=None, providers=None,
                                error=f"{type(ex).__name__}: {ex}")
                 runs.append(row)
         finally:
             try:
-                dataset._activate(before)
+                if switched:
+                    dataset._activate(before)
             except ValueError:                                  # the session was deleted meanwhile
                 dataset._activate(None)
     runs.sort(key=lambda r: r["index"] or 0)

@@ -1,5 +1,6 @@
 """Paths, environment and the thresholds the rule guard enforces."""
 
+import copy
 import json
 import os
 import re
@@ -209,14 +210,27 @@ MIN_REACH = 1000        # below this, rate metrics are not reliable
 DEFAULT_THRESHOLDS = {"min_hours": MIN_HOURS, "min_reach": MIN_REACH}
 
 
+_session_memo = {}      # session.json path -> (stat signature, parsed): an evaluation asks for it ~100 times per session
+
+
 def _session_value(key):
     """One key of the open session's session.json, or None."""
     data = _cur("DATA")
     p = data / "session.json" if data is not None else None
-    if p is None or not p.exists():
+    if p is None:
         return None
     try:
-        return json.loads(p.read_text(encoding="utf-8")).get(key)
+        st = p.stat()
+        sig = (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+        hit = _session_memo.get(str(p))
+        if hit is None or hit[0] != sig:
+            hit = (sig, json.loads(p.read_text(encoding="utf-8")))
+            if len(_session_memo) >= 64:
+                _session_memo.clear()
+            _session_memo[str(p)] = hit
+        return copy.deepcopy(hit[1].get(key))        # callers never share the remembered object
+    except FileNotFoundError:
+        return None
     except ValueError:
         return None
 

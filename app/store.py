@@ -290,6 +290,8 @@ create table if not exists documents (
 create table if not exists log_entries (
   path text not null references files on delete cascade, line_no integer not null, session_id text, ts text, data jsonb,
   primary key (path, line_no));
+-- derived, safe to empty: evaluation results keyed by a signature of everything they were computed from (app/jobs.py)
+create table if not exists eval_cache (key text primary key, sig text not null, entry text not null);
 create or replace view sessions as
   select f.session_id, d.data->>'name' as name, d.data->>'owner_id' as owner_id, d.data->>'created_at' as created_at,
          d.data->>'updated_at' as updated_at, d.data#>>'{run,n}' as run_n, d.data#>>'{run,status}' as run_status,
@@ -1116,6 +1118,18 @@ def health():
     return (200 if ok else 503), {
         "status": "ok" if ok else "error", "db": "ok" if db else "down", "s3": "ok" if s3 else "down",
         "pending": len(s.pending) + len(s.blocked) if s else 0, "last_error": s.last_error if s else "sync not running"}
+
+
+def eval_cache_load():
+    """Every saved evaluation result as (key, signature, JSON text)."""
+    with backend()._tx() as c:
+        return c.execute("select key, sig, entry from eval_cache").fetchall()
+
+
+def eval_cache_put(key, sig, entry):
+    with backend()._tx() as c:
+        c.execute("insert into eval_cache values (%s, %s, %s) on conflict (key) do update "
+                  "set sig = excluded.sig, entry = excluded.entry", (key, sig, entry))
 
 
 def load_users():

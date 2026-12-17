@@ -1,6 +1,6 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-12-17T04:23:41.587240+00:00*
+*Last updated: 2026-12-17T04:42:51.508801+00:00*
 
 ## Summary
 
@@ -43,6 +43,7 @@
 | **CHORE-003** | chore | P2 | Cutover: password document on the Desktop, then remove uploads/ from the Mac | `in_sprint` | sprint-13 | 4 criteria |
 | **SEC-002** | security | P1 | Deleted or demoted users keep access until their token expires | `ready_for_sprint` | - | 2 criteria |
 | **SEC-003** | security | P1 | GET /api/auth/users lists every account without login | `ready_for_sprint` | - | 1 criteria |
+| **PERF-001** | perf | P1 | Slow runs list and evaluations: session.json re-read ~41,000 times, results not persisted | `completed` | - | 3 criteria |
 
 ## Ticket Details
 
@@ -1233,5 +1234,30 @@
 
 #### Test Plan
 - Regression test for no token and brand token
+
+---
+
+### PERF-001: Slow runs list and evaluations: session.json re-read ~41,000 times, results not persisted
+- **Type:** perf
+- **Priority:** P1
+- **Status:** `completed`
+- **Sprint:** Unassigned
+- **Description:** GET /api/admin/evaluations takes about 17 s on the first call after a start (405 sessions) and 1.9 s when cached in memory. GET /api/collections/{cid}/evaluation takes 2.2-3.8 s on every call for 100 runs.
+- **Affected:** app/config.py, app/jobs.py, app/collection.py, app/store.py
+
+#### Deliberation Summary
+- **Dev 1 (Architecture & Strategy):** config._session_value parses session.json on every call; per-session results live only in process memory. Cache the parsed file by stat signature and persist the per-session results.
+- **Dev 2 (Invariants & Edge Cases):** Numbers must stay identical. The cache key must change with every input: scores, features, CSVs, ground truth, reviews, decisions, prompt library, session.json and the code itself.
+- **QA (Testability & Acceptance):** Compare old and new output for every session and collection; change each input and check that the result refreshes.
+- **Agreed Technical Strategy:** 1) memoise session.json by stat signature; 2) persist evaluation results and reuse them in both pages.
+
+#### Acceptance Criteria
+- [ ] Output identical to the old code for all sessions and collections
+- [ ] Evaluations load in about 2 s after a restart when nothing changed
+- [ ] A changed input is never served from the cache
+
+#### Test Plan
+- Offline tests for invalidation per input
+- Before/after comparison on the real data (read only)
 
 ---

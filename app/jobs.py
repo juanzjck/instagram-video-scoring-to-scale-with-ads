@@ -14,17 +14,22 @@ are redone) after a cancel, a provider error or a server restart."""
 
 import copy
 import csv
+import hashlib
 import json
+import logging
 import math
+import os
 import threading
 import time
 import uuid
 from datetime import datetime, timezone
+from functools import lru_cache
 
-from . import config, evaluate, ingest, llm, pipeline
+from . import config, evaluate, ingest, llm, pipeline, store
 from . import prompt_versions as pv
 from . import score_only as so
 
+log = logging.getLogger("partgram.jobs")
 _lock = threading.Lock()
 _state = {"running": False, "total": 0, "done": 0, "videos": {}, "kind": "pipeline", "prompt_id": None,
           "iteration": None, "session_id": None, "started_at": None, "finished_at": None, "elapsed_s": None,
@@ -1255,14 +1260,17 @@ def evaluate_bulk_job(job_id):
 # ---------------------------------------------------------------- read-only all-runs evaluation aggregator (FEAT-021)
 
 _eval_cache_lock = threading.Lock()
-_eval_cache = {}          # (uploads_root_str, kind, *ids) -> {"sig": tuple, "entry": (run_row, raw_human)}
+_eval_cache = {}          # (uploads_root_str, kind, *ids) -> {"sig": str, "entry": (run_row, raw_human)}
+_eval_saved_loaded = False
 _EVAL_CACHE_MAX = 5000
 
 
 def clear_evaluations_cache():
-    """Clear the in-memory all-runs evaluation summary cache."""
+    """Forget the evaluation results held in memory; saved ones are read again (their signature decides)."""
+    global _eval_saved_loaded
     with _eval_cache_lock:
         _eval_cache.clear()
+        _eval_saved_loaded = False
 
 
 def _stat_sig(path):
@@ -1555,7 +1563,24 @@ def _aggregate_eval_rows(run_entries):
     }
 
 
+def _cache_load_saved():
+    """Once per process: the results saved in Postgres (Docker stack). Without a database the cache is memory only."""
+    global _eval_saved_loaded
+    with _eval_cache_lock:
+        if _eval_saved_loaded:
+            return
+        _eval_saved_loaded = True
+        if not store.enabled():
+            return
+        try:
+            for key, sig, entry in store.eval_cache_load():
+                _eval_cache.setdefault(tuple(json.loads(key)), {"sig": sig, "entry": json.loads(entry)})
+        except Exception as e:                               # only a cache: compute instead
+            log.warning("saved evaluations not loaded (%s)", type(e).__name__)
+
+
 def _cache_get(key, sig):
+    _cache_load_saved()
     with _eval_cache_lock:
         hit = _eval_cache.get(key)
         if hit is not None and hit["sig"] == sig:
@@ -1568,27 +1593,44 @@ def _cache_put(key, sig, entry):
         if len(_eval_cache) >= _EVAL_CACHE_MAX and key not in _eval_cache:
             _eval_cache.pop(next(iter(_eval_cache)), None)
         _eval_cache[key] = {"sig": sig, "entry": copy.deepcopy(entry)}
+    if store.enabled():
+        try:
+            store.eval_cache_put(json.dumps(key), sig, json.dumps(entry, ensure_ascii=False))
+        except Exception as e:
+            log.warning("evaluation not saved (%s)", type(e).__name__)
 
 
-def _full_run_sig(folder, col_file):
-    runs_dir = folder / "runs"
-    run_files = []
-    if runs_dir.is_dir():
-        for pattern in ("*/timing.json", "*/score_p*.json", "*/llm/*/score_p*.json"):
-            for p in runs_dir.glob(pattern):
-                run_files.append(_stat_sig(p))
-        run_files.sort()
-    return (
-        _stat_sig(folder / "session.json"),
-        _stat_sig(folder / "campaigns.csv"),
-        _stat_sig(folder / "videos.csv"),
-        _stat_sig(folder / "ground_truth.csv"),
-        _stat_sig(folder / "ground_truth_media.csv"),
-        _stat_sig(folder / "manual_review.csv"),
-        _stat_sig(col_file) if col_file is not None else None,
-        _prompt_lib_sig(),
-        tuple(run_files),
-    )
+@lru_cache(maxsize=1)
+def _code_sig():
+    """Changes with the app's code, so a result computed by older code is never reused."""
+    h = hashlib.sha256()
+    for p in sorted((config.ROOT / "app").glob("*.py")):
+        h.update(p.name.encode() + p.read_bytes())
+    return h.hexdigest()
+
+
+def session_sig(folder, *more):
+    """Signature of everything an evaluation of this session can depend on: every file in its folder except the
+    extracted frames (name, size, and mtime for data files), the files in `more`, the prompt library, the default
+    model and the app's code. Media mtimes are left out: a restore changes them (app/store.py)."""
+    found, todo = [], [str(folder)]
+    while todo:
+        try:
+            with os.scandir(todo.pop()) as it:
+                for e in it:
+                    if e.is_dir(follow_symlinks=False):
+                        if e.name != "frames":
+                            todo.append(e.path)
+                    elif not e.name.endswith(".tmp"):
+                        st = e.stat()
+                        media = e.name.endswith((".mp4", ".wav", ".jpg", ".png"))
+                        found.append((e.path, st.st_size, None if media else st.st_mtime_ns))
+        except FileNotFoundError:                            # changed while listing: the next call sees the new state
+            continue
+    found.sort(key=lambda x: x[0])
+    parts = (found, [_stat_sig(p) if p is not None else None for p in more], _prompt_lib_sig(),
+             config.default_llm(), _code_sig())
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
 def _eval_full_session_entry(sid, live):
@@ -1606,6 +1648,14 @@ def _eval_full_session_entry(sid, live):
     if col_deleted:
         return None
 
+    is_live = bool(live["running"] and live.get("session_id") == sid)
+    cache_key = (str(config.UPLOADS.resolve()), "full", sid)
+    sig = session_sig(folder, col_file)
+    if not is_live:
+        cached = _cache_get(cache_key, sig)
+        if cached is not None:
+            return cached or None                            # []: looked at before, nothing to evaluate
+
     rec = sj.get("run") if isinstance(sj.get("run"), dict) else None
     if rec is None:
         runs_dir = folder / "runs"
@@ -1619,15 +1669,9 @@ def _eval_full_session_entry(sid, live):
         with config.pinned(so.session_paths(sid)):
             rec = runs_mod.infer()
         if rec is None:
+            if not is_live:
+                _cache_put(cache_key, sig, [])
             return None
-
-    is_live = bool(live["running"] and live.get("session_id") == sid)
-    cache_key = (str(config.UPLOADS.resolve()), "full", sid)
-    sig = _full_run_sig(folder, col_file)
-    if not is_live:
-        cached = _cache_get(cache_key, sig)
-        if cached is not None:
-            return cached
 
     ingest.load_inputs.cache_clear()
     camp = _campaign_info(sid, sj, col_meta)
@@ -1835,18 +1879,7 @@ def _eval_score_only_entry(job, job_file, sid, ent, live):
     is_live = bool(live["running"] and (live.get("bulk") or {}).get("job_id") == job_id)
     ans_path = so.answers_path(job_id, sid)
     cache_key = (str(config.UPLOADS.resolve()), "score_only", job_id, sid)
-    sig = (
-        _stat_sig(job_file),
-        _stat_sig(ans_path),
-        _stat_sig(folder / "session.json"),
-        _stat_sig(folder / "campaigns.csv"),
-        _stat_sig(folder / "videos.csv"),
-        _stat_sig(folder / "ground_truth.csv"),
-        _stat_sig(folder / "ground_truth_media.csv"),
-        _stat_sig(folder / "manual_review.csv"),
-        _stat_sig(col_file) if col_file is not None else None,
-        _prompt_lib_sig(),
-    )
+    sig = session_sig(folder, col_file, job_file, ans_path)
     if not is_live:
         cached = _cache_get(cache_key, sig)
         if cached is not None:
