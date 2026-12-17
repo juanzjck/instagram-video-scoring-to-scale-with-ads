@@ -771,3 +771,49 @@ const timedEval = {
 """)
     p = subprocess.run(["node", str(t), str(STATIC / "app.js")], capture_output=True, text=True)
     assert p.returncode == 0, p.stderr + p.stdout
+
+
+def test_collection_opens_on_its_own_finished_score_only_job(tmp_path):
+    """The answers of a score-only job live in the job: the dashboard loads them without a click."""
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    t = tmp_path / "t.js"
+    t.write_text(r"""
+const src = require('fs').readFileSync(process.argv[2], 'utf8');
+const cut = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b, i); if (i < 0 || j < 0) throw new Error(a); return src.slice(i, j); };
+const ok = (x, m) => { if (!x) { console.log('FAIL ' + m); process.exit(1); } };
+const els = { '#br-panel': {}, '#coll-msg': { textContent: '' }, '#coll-dashboard': { scrollIntoView() { scrolled++; } } };
+let scrolled = 0, painted = 0, calls = [], jobs = [], gate = null;
+const state = { sessionNames: {} }, $ = (s) => els[s] || null, isAdminUser = () => true;
+const collRefreshDashboard = () => { painted++; }, brForm = () => '', brPlanHtml = () => '', brJobsHtml = () => '', brModels = () => {}, brOpenJob = () => {};
+const brProviderOk = () => true, brDefaultModel = () => 'm', esc = String, updateJobBanner = () => {}, brPoll = () => {};
+const api = async (p) => { calls.push(p);
+  if (p === '/api/sessions') return [{ id: 's1' }, { id: 's2' }];
+  if (p === '/api/prompts') return { versions: [{ id: 'P6.4' }], baseline: 'P5', system_default: 'P6.4' };
+  if (p === '/api/llm') return { providers: [{ id: 'a' }], default: { provider: 'a' } };
+  if (p === '/api/bulk') return jobs;
+  if (p === '/api/pipeline/status') return { running: false };
+  if (gate) await gate;
+  return { job_id: p.split('/').pop(), status: 'done', aggregate: {} }; };
+eval(cut('function brJobOverlap', 'function brJobsHtml') + cut('async function renderBulkPanel', 'function brForm') + cut('async function brSelectBulkKpis', 'function collBulkDashboard')
+  + ';globalThis.F = { renderBulkPanel, brOwnJob, brSelectBulkKpis, collResetBulkKpis }');
+const job = (id, o = {}, s = {}) => ({ job_id: id, status: 'done', ...o, settings: { mode: 'score_only', session_ids: ['s1', 's2'], ...s } });
+const open = async (o = {}) => { calls = []; scrolled = painted = 0; state.br = null; state.coll = { cid: 'c', tab: 'dashboard', bulkJob: null, ...o }; await F.renderBulkPanel('c', ['s1', 's2']); return state.coll.bulkJob?.job_id; };
+(async () => {
+  jobs = [job('full', {}, { mode: 'full' }), job('partial', { status: 'partial' }), job('some', {}, { session_ids: ['s1'] }), job('more', {}, { session_ids: ['s1', 's2', 'x'] }), job('new'), job('old')];
+  ok(await open() === 'new' && painted === 1 && scrolled === 0 && els['#coll-msg'].textContent === '', 'newest finished exact score-only job, page not moved');
+  ok(await open({ bulkJob: { job_id: 'old' } }) === 'old' && !calls.includes('/api/bulk/new'), 'a chosen job stays');
+  ok(await open({ tab: 'reviews' }) === undefined, 'not on Reviews');
+  await open(); F.collResetBulkKpis();
+  ok(state.coll.bulkJob === null && state.coll.showRuns === true, 'back to the runs');
+  ok(await open({ showRuns: true }) === undefined, 'stays on the runs when asked');
+  await F.brSelectBulkKpis('old'); ok(state.coll.bulkJob.job_id === 'old' && scrolled === 1, 'a click still works');
+  let go; gate = new Promise((r) => { go = r; });
+  const p = open(); await new Promise((r) => setTimeout(r, 5)); const other = state.coll = { cid: 'd', tab: 'dashboard', bulkJob: null }; go(); await p; gate = null;
+  ok(other.bulkJob === null && painted === 0, 'another collection opened meanwhile is untouched');
+  jobs = jobs.slice(0, 4); ok(await open() === undefined, 'no exact finished job: the runs stay');
+  jobs = []; ok(await open() === undefined, 'no jobs');
+})().catch((e) => { console.error(e); process.exit(2); });
+""")
+    p = subprocess.run(["node", str(t), str(STATIC / "app.js")], capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr + p.stdout
