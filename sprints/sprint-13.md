@@ -1,22 +1,22 @@
 # Sprint Plan: sprint-13 - Local data migration: Postgres, mock S3 and Docker
 
-- **Status:** `planned`
+- **Status:** `in_progress`
 - **Sprint Goal:** Back up uploads/ encrypted on the external drive, run the app locally on Postgres and S3 through /run-local, verify every imported file, and remove the Mac originals only after the user confirms.
 - **Features:** CHORE-001, FEAT-024, FEAT-025, CHORE-002, SEC-001, CHORE-003
 - **Branch:** `sprint/sprint-13` (branched from `develop`, merges to `develop` only; never merge to `main`/`master`)
-- **Last Updated:** 2026-12-17T03:39:14.188702+00:00
+- **Last Updated:** 2026-12-17T04:12:32.658637+00:00
 
 ## Tasks Breakdown
 
 | Task ID | Feature | Title | Assigned Role | Status | Files |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **TASK-13-01** | CHORE-001 | Create and verify the encrypted archive | `senior-ai-system-developer` | `pending` | `scripts/backup_uploads.sh` |
-| **TASK-13-02** | FEAT-024 | Compose stack, image and secrets | `senior-ai-system-developer` | `pending` | `compose.yaml`, `Dockerfile`, `.dockerignore`, `app/recap.py`, `app/genmedia.py` |
-| **TASK-13-03** | SEC-001 | Random JWT secret, no public default in Docker | `senior-ai-system-developer` | `pending` | `app/auth.py`, `tests/test_jwt_secret_offline.py` |
-| **TASK-13-04** | FEAT-025 | Schema and storage module | `senior-ai-system-developer` | `pending` | `app/store.py`, `app/main.py`, `app/media.py`, `requirements.txt`, `tests/test_store_offline.py` |
-| **TASK-13-05** | FEAT-025 | Users in Postgres | `senior-ai-system-developer` | `pending` | `app/auth.py`, `tests/test_store_offline.py` |
-| **TASK-13-06** | CHORE-002 | Import and independent verify commands | `senior-ai-system-developer` | `pending` | `scripts/storage.py` |
-| **TASK-13-07** | FEAT-024 | /run-local command | `senior-ai-system-developer` | `pending` | `scripts/run-local.sh`, `.claude/commands/run-local.md`, `README.md`, `CLAUDE.md` |
+| **TASK-13-01** | CHORE-001 | Create and verify the encrypted archive | `senior-ai-system-developer` | `in_progress` | `scripts/backup_uploads.sh` |
+| **TASK-13-02** | FEAT-024 | Compose stack, image and secrets | `senior-ai-system-developer` | `dev_complete` | `compose.yaml`, `Dockerfile`, `.dockerignore`, `app/recap.py`, `app/genmedia.py` |
+| **TASK-13-03** | SEC-001 | Random JWT secret, no public default in Docker | `senior-ai-system-developer` | `dev_complete` | `app/auth.py`, `tests/test_jwt_secret_offline.py` |
+| **TASK-13-04** | FEAT-025 | Schema and storage module | `senior-ai-system-developer` | `dev_complete` | `app/store.py`, `app/main.py`, `app/media.py`, `requirements.txt`, `tests/test_store_offline.py` |
+| **TASK-13-05** | FEAT-025 | Users in Postgres | `senior-ai-system-developer` | `dev_complete` | `app/auth.py`, `tests/test_store_offline.py` |
+| **TASK-13-06** | CHORE-002 | Import and independent verify commands | `senior-ai-system-developer` | `dev_complete` | `scripts/storage.py` |
+| **TASK-13-07** | FEAT-024 | /run-local command | `senior-ai-system-developer` | `dev_complete` | `scripts/run-local.sh`, `.claude/commands/run-local.md`, `README.md`, `CLAUDE.md` |
 | **TASK-13-08** | CHORE-002 | QA: full suite and live smoke test | `qa` | `pending` | `tests/` |
 | **TASK-13-09** | CHORE-003 | Password document on the Desktop | `senior-ai-system-developer` | `pending` | - |
 | **TASK-13-10** | CHORE-003 | USER CONFIRMATION REQUIRED: remove uploads/ from the Mac | `senior-ai-system-developer` | `pending` | - |
@@ -24,7 +24,7 @@
 ## Task Details & Acceptance Criteria
 
 ### TASK-13-01: Create and verify the encrypted archive
-- **Status:** `pending`
+- **Status:** `in_progress`
 - **Description:** Hash manifest, AES-256 disk image on the external drive, read-only mount, full comparison.
 
 #### Acceptance Criteria
@@ -38,7 +38,7 @@
 ---
 
 ### TASK-13-02: Compose stack, image and secrets
-- **Status:** `pending`
+- **Status:** `dev_complete`
 - **Description:** Confirm an S3 image; Postgres, S3 and app services; generated secrets; Linux fonts and voice.
 
 #### Acceptance Criteria
@@ -52,7 +52,7 @@
 ---
 
 ### TASK-13-03: Random JWT secret, no public default in Docker
-- **Status:** `pending`
+- **Status:** `dev_complete`
 - **Description:** Generate the secret and fail fast when it is missing.
 
 #### Acceptance Criteria
@@ -64,7 +64,7 @@
 ---
 
 ### TASK-13-04: Schema and storage module
-- **Status:** `pending`
+- **Status:** `dev_complete`
 - **Description:** Tables, views, content-addressed objects, restore and change sync.
 
 #### Acceptance Criteria
@@ -77,7 +77,7 @@
 ---
 
 ### TASK-13-05: Users in Postgres
-- **Status:** `pending`
+- **Status:** `dev_complete`
 - **Description:** load_users / save_users use Postgres when configured; no seed fallback on failure.
 
 #### Acceptance Criteria
@@ -91,7 +91,7 @@
 ---
 
 ### TASK-13-06: Import and independent verify commands
-- **Status:** `pending`
+- **Status:** `dev_complete`
 - **Description:** Read-only import of uploads/ and users; verify reads back from both stores.
 
 #### Acceptance Criteria
@@ -105,7 +105,7 @@
 ---
 
 ### TASK-13-07: /run-local command
-- **Status:** `pending`
+- **Status:** `dev_complete`
 - **Description:** Start, first-run import, health wait, URL; matching stop command and docs.
 
 #### Acceptance Criteria

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-17T03:39:14.174716+00:00",
+  "updated_at": "2026-12-17T04:12:32.737552+00:00",
   "features": [
     {
       "id": "FEAT-001",
@@ -1387,6 +1387,44 @@
       "related": [
         "CHORE-001",
         "CHORE-002"
+      ]
+    },
+    {
+      "id": "SEC-002",
+      "type": "security",
+      "priority": "P1",
+      "title": "Deleted or demoted users keep access until their token expires",
+      "description": "get_current_user_optional falls back to the claims inside the token when the user no longer exists, so a deleted account keeps working until the token expires (7 days by default). Found during sprint-13; existing behaviour, not changed there.",
+      "status": "ready_for_sprint",
+      "created_at": "2026-12-17T04:12:32.736653+00:00",
+      "updated_at": "2026-12-17T04:12:32.736653+00:00",
+      "deliberation": {
+        "dev1_perspective": "Reject tokens whose user id is not in the user store.",
+        "dev2_perspective": "Tests and demo flows may rely on tokens for unknown users; review links use their own token type.",
+        "qa_perspective": "Delete a user, reuse the token: 401.",
+        "agreed_strategy": "Require an existing user for every normal access token."
+      },
+      "acceptance_criteria": [
+        "A deleted user's token gets 401 at once",
+        "Blind review links keep working"
+      ],
+      "test_plan": [
+        "Regression test: delete the user, then call an authenticated endpoint"
+      ],
+      "open_questions": [],
+      "sprint_id": null,
+      "bug": {
+        "severity": "high",
+        "repro_steps": [
+          "Log in as a test user",
+          "Delete that user as admin",
+          "Call an authenticated endpoint with the old token"
+        ],
+        "expected": "401",
+        "actual": "By code reading, the request is accepted until the token expires"
+      },
+      "affected": [
+        "app/auth.py"
       ]
     }
   ]

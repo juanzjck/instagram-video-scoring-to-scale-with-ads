@@ -1,6 +1,6 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-12-17T03:39:14.174716+00:00*
+*Last updated: 2026-12-17T04:12:32.737552+00:00*
 
 ## Summary
 
@@ -41,6 +41,7 @@
 | **CHORE-002** | chore | P1 | Import existing sessions and users, then verify every file | `in_sprint` | sprint-13 | 4 criteria |
 | **SEC-001** | security | P1 | Replace the hard-coded default JWT secret | `in_sprint` | sprint-13 | 3 criteria |
 | **CHORE-003** | chore | P2 | Cutover: password document on the Desktop, then remove uploads/ from the Mac | `in_sprint` | sprint-13 | 4 criteria |
+| **SEC-002** | security | P1 | Deleted or demoted users keep access until their token expires | `ready_for_sprint` | - | 2 criteria |
 
 ## Ticket Details
 
@@ -1169,5 +1170,37 @@
 #### Test Plan
 - Open the archive with the documented password
 - Smoke test after removal
+
+---
+
+### SEC-002: Deleted or demoted users keep access until their token expires
+- **Type:** security
+- **Priority:** P1
+- **Status:** `ready_for_sprint`
+- **Sprint:** Unassigned
+- **Description:** get_current_user_optional falls back to the claims inside the token when the user no longer exists, so a deleted account keeps working until the token expires (7 days by default). Found during sprint-13; existing behaviour, not changed there.
+- **Affected:** app/auth.py
+
+#### Bug Report
+- **Severity:** high
+- **Expected:** 401
+- **Actual:** By code reading, the request is accepted until the token expires
+- **Steps to reproduce:**
+  1. Log in as a test user
+  2. Delete that user as admin
+  3. Call an authenticated endpoint with the old token
+
+#### Deliberation Summary
+- **Dev 1 (Architecture & Strategy):** Reject tokens whose user id is not in the user store.
+- **Dev 2 (Invariants & Edge Cases):** Tests and demo flows may rely on tokens for unknown users; review links use their own token type.
+- **QA (Testability & Acceptance):** Delete a user, reuse the token: 401.
+- **Agreed Technical Strategy:** Require an existing user for every normal access token.
+
+#### Acceptance Criteria
+- [ ] A deleted user's token gets 401 at once
+- [ ] Blind review links keep working
+
+#### Test Plan
+- Regression test: delete the user, then call an authenticated endpoint
 
 ---
