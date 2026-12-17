@@ -288,13 +288,16 @@ def validate(text_):
     if len(text_) > MAX_CHARS:
         raise ValueError(f"the prompt is over {MAX_CHARS:,} characters")
     try:
-        fields = [f for _, f, _, _ in string.Formatter().parse(text_) if f is not None]
+        parsed = [(f, spec, conv) for _, f, spec, conv in string.Formatter().parse(text_) if f is not None]
     except ValueError as e:
         raise ValueError(f"unbalanced braces ({e}); write a literal brace as {{{{ or }}}}") from None
+    fields = [f for f, _, _ in parsed]
     other = sorted({f for f in fields if f != "video_summary"})
     if other:
         raise ValueError("only {video_summary} may be in braces; found " + ", ".join("{%s}" % f for f in other)
                          + " (write literal braces as {{ }})")
+    if any(spec or conv for _, spec, conv in parsed):        # e.g. {video_summary:d} would fail on every video of a run
+        raise ValueError("write the placeholder as {video_summary} only, with nothing after the name")
     if fields.count("video_summary") != 1:
         raise ValueError("the prompt must contain {video_summary} exactly once (it is where the video's data goes)")
 

@@ -101,6 +101,13 @@ def test_invalid_templates_are_refused(text, msg):
         pv.validate(text)
 
 
+@pytest.mark.parametrize("field", ["{video_summary:d}", "{video_summary!r}", "{video_summary:>{w}}"])
+def test_placeholder_with_a_format_or_conversion_is_refused(field):
+    """It used to pass and then fail on every video of a run, after the vision calls were paid."""
+    with pytest.raises(ValueError, match="only, with nothing after the name"):
+        pv.validate(prompts.P6.replace("{video_summary}", field))
+
+
 def test_builtin_prompts_validate_and_p5_is_unchanged():
     pv.validate(prompts.P5)
     pv.validate(prompts.P6)
