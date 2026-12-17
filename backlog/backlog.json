@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-17T16:35:28.865536+00:00",
+  "updated_at": "2026-12-17T17:03:55.385770+00:00",
   "features": [
     {
       "id": "FEAT-001",
@@ -1719,6 +1719,33 @@
       "related": [
         "FEAT-004"
       ]
+    },
+    {
+      "id": "FEAT-028",
+      "type": "feature",
+      "priority": null,
+      "title": "Sessions screen, menu and sign-in in the new design",
+      "description": "Bento Sessions screen built from the approved mockup: last session with one 9:16 cell per Reel coloured by verdict, start / repeat a campaign, job progress, to-do list, parent sessions with runs on demand, session cards with their next step, search and owner filter. Admin pages move under an Admin menu, the reviewer name and card/text switch show only while reviewing, sign-in is a full page, and the app ships its own font.",
+      "status": "completed",
+      "created_at": "2026-12-17T17:02:47.500007+00:00",
+      "updated_at": "2026-12-17T17:03:55.384951+00:00",
+      "deliberation": {
+        "dev1_perspective": "",
+        "dev2_perspective": "",
+        "qa_perspective": "",
+        "agreed_strategy": "GET /api/sessions/verdicts (read only, testers refused, brands get their own, runs of a collection left out) feeds tiles drawn in app.js; every existing session action stays under Details and actions."
+      },
+      "acceptance_criteria": [
+        "Verdicts equal each session's own video list",
+        "Testers never receive verdicts; a brand only its own sessions",
+        "Every earlier session and collection action is reachable",
+        "No sideways scroll at 1440, 900 and 390 px"
+      ],
+      "test_plan": [
+        "tests/test_sessions_home_offline.py plus a headless browser pass on made-up data"
+      ],
+      "open_questions": [],
+      "sprint_id": null
     }
   ]
 }

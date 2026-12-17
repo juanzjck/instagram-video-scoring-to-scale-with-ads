@@ -500,6 +500,24 @@ def list_sessions(current_user: auth.User = Depends(auth.get_current_user)):
     return out
 
 
+@app.get("/api/sessions/verdicts", dependencies=NO_TESTER)
+def session_verdicts(current_user: auth.User = Depends(auth.get_current_user)):
+    """{session id: {prompt_id, videos: [{video_id, verdict, decided}]}} for the Sessions screen: every session the user
+    may see that is on its own, plus the open one. Runs inside a collection are left out (there can be hundreds).
+    Same verdicts as each session's own video list; null = not scored. Reads saved answers only, never a model."""
+    owner_id = current_user.id if current_user.role == auth.Role.BRAND else None
+    out = {}
+    for sid in dataset.own_session_ids(owner_id):
+        with config.pinned(config.session_paths(sid)):
+            prompt = runs.view_prompt() or pipeline.pv.active()
+            decided = {d["video_id"] for d in evaluate.read_decisions()}
+            rec, stage = pipeline.recorded_run(), pipeline.pv.stage(prompt)
+            out[sid] = {"prompt_id": prompt, "videos": [
+                {"video_id": vid, "verdict": (pipeline.load_run(vid, stage, rec) or {}).get("verdict"), "decided": vid in decided}
+                for vid in ingest.load_inputs()[0]]}
+    return out
+
+
 _TESTER_SUMMARY = ("id", "name", "created_at", "updated_at", "videos_in_form", "collection", "campaign")
 
 

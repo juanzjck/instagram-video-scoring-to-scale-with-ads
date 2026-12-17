@@ -144,7 +144,7 @@ def test_reduced_motion_covers_everything():
 
 
 def test_static_versions_are_bumped():
-    assert "app.js?v=45" in HTML and "style.css?v=28" in HTML
+    assert "app.js?v=46" in HTML and "style.css?v=29" in HTML
 
 
 # ---------------------------------------------------------------- rendered screens (TASK-14-03, TASK-14-04)

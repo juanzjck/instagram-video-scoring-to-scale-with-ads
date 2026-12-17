@@ -1,6 +1,6 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-12-17T16:35:28.865536+00:00*
+*Last updated: 2026-12-17T17:03:55.385770+00:00*
 
 ## Summary
 
@@ -49,6 +49,7 @@
 | **SEC-005** | security | P1 | Admin routes work without a login | `completed` | sprint-15 | 3 criteria |
 | **BUG-006** | bug | P0 | Encrypted backup built on the exFAT drive turned into zeros after a remount | `completed` | sprint-15 | 3 criteria |
 | **FEAT-027** | feature | P2 | Admin form to enter a new prompt on the Prompts page | `ready_for_sprint` | - | 8 criteria |
+| **FEAT-028** | feature | - | Sessions screen, menu and sign-in in the new design | `completed` | - | 4 criteria |
 
 ## Ticket Details
 
@@ -1433,5 +1434,29 @@
 - Node test of the rendered form: admin only, parent list without P5, POST body, error keeps the text
 - API tests: 201 with the next id, 400 for each validation rule, 403 for brand and tester, production and active prompt unchanged
 - Browser check on a throwaway server with a throwaway library, never the real one
+
+---
+
+### FEAT-028: Sessions screen, menu and sign-in in the new design
+- **Type:** feature
+- **Priority:** Unset
+- **Status:** `completed`
+- **Sprint:** Unassigned
+- **Description:** Bento Sessions screen built from the approved mockup: last session with one 9:16 cell per Reel coloured by verdict, start / repeat a campaign, job progress, to-do list, parent sessions with runs on demand, session cards with their next step, search and owner filter. Admin pages move under an Admin menu, the reviewer name and card/text switch show only while reviewing, sign-in is a full page, and the app ships its own font.
+
+#### Deliberation Summary
+- **Dev 1 (Architecture & Strategy):** N/A
+- **Dev 2 (Invariants & Edge Cases):** N/A
+- **QA (Testability & Acceptance):** N/A
+- **Agreed Technical Strategy:** GET /api/sessions/verdicts (read only, testers refused, brands get their own, runs of a collection left out) feeds tiles drawn in app.js; every existing session action stays under Details and actions.
+
+#### Acceptance Criteria
+- [ ] Verdicts equal each session's own video list
+- [ ] Testers never receive verdicts; a brand only its own sessions
+- [ ] Every earlier session and collection action is reachable
+- [ ] No sideways scroll at 1440, 900 and 390 px
+
+#### Test Plan
+- tests/test_sessions_home_offline.py plus a headless browser pass on made-up data
 
 ---
