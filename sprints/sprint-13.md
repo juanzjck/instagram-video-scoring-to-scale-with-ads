@@ -1,0 +1,175 @@
+# Sprint Plan: sprint-13 - Local data migration: Postgres, mock S3 and Docker
+
+- **Status:** `planned`
+- **Sprint Goal:** Back up uploads/ encrypted on the external drive, run the app locally on Postgres and S3 through /run-local, verify every imported file, and remove the Mac originals only after the user confirms.
+- **Features:** CHORE-001, FEAT-024, FEAT-025, CHORE-002, SEC-001, CHORE-003
+- **Branch:** `sprint/sprint-13` (branched from `develop`, merges to `develop` only; never merge to `main`/`master`)
+- **Last Updated:** 2026-12-17T03:39:14.188702+00:00
+
+## Tasks Breakdown
+
+| Task ID | Feature | Title | Assigned Role | Status | Files |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **TASK-13-01** | CHORE-001 | Create and verify the encrypted archive | `senior-ai-system-developer` | `pending` | `scripts/backup_uploads.sh` |
+| **TASK-13-02** | FEAT-024 | Compose stack, image and secrets | `senior-ai-system-developer` | `pending` | `compose.yaml`, `Dockerfile`, `.dockerignore`, `app/recap.py`, `app/genmedia.py` |
+| **TASK-13-03** | SEC-001 | Random JWT secret, no public default in Docker | `senior-ai-system-developer` | `pending` | `app/auth.py`, `tests/test_jwt_secret_offline.py` |
+| **TASK-13-04** | FEAT-025 | Schema and storage module | `senior-ai-system-developer` | `pending` | `app/store.py`, `app/main.py`, `app/media.py`, `requirements.txt`, `tests/test_store_offline.py` |
+| **TASK-13-05** | FEAT-025 | Users in Postgres | `senior-ai-system-developer` | `pending` | `app/auth.py`, `tests/test_store_offline.py` |
+| **TASK-13-06** | CHORE-002 | Import and independent verify commands | `senior-ai-system-developer` | `pending` | `scripts/storage.py` |
+| **TASK-13-07** | FEAT-024 | /run-local command | `senior-ai-system-developer` | `pending` | `scripts/run-local.sh`, `.claude/commands/run-local.md`, `README.md`, `CLAUDE.md` |
+| **TASK-13-08** | CHORE-002 | QA: full suite and live smoke test | `qa` | `pending` | `tests/` |
+| **TASK-13-09** | CHORE-003 | Password document on the Desktop | `senior-ai-system-developer` | `pending` | - |
+| **TASK-13-10** | CHORE-003 | USER CONFIRMATION REQUIRED: remove uploads/ from the Mac | `senior-ai-system-developer` | `pending` | - |
+
+## Task Details & Acceptance Criteria
+
+### TASK-13-01: Create and verify the encrypted archive
+- **Status:** `pending`
+- **Description:** Hash manifest, AES-256 disk image on the external drive, read-only mount, full comparison.
+
+#### Acceptance Criteria
+- [ ] All 167,262 files match
+- [ ] Originals unchanged
+
+#### Test Requirements
+- Full hash comparison
+- Wrong password refused
+
+---
+
+### TASK-13-02: Compose stack, image and secrets
+- **Status:** `pending`
+- **Description:** Confirm an S3 image; Postgres, S3 and app services; generated secrets; Linux fonts and voice.
+
+#### Acceptance Criteria
+- [ ] Three healthy services on 127.0.0.1
+- [ ] No secrets in the image
+
+#### Test Requirements
+- docker compose config
+- Image inspection
+
+---
+
+### TASK-13-03: Random JWT secret, no public default in Docker
+- **Status:** `pending`
+- **Description:** Generate the secret and fail fast when it is missing.
+
+#### Acceptance Criteria
+- [ ] Token signed with the old default gets 401
+
+#### Test Requirements
+- Regression test
+
+---
+
+### TASK-13-04: Schema and storage module
+- **Status:** `pending`
+- **Description:** Tables, views, content-addressed objects, restore and change sync.
+
+#### Acceptance Criteria
+- [ ] Byte-exact round-trip
+- [ ] Sync within 10 seconds
+
+#### Test Requirements
+- Round-trip, dedupe, delete, outage
+
+---
+
+### TASK-13-05: Users in Postgres
+- **Status:** `pending`
+- **Description:** load_users / save_users use Postgres when configured; no seed fallback on failure.
+
+#### Acceptance Criteria
+- [ ] Login and user management work
+- [ ] An outage never enables seed accounts
+
+#### Test Requirements
+- Outage test
+- Existing auth tests
+
+---
+
+### TASK-13-06: Import and independent verify commands
+- **Status:** `pending`
+- **Description:** Read-only import of uploads/ and users; verify reads back from both stores.
+
+#### Acceptance Criteria
+- [ ] Zero mismatches
+- [ ] Originals unchanged
+
+#### Test Requirements
+- Verify full import
+- Corrupted object is detected
+
+---
+
+### TASK-13-07: /run-local command
+- **Status:** `pending`
+- **Description:** Start, first-run import, health wait, URL; matching stop command and docs.
+
+#### Acceptance Criteria
+- [ ] One command from cold start to URL
+- [ ] Second run keeps data
+
+#### Test Requirements
+- Cold start, restart, down/up
+
+---
+
+### TASK-13-08: QA: full suite and live smoke test
+- **Status:** `pending`
+- **Description:** Offline suite, then PAKA and one XTB session in the Docker app: clip, frames, report, login.
+
+#### Acceptance Criteria
+- [ ] Suite green
+- [ ] Both sessions work
+
+#### Test Requirements
+- pytest
+- API/UI smoke test
+
+---
+
+### TASK-13-09: Password document on the Desktop
+- **Status:** `pending`
+- **Description:** One owner-only document with the archive, Postgres and MinIO passwords, outside the repo.
+
+#### Acceptance Criteria
+- [ ] Permissions 600
+- [ ] Password opens the archive
+
+#### Test Requirements
+- Open the archive with it
+
+---
+
+### TASK-13-10: USER CONFIRMATION REQUIRED: remove uploads/ from the Mac
+- **Status:** `pending`
+- **Description:** Run only after the user tested the app and archive and explicitly says yes. Verify again first.
+
+#### Acceptance Criteria
+- [ ] Explicit confirmation recorded
+- [ ] App works after removal
+
+#### Test Requirements
+- Final verification
+- Smoke test
+
+---
+
+## QA Verification Report
+
+- **Verdict:** `PENDING`
+- **Pytest Summary:** Not executed yet
+
+### Invariants Checked
+
+- No bugs reported.
+
+## Local Deployment
+
+- **Needed:** False
+- **Deployed:** False
+- **Endpoint Checked:** ``
+- **Deployment Status:** `pending`

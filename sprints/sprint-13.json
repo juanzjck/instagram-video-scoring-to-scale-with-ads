@@ -1,0 +1,265 @@
+{
+  "sprint_id": "sprint-13",
+  "title": "Local data migration: Postgres, mock S3 and Docker",
+  "goal": "Back up uploads/ encrypted on the external drive, run the app locally on Postgres and S3 through /run-local, verify every imported file, and remove the Mac originals only after the user confirms.",
+  "status": "planned",
+  "branch": "sprint/sprint-13",
+  "created_at": "2026-12-17T03:39:14.164214+00:00",
+  "updated_at": "2026-12-17T03:39:14.188702+00:00",
+  "features": [
+    "CHORE-001",
+    "FEAT-024",
+    "FEAT-025",
+    "CHORE-002",
+    "SEC-001",
+    "CHORE-003"
+  ],
+  "tasks": [
+    {
+      "id": "TASK-13-01",
+      "feature_id": "CHORE-001",
+      "title": "Create and verify the encrypted archive",
+      "description": "Hash manifest, AES-256 disk image on the external drive, read-only mount, full comparison.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [
+        "scripts/backup_uploads.sh"
+      ],
+      "dependencies": [],
+      "acceptance_criteria": [
+        "All 167,262 files match",
+        "Originals unchanged"
+      ],
+      "test_requirements": [
+        "Full hash comparison",
+        "Wrong password refused"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-13-02",
+      "feature_id": "FEAT-024",
+      "title": "Compose stack, image and secrets",
+      "description": "Confirm an S3 image; Postgres, S3 and app services; generated secrets; Linux fonts and voice.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [
+        "compose.yaml",
+        "Dockerfile",
+        ".dockerignore",
+        "app/recap.py",
+        "app/genmedia.py"
+      ],
+      "dependencies": [],
+      "acceptance_criteria": [
+        "Three healthy services on 127.0.0.1",
+        "No secrets in the image"
+      ],
+      "test_requirements": [
+        "docker compose config",
+        "Image inspection"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-13-03",
+      "feature_id": "SEC-001",
+      "title": "Random JWT secret, no public default in Docker",
+      "description": "Generate the secret and fail fast when it is missing.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [
+        "app/auth.py",
+        "tests/test_jwt_secret_offline.py"
+      ],
+      "dependencies": [
+        "TASK-13-02"
+      ],
+      "acceptance_criteria": [
+        "Token signed with the old default gets 401"
+      ],
+      "test_requirements": [
+        "Regression test"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-13-04",
+      "feature_id": "FEAT-025",
+      "title": "Schema and storage module",
+      "description": "Tables, views, content-addressed objects, restore and change sync.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [
+        "app/store.py",
+        "app/main.py",
+        "app/media.py",
+        "requirements.txt",
+        "tests/test_store_offline.py"
+      ],
+      "dependencies": [
+        "TASK-13-02"
+      ],
+      "acceptance_criteria": [
+        "Byte-exact round-trip",
+        "Sync within 10 seconds"
+      ],
+      "test_requirements": [
+        "Round-trip, dedupe, delete, outage"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-13-05",
+      "feature_id": "FEAT-025",
+      "title": "Users in Postgres",
+      "description": "load_users / save_users use Postgres when configured; no seed fallback on failure.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [
+        "app/auth.py",
+        "tests/test_store_offline.py"
+      ],
+      "dependencies": [
+        "TASK-13-04"
+      ],
+      "acceptance_criteria": [
+        "Login and user management work",
+        "An outage never enables seed accounts"
+      ],
+      "test_requirements": [
+        "Outage test",
+        "Existing auth tests"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-13-06",
+      "feature_id": "CHORE-002",
+      "title": "Import and independent verify commands",
+      "description": "Read-only import of uploads/ and users; verify reads back from both stores.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [
+        "scripts/storage.py"
+      ],
+      "dependencies": [
+        "TASK-13-01",
+        "TASK-13-04",
+        "TASK-13-05"
+      ],
+      "acceptance_criteria": [
+        "Zero mismatches",
+        "Originals unchanged"
+      ],
+      "test_requirements": [
+        "Verify full import",
+        "Corrupted object is detected"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-13-07",
+      "feature_id": "FEAT-024",
+      "title": "/run-local command",
+      "description": "Start, first-run import, health wait, URL; matching stop command and docs.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [
+        "scripts/run-local.sh",
+        ".claude/commands/run-local.md",
+        "README.md",
+        "CLAUDE.md"
+      ],
+      "dependencies": [
+        "TASK-13-02",
+        "TASK-13-03",
+        "TASK-13-06"
+      ],
+      "acceptance_criteria": [
+        "One command from cold start to URL",
+        "Second run keeps data"
+      ],
+      "test_requirements": [
+        "Cold start, restart, down/up"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-13-08",
+      "feature_id": "CHORE-002",
+      "title": "QA: full suite and live smoke test",
+      "description": "Offline suite, then PAKA and one XTB session in the Docker app: clip, frames, report, login.",
+      "assigned_role": "qa",
+      "status": "pending",
+      "target_files": [
+        "tests/"
+      ],
+      "dependencies": [
+        "TASK-13-07"
+      ],
+      "acceptance_criteria": [
+        "Suite green",
+        "Both sessions work"
+      ],
+      "test_requirements": [
+        "pytest",
+        "API/UI smoke test"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-13-09",
+      "feature_id": "CHORE-003",
+      "title": "Password document on the Desktop",
+      "description": "One owner-only document with the archive, Postgres and MinIO passwords, outside the repo.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [],
+      "dependencies": [
+        "TASK-13-08"
+      ],
+      "acceptance_criteria": [
+        "Permissions 600",
+        "Password opens the archive"
+      ],
+      "test_requirements": [
+        "Open the archive with it"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-13-10",
+      "feature_id": "CHORE-003",
+      "title": "USER CONFIRMATION REQUIRED: remove uploads/ from the Mac",
+      "description": "Run only after the user tested the app and archive and explicitly says yes. Verify again first.",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [],
+      "dependencies": [
+        "TASK-13-09"
+      ],
+      "acceptance_criteria": [
+        "Explicit confirmation recorded",
+        "App works after removal"
+      ],
+      "test_requirements": [
+        "Final verification",
+        "Smoke test"
+      ],
+      "dev_notes": ""
+    }
+  ],
+  "qa_results": {
+    "verdict": null,
+    "pytest_summary": "",
+    "invariants_checked": [],
+    "bugs": []
+  },
+  "deployment": {
+    "needed": false,
+    "deployed": false,
+    "endpoint_checked": "",
+    "status": "pending"
+  }
+}
