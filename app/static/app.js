@@ -890,7 +890,8 @@ async function openCollection(cid, tab = "dashboard") {
   setView("coll");
   clearInterval(state.timerId);
   const prevBulkJob = state.coll?.cid === cid ? state.coll.bulkJob : null;
-  const mine = state.coll = { cid, tab, bulkJob: prevBulkJob, evalData: null, opts: null };
+  const showRuns = state.coll?.cid === cid && !!state.coll.showRuns;
+  const mine = state.coll = { cid, tab, bulkJob: prevBulkJob, showRuns, evalData: null, opts: null };
   if (location.hash !== collRoute(cid, tab)) location.hash = collRoute(cid, tab);   // hashchange sees state.coll is current: no reload
   main.innerHTML = `<p class="empty">${tab === "reviews" ? "Loading the reviews of the child sessions…" : "Evaluating child sessions…"}</p>`;
   const base = `/api/collections/${encodeURIComponent(cid)}`;
@@ -2413,6 +2414,13 @@ async function renderBulkPanel(cid, runIds) {
   brModels(b.provider);
   if (b.jobId) brOpenJob(b.jobId);
   if (state.job?.running) { updateJobBanner(state.job); brPoll(); }
+  const own = brOwnJob(jobList, runIds), coll = state.coll;
+  if (own && coll?.cid === cid && coll.tab !== "reviews" && !coll.bulkJob && !coll.showRuns) {
+    const msg = $("#coll-msg"), text = "Loading the results of this collection's bulk run…";
+    if (msg) msg.textContent = text;
+    await brSelectBulkKpis(own.job_id, null, false);
+    if (msg && msg.textContent === text) msg.textContent = "";
+  }
 }
 
 function brForm(b) {
@@ -2486,6 +2494,12 @@ function brJobOverlap(j, runIds) {
       text: `${matched} of ${total} runs${extra ? ` (+${extra} other)` : ""}`, cls: "DEFER_TO_HUMAN" };
   }
   return { kind: "other", matched: 0, total, extra, text: "Other sessions", cls: "muted" };
+}
+
+// The newest finished score-only job over exactly this collection's runs. Its answers live in the job, not in the runs, so
+// without it the dashboard would show only the scores the runs were copied with. (A full job makes its own new runs.)
+function brOwnJob(jobs, runIds) {
+  return (jobs || []).find((j) => j.status === "done" && j.settings?.mode === "score_only" && brJobOverlap(j, runIds)?.kind === "exact") || null;
 }
 
 function brJobsHtml(b) {
@@ -2716,9 +2730,9 @@ function collRefreshDashboard() {
   }
 }
 
-async function brSelectBulkKpis(id, btn) {
-  const b = state.br;
-  if (!state.coll) return;
+async function brSelectBulkKpis(id, btn, scroll = true) {
+  const b = state.br, coll = state.coll;
+  if (!coll) return;
   const listed = b?.jobs?.find((x) => x.job_id === id);
   let j = b?.detailJob?.job_id === id && b.detailJob.aggregate && !b.detailJob.running
     && (!listed || listed.status === b.detailJob.status) ? b.detailJob : null;
@@ -2727,20 +2741,22 @@ async function brSelectBulkKpis(id, btn) {
     try { j = await api(`/api/bulk/${encodeURIComponent(id)}`); }
     catch (e) {
       if (btn) btn.disabled = false;
+      if (state.coll !== coll) return;
       if ($("#coll-msg")) $("#coll-msg").textContent = `Could not load bulk job ${id}: ${e.message}`;
       return;
     }
     if (b && (!b.jobId || b.jobId === id)) b.detailJob = j;
   }
-  if (!state.coll) return;
-  state.coll.bulkJob = j;
+  if (state.coll !== coll || (!scroll && (coll.bulkJob || coll.showRuns))) return;   // left, or chose a view meanwhile
+  coll.bulkJob = j;
   collRefreshDashboard();
-  $("#coll-dashboard")?.scrollIntoView({ block: "nearest" });
+  if (scroll) $("#coll-dashboard")?.scrollIntoView({ block: "nearest" });
 }
 
 function collResetBulkKpis() {
   if (!state.coll) return;
   state.coll.bulkJob = null;
+  state.coll.showRuns = true;                      // asked for the runs' own scores: do not load the bulk job again
   collRefreshDashboard();
 }
 
