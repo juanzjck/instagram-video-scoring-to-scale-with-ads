@@ -4,7 +4,7 @@
 - **Sprint Goal:** Stop AI content reaching blind reviewers, then give the review card, Evaluation results, collection Dashboard and Recap a readable bento layout without changing scoring.
 - **Features:** SEC-004, FEAT-026
 - **Branch:** `sprint/sprint-14` (branched from `develop`, merges to `develop` only; never merge to `main`/`master`)
-- **Last Updated:** 2026-12-17T08:12:53.620519+00:00
+- **Last Updated:** 2026-12-17T08:13:57.943866+00:00
 
 ## Tasks Breakdown
 
@@ -158,7 +158,7 @@
 
 ## Local Deployment
 
-- **Needed:** False
-- **Deployed:** False
-- **Endpoint Checked:** ``
-- **Deployment Status:** `pending`
+- **Needed:** True
+- **Deployed:** True
+- **Endpoint Checked:** `http://localhost:8000/docs`
+- **Deployment Status:** `healthy`

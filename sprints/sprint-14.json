@@ -5,7 +5,7 @@
   "status": "has_bugs",
   "branch": "sprint/sprint-14",
   "created_at": "2026-12-17T04:48:19.520984+00:00",
-  "updated_at": "2026-12-17T08:12:53.620519+00:00",
+  "updated_at": "2026-12-17T08:13:57.943866+00:00",
   "features": [
     "SEC-004",
     "FEAT-026"
@@ -238,9 +238,10 @@
     "bugs": []
   },
   "deployment": {
-    "needed": false,
-    "deployed": false,
-    "endpoint_checked": "",
-    "status": "pending"
+    "needed": true,
+    "deployed": true,
+    "endpoint_checked": "http://localhost:8000/docs",
+    "status": "healthy",
+    "timestamp": "2026-12-17T08:13:57.943237+00:00"
   }
 }
