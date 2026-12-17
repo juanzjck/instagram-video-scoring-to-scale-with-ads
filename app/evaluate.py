@@ -9,6 +9,7 @@
 """
 
 import json
+from datetime import datetime, timezone
 from statistics import mean, median
 
 import pandas as pd
@@ -173,13 +174,29 @@ def read_decisions():
     return [json.loads(l) for l in config.DECISIONS_LOG.read_text(encoding="utf-8").splitlines() if l.strip()]
 
 
+def _before_redesign(d):
+    """Was this decision made with the review card as it was before config.CARD_REDESIGN_AT? No readable time: yes."""
+    if config.CARD_REDESIGN_AT is None:
+        return False
+    try:
+        ts = datetime.fromisoformat(d["ts"])
+    except (KeyError, TypeError, ValueError):
+        return True
+    ts = ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+    return ts < datetime.fromisoformat(config.CARD_REDESIGN_AT)
+
+
 def reviewer_timing():
-    """Decision time by review mode, and how often the human agreed with the AI."""
+    """Decision time by review mode, and how often the human agreed with the AI. Times measured with the card as it
+    was before its redesign are their own group (card_before), never averaged with the current card."""
+    timed = [d for d in read_decisions() if d.get("elapsed_ms") is not None]
+    card = [d for d in timed if d.get("mode") == "card"]
     out = {}
-    for mode in ("card", "text"):
-        rows = [d for d in read_decisions() if d.get("mode") == mode and d.get("elapsed_ms") is not None]
+    for group, rows in (("card", [d for d in card if not _before_redesign(d)]),
+                        ("text", [d for d in timed if d.get("mode") == "text"]),
+                        ("card_before", [d for d in card if _before_redesign(d)])):
         secs = [d["elapsed_ms"] / 1000 for d in rows]
-        out[mode] = {
+        out[group] = {
             "decisions": len(rows),
             "mean_s": round(mean(secs), 1) if secs else None,
             "median_s": round(median(secs), 1) if secs else None,

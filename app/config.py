@@ -39,6 +39,10 @@ if _env("ANTHROPIC_API_KEY"):
 else:
     os.environ.pop("ANTHROPIC_API_KEY", None)
 
+# When the redesigned review card went live (ISO time with offset); None = not yet. Decision times measured before it
+# were made with another layout, so evaluate.reviewer_timing reports them as a separate group.
+CARD_REDESIGN_AT = None
+
 STATIC = ROOT / "app" / "static"
 UPLOADS = ROOT / "uploads"                  # one folder per dataset built in the Dataset form
 DATASET_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
