@@ -1,6 +1,6 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-12-17T17:03:55.385770+00:00*
+*Last updated: 2026-12-17T17:26:03.644923+00:00*
 
 ## Summary
 
@@ -50,6 +50,7 @@
 | **BUG-006** | bug | P0 | Encrypted backup built on the exFAT drive turned into zeros after a remount | `completed` | sprint-15 | 3 criteria |
 | **FEAT-027** | feature | P2 | Admin form to enter a new prompt on the Prompts page | `ready_for_sprint` | - | 8 criteria |
 | **FEAT-028** | feature | - | Sessions screen, menu and sign-in in the new design | `completed` | - | 4 criteria |
+| **FEAT-029** | feature | - | Dataset, Prompts, Reports, Users, Trash and Stopped runs in the tile layout | `completed` | - | 4 criteria |
 
 ## Ticket Details
 
@@ -1458,5 +1459,31 @@
 
 #### Test Plan
 - tests/test_sessions_home_offline.py plus a headless browser pass on made-up data
+
+---
+
+### FEAT-029: Dataset, Prompts, Reports, Users, Trash and Stopped runs in the tile layout
+- **Type:** feature
+- **Priority:** Unset
+- **Status:** `completed`
+- **Sprint:** Unassigned
+- **Description:** The six pages that kept their old layout after FEAT-028 now open with a large tile, show items as cards and keep every action.
+- **Related:** FEAT-028
+
+#### Deliberation Summary
+- **Dev 1 (Architecture & Strategy):** N/A
+- **Dev 2 (Invariants & Edge Cases):** N/A
+- **QA (Testability & Acceptance):** N/A
+- **Agreed Technical Strategy:** Shared opening tile (.pg) and item card (.item) on the existing grid; same ids, data attributes and routes; no backend change. The home page's 600-1080px grid rule is scoped to the home page.
+
+#### Acceptance Criteria
+- [ ] Every control of the six pages is still there and works
+- [ ] No sideways page scroll at 1440, 900 and 390 px
+- [ ] Panels opened from a card appear above the cards, on screen
+- [ ] Missing values stay not available, never 0
+
+#### Test Plan
+- tests/test_pages_bento_offline.py and the UI suite
+- Headless Chrome on a throwaway server with made-up data
 
 ---

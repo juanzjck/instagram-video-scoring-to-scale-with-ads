@@ -972,9 +972,9 @@ function formSection(file) {
   const spec = form.schema.files[file], cols = formCols(file), rows = form.data[file];
   const req = form.schema.required.includes(file);
   const errs = form.errors.filter((e) => e.file === file);
-  return `<details class="ftable" data-file="${esc(file)}" ${req || rows.length || errs.length ? "open" : ""}>
-    <summary><b>${esc(spec.title)}</b> <code>${esc(file)}</code> ${req ? '<span class="chip">required</span>' : '<span class="chip muted">optional</span>'}
-      <span class="hint">· one row per ${esc(spec.one_row_per)} · ${rows.length} row${rows.length === 1 ? "" : "s"}</span>
+  return `<details class="ftable panel tile" data-file="${esc(file)}" ${errs.length || (!state.dsReady && (req || rows.length)) ? "open" : ""}>
+    <summary><span class="q">${rows.length}</span> <b>${esc(spec.title)}</b> <code>${esc(file)}</code> ${req ? '<span class="chip">required</span>' : '<span class="chip muted">optional</span>'}
+      <span class="hint">${rows.length === 1 ? "row" : "rows"}, one per ${esc(spec.one_row_per)}</span>
       ${errs.length ? `<span class="chip DO_NOT_SCALE">${errs.length} to fix</span>` : ""}</summary>
     ${cols.filter((c) => c.suggest).map((c) => `<datalist id="dl-${esc(file)}-${esc(c.name)}">
       ${c.suggest.map((o) => `<option value="${esc(o)}">`).join("")}</datalist>`).join("")}
@@ -986,7 +986,7 @@ function formSection(file) {
     ${errs.length ? `<ul class="ferrs">${errs.map((e) => `<li>${e.row != null ? `Row ${e.row + 1}: ` : ""}${esc(e.message)}</li>`).join("")}</ul>` : ""}
     <div class="row" style="margin-top:8px"><button class="btn ghost small" data-addrow="${esc(file)}">+ Add row</button>
       ${rows.length > 1 ? `<button class="btn ghost small" data-dupvideo="${esc(file)}">+ Add row, same IDs as last</button>` : ""}</div>
-    ${BULK_FILES.includes(file) ? bulkPanel(file) : ""}
+    ${BULK_FILES.includes(file) ? bulkPanel(file, !rows.length) : ""}
   </details>`;
 }
 
@@ -997,10 +997,10 @@ function formSection(file) {
 const BULK_FILES = ["creators.csv", "videos.csv", "comments.csv"];
 const BULK_COLS = ["text", "username", "like_count", "timestamp"];
 
-function bulkPanel(file) {
+function bulkPanel(file, open) {
   const cols = form.schema.files[file].cols.map((c) => c.name).join(", ");
   const comments = file === "comments.csv";
-  return `<div class="bulk"><h4>Bulk add</h4>
+  return `<details class="bulk" data-bulk="${esc(file)}"${open ? " open" : ""}><summary>Bulk add</summary><div class="bulk-in">
     <p class="hint">Paste rows from a spreadsheet or a CSV, header row first (<code>${esc(cols)}</code>), or upload a
       <code>${esc(file)}</code>. Rows with an ID already in the table replace it.${comments
         ? " Without a header: one comment per line, or text ⇥ username ⇥ likes ⇥ posted at (UTC), for the video chosen here." : ""}</p>
@@ -1010,7 +1010,7 @@ function bulkPanel(file) {
     <div class="row"><button class="btn ghost small" data-bulkadd="${esc(file)}">Add rows</button>
       <label class="btn ghost small">Upload ${esc(file)}…
         <input type="file" data-bulkfile="${esc(file)}" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values" hidden></label>
-      <span class="hint" data-bulkmsg="${esc(file)}"></span></div></div>`;
+      <span class="hint" data-bulkmsg="${esc(file)}"></span></div></div></details>`;
 }
 
 // Rows of pasted or uploaded text as [{column: value}], plus the header columns this table does not have.
@@ -1105,14 +1105,16 @@ function renderForm() {
     const nCmts = form.data["comments.csv"]?.filter((r) => Object.values(r).some((v) => String(v ?? "").trim())).length || 0;
     const hasRows = nVids > 0 || nCrs > 0 || nCmts > 0;
     const info = hasRows ? ` (${nVids ? `${plural(nVids, "video")}` : ""}${nVids && nCrs ? ", " : ""}${nCrs ? `${plural(nCrs, "creator")}` : ""}${hasRows && nCmts ? `, ${plural(nCmts, "comment")}` : ""} imported)` : "";
-    el.innerHTML = `<p class="locked"><b>Campaign details required:</b> Fill in the Campaign ID and Brand in section 1 above to unlock and generate the dataset${info}.</p>`
+    el.innerHTML = `<p class="locked"><b>Campaign details required:</b> Fill in the Campaign ID and Brand in the Campaign tile to unlock and generate the dataset${info}.</p>`
       + (hasRows ? Object.keys(form.schema.files).filter((f) => f !== CAMPAIGN).map(formSection).join("") : "");
     $("#generate")?.setAttribute("disabled", "");
     return;
   }
   $("#generate")?.removeAttribute("disabled");
   const open = Object.fromEntries([...el.querySelectorAll("details.ftable")].map((d) => [d.dataset.file, d.open]));
+  const openBulk = Object.fromEntries([...el.querySelectorAll("details.bulk")].map((d) => [d.dataset.bulk, d.open]));
   el.innerHTML = Object.keys(form.schema.files).filter((f) => f !== CAMPAIGN).map(formSection).join("");
+  el.querySelectorAll("details.bulk").forEach((d) => { if (openBulk[d.dataset.bulk] != null) d.open = openBulk[d.dataset.bulk]; });
   // keep the sections the user opened or closed as they were
   el.querySelectorAll("details.ftable").forEach((d) => {
     if (open[d.dataset.file] != null && !form.errors.some((e) => e.file === d.dataset.file)) d.open = open[d.dataset.file];
@@ -1268,6 +1270,12 @@ async function resetDataset() {
   } catch (e) { setSaveStatus(`Could not start a new session: ${e.message}`); }
 }
 
+// The Reels of the open dataset as verdict cells; a video the current model has not scored is an empty one.
+function dsReels(vids) {
+  const cells = vids.map((v) => ({ verdict: v.scored ? v.verdict : null }));
+  return cells.length ? rack(cells, true) + rackLegend(cells) : "";
+}
+
 async function renderSetup() {
   main.innerHTML = `<p class="empty">Loading…</p>`;
   let ds, vids, job;
@@ -1289,57 +1297,58 @@ async function renderSetup() {
   refreshCrumb();
   const active = ds.files.includes("videos.csv");
   const s = ds.session;
-  main.innerHTML = `
-    <section class="panel"><h3>Session</h3>
-      <div class="row">
-        <b id="session-title" class="session-title">${esc(s?.name || "No campaign open")}</b>
-        <button class="btn ghost small" id="ds-reset" ${s && !busy ? "" : "disabled"}>New campaign</button>
-      </div>
-      <p class="hint" id="session-status">${s ? `Saved ${esc(localTime(s.updated_at))} · uploads/${esc(s.id)}/session.json`
-        : "Each session is one campaign. A new one starts, and is saved, as soon as you type below."}</p>
-      <p class="hint">Everything typed is kept in the session's <code>session.json</code>; its video URLs, clips,
-        pipeline results and review decisions are kept in the same folder. Other sessions are listed under Sessions.</p></section>
-    <section class="panel"><h3>1 · Campaign</h3>
-      <div class="row">
-        <label class="btn ghost small">Import from CSV files…
-          <input type="file" id="ds-import" multiple accept=".csv,text/csv" hidden></label>
-        <button class="btn ghost small" id="form-clear">Clear form</button>
-      </div>
-      <p class="hint">Same columns as the files in <code>data-template/</code>. Leave a value blank when you don't
-        know it, never 0. <span class="req">*</span> = required. Ratios left blank are computed when possible.</p>
-      <div id="ds-campaign"></div></section>
-    <section class="panel"><h3>2 · Creators, videos and comments</h3>
-      <p>${active ? `Generated: <b>${ds.videos} video${ds.videos === 1 ? "" : "s"}</b> · ${esc(ds.files.join(", "))}`
-        : "<b>No dataset generated yet.</b> Add this campaign's creators, videos and comments, then generate the dataset."}</p>
-      <p class="hint">Every video belongs to this campaign. Creator IDs must match between tables. Hover a column
-        title for help. Media details, keyframes and transcripts are not entered here: the pipeline produces them from each video.</p>
-      <div id="ds-form"></div>
-      <div class="row" style="margin-top:14px">
-        <button class="btn" id="generate" ${busy}>${active ? "Regenerate dataset (re-scores every video)" : "Generate dataset"}</button>
-      </div>
-      <p id="form-msg" class="msg"></p></section>
-    ${active ? `<section class="panel"><h3>3 · Video files</h3>
-      <div class="tablewrap"><table class="urls"><tr><th>Video</th><th>Brand · creator</th><th>Video URL</th><th>or upload the file</th><th>Status</th></tr>
-      ${vids.map((v) => `<tr><td>${esc(v.video_id)}</td><td>${esc(v.brand)} · @${esc(v.creator)}</td>
-        <td><input type="url" class="url" data-id="${esc(v.video_id)}" value="${esc(v.source_url || "")}"
-          placeholder="https://… (mp4 link, or Instagram / TikTok / YouTube page)" aria-label="Video URL for ${esc(v.video_id)}"></td>
-        <td><input type="file" class="clip" data-id="${esc(v.video_id)}" accept="video/*" aria-label="Video file for ${esc(v.video_id)}"></td>
-        <td class="st" data-id="${esc(v.video_id)}">${videoStatus(v, job)}</td></tr>`).join("")}</table></div>
-      <p class="hint">Each video needs a URL or a file: the pipeline extracts its keyframes, transcript and
-        on-screen text from it. Without one, the video is scored on its metrics and comments only.</p></section>
-    ${currentUser?.role !== "admin" ? brandRunSection(job, state.llmStatus, state.effective) : `<section class="panel"><h3>4 · Run</h3>
-      <div id="llm-picker"><p class="hint" style="margin-top:0">Loading models…</p></div>
-      <div class="row" style="margin-top:12px">
-        <button class="btn" id="start" ${job.running ? "disabled" : ""}>Start pipeline</button>
-        <label><input type="checkbox" id="force"> Re-run videos that are already scored</label>
-        <label>Prompt for the next run <select id="run-prompt" title="Which prompt version the next run scores with. Choosing it does not adopt it.">
+  state.dsReady = active;                    // a finished dataset shows its tables folded, a draft shows them open
+  const importBtn = (cls) => `<label class="btn ${cls}">Import from CSV files…
+          <input type="file" id="ds-import" multiple accept=".csv,text/csv" hidden></label>`;
+  const runTile = !active ? `<section class="panel tile pg go t-4"><h2>Have the CSV files?</h2>
+      <p>Import them and the form below fills itself. Same columns as the files in <code>data-template/</code>.</p>
+      <div class="row">${importBtn("ink")}</div></section>`
+    : currentUser?.role !== "admin" ? brandRunSection(job, state.llmStatus, state.effective) : `<section class="panel tile pg go t-4"><h2>Run the pipeline</h2>
+      <p id="run-line"></p>
+      <label class="field">Prompt for the next run <select id="run-prompt" title="Which prompt version the next run scores with. Choosing it does not adopt it.">
           <option value="">Active (${esc(state.effective?.effective_prompt_id || "not available")})</option>
           ${(state.promptList?.versions || []).filter((v) => v.id !== state.promptList.baseline).map((v) =>
             `<option value="${esc(v.id)}" ${state.runPrompt === v.id ? "selected" : ""}>${esc(v.id)}${v.builtin ? " (built in)" : ""}</option>`).join("")}
         </select></label>
-      </div>
-      <p id="run-line" class="hint"></p>
-      <p id="job-msg" class="msg">${esc(jobLine(job))}</p></section>`}` : ""}`;
+      <label class="check"><input type="checkbox" id="force"> Re-run videos that are already scored</label>
+      <div class="row"><button class="btn ink" id="start" ${job.running ? "disabled" : ""}>Start pipeline</button></div>
+      <p id="job-msg" class="msg">${esc(jobLine(job))}</p></section>`;
+  main.innerHTML = `<div class="bento">
+    <section class="panel tile pg t-8"><div><p class="kick">${active ? `Dataset ready: ${plural(ds.videos, "video")}` : "Dataset not generated yet"}</p>
+        <h1 id="session-title" class="session-title">${esc(s?.name || "No campaign open")}</h1>
+        <p class="hint" id="session-status">${s ? `Saved ${esc(localTime(s.updated_at))} · uploads/${esc(s.id)}/session.json`
+          : "Each session is one campaign. A new one starts, and is saved, as soon as you type below."}</p></div>
+      ${active ? `<div id="ds-reels">${dsReels(vids)}</div>` : `<p>Fill in the campaign, then its creators, videos and comments, and generate the dataset.
+        After that you add the video files and run the pipeline.</p>`}
+      <div class="row"><button class="btn line" id="ds-reset" ${s && !busy ? "" : "disabled"}>New campaign</button>
+        <span class="hint">Everything typed is saved in this session. Other sessions are listed under Sessions.</span></div></section>
+    ${runTile}
+    ${active && currentUser?.role === "admin" ? `<section class="panel tile"><h2>Model</h2>
+      <div id="llm-picker"><p class="hint">Loading models…</p></div></section>` : ""}
+    ${active ? `<section class="panel tile"><h2>Video files</h2>
+      <p class="hint">Each video needs a URL or a file: the pipeline extracts its keyframes, transcript and
+        on-screen text from it. Without one, the video is scored on its metrics and comments only.</p>
+      <div class="tablewrap"><table class="urls"><tr><th>Video</th><th>Brand · creator</th><th>Video URL</th><th>or upload the file</th><th>Status</th></tr>
+      ${vids.map((v) => `<tr><td><b>${esc(v.video_id)}</b></td><td>${esc(v.brand)} · @${esc(v.creator)}</td>
+        <td><input type="url" class="url" data-id="${esc(v.video_id)}" value="${esc(v.source_url || "")}"
+          placeholder="https://… (mp4 link, or Instagram / TikTok / YouTube page)" aria-label="Video URL for ${esc(v.video_id)}"></td>
+        <td><input type="file" class="clip" data-id="${esc(v.video_id)}" accept="video/*" aria-label="Video file for ${esc(v.video_id)}"></td>
+        <td class="st" data-id="${esc(v.video_id)}">${videoStatus(v, job)}</td></tr>`).join("")}</table></div></section>` : ""}
+    <section class="panel tile"><div class="tile-head"><h2>Campaign</h2>
+        <div class="row">${active ? importBtn("ghost small") : ""}<button class="btn ghost small" id="form-clear">Clear form</button></div></div>
+      <p class="hint">Leave a value blank when you don't know it, never 0. <span class="req">*</span> = required.
+        Ratios left blank are computed when possible.</p>
+      <div id="ds-campaign"></div></section>
+  </div>
+  <div class="home-head"><h2>Creators, videos and comments</h2>
+    <p class="hint">Creator IDs must match between tables. Hover a column title for help. Keyframes and transcripts are not entered here:
+      the pipeline produces them from each video.</p></div>
+  <div class="bento" id="ds-form"></div>
+  <section class="panel ds-save"><div><h2>${active ? "Changed something?" : "Ready?"}</h2>
+      <p class="hint">${active ? `Generated from ${esc(ds.files.join(", "))}. Regenerating scores every video again.`
+        : "Checks the form, then creates the dataset files."}</p>
+      <p id="form-msg" class="msg"></p></div>
+    <button class="btn" id="generate" ${busy}>${active ? "Regenerate dataset (re-scores every video)" : "Generate dataset"}</button></section>`;
   renderForm();
   updateJobBanner(job);
   state.vids = vids;
@@ -1352,10 +1361,10 @@ async function renderSetup() {
 const EXEC_MODE = { cloud_api: "Cloud API", local_machine: "Local machine" };
 function brandRunSection(job, status, eff) {
   const model = status?.model || "not available", where = EXEC_MODE[status?.execution_mode] || "not available";
-  return `<section class="panel"><h3>4 · Run</h3>
+  return `<section class="panel tile pg go t-4"><h2>Score this campaign</h2>
       <p class="run-badge" id="run-badge">Model: <b>${esc(model)}</b> · ${esc(where)} · Prompt: <b>${esc(eff?.effective_prompt_id || "not available")}</b></p>
-      <div class="row" style="margin-top:12px">
-        <button class="btn" id="start" ${job.running ? "disabled" : ""}>Run Pipeline</button>
+      <div class="row">
+        <button class="btn ink" id="start" ${job.running ? "disabled" : ""}>Run Pipeline</button>
       </div>
       <p id="job-msg" class="msg">${esc(jobLine(job))}</p></section>`;
 }
@@ -1450,6 +1459,7 @@ async function saveLlm(provider) {
   await renderLlmPicker();
   refreshRunLine();
   const vids = await listVideos();                     // statuses now follow the new model
+  if ($("#ds-reels")) $("#ds-reels").innerHTML = dsReels(vids);
   for (const v of vids) {
     const td = main.querySelector(`td.st[data-id="${CSS.escape(v.video_id)}"]`);
     if (td) td.innerHTML = videoStatus(v, state.job);
@@ -1555,36 +1565,43 @@ async function renderPromptLibrary() {
   catch (e) { main.innerHTML = `<p class="empty">Error: ${esc(e.message)}</p>`; return; }
   if (state.view !== "prompts") return;
   const ed = state.pvEdit, view = state.pvView;
-  const rows = pl.versions.map((v) => `<tr>
-      <td><b>${esc(v.id)}</b>${v.id === pl.baseline ? ' <span class="chip muted">baseline</span>' : v.builtin ? ' <span class="chip muted">built in</span>' : ""}</td>
-      <td>${esc(v.parent || "—")}</td><td class="pv-note">${esc(v.note || "")}</td>
-      <td>${v.created_at ? esc(localTime(v.created_at)) : "built in"}</td>
-      <td><code title="SHA-256 ${esc(v.sha256)}">${esc(v.sha256.slice(0, 8))}</code></td><td class="num">${esc(int(v.chars))}</td>
-      <td class="pv-actions">
+  const from = (v) => `${v.parent ? `from ${esc(v.parent)} · ` : ""}${v.created_at ? esc(localTime(v.created_at)) : "built in"}`;
+  const size = (v) => `${esc(int(v.chars))} characters · <code title="SHA-256 ${esc(v.sha256)}">${esc(v.sha256.slice(0, 8))}</code>`;
+  const actions = (v) => `<div class="pv-actions">
         <button class="btn ghost small" data-pv="view" data-id="${esc(v.id)}">View</button>
         ${v.parent ? `<button class="btn ghost small" data-pv="diff" data-id="${esc(v.id)}">Diff vs ${esc(v.parent)}</button>` : ""}
         ${v.id !== pl.baseline ? `<button class="btn ghost small" data-pv="new" data-id="${esc(v.id)}">New version from this</button>` : ""}
-        ${v.is_production ? '<span class="chip success">PRODUCTION</span>' : v.id !== pl.baseline ? `<button class="btn ghost small" data-pv="set-production" data-id="${esc(v.id)}">Set Production</button>` : ""}
+        ${!v.is_production && v.id !== pl.baseline ? `<button class="btn ghost small" data-pv="set-production" data-id="${esc(v.id)}">Set Production</button>` : ""}
         ${!v.builtin ? `<button class="btn danger small" data-pv="delete" data-id="${esc(v.id)}">Delete</button>` : ""}
-      </td></tr>`).join("");
-  main.innerHTML = `<section class="panel"><h3>Prompts</h3>
-      <p class="hint" style="margin-top:0">One library for every campaign. A version is saved once, from a parent, and never edited afterwards.
-        P5 (the fixed baseline) and P6 are built in and read-only. Saving a version does not score or adopt anything: pick it in a
-        campaign's Dataset tab to run it, then compare it with P5 under that campaign's <b>Evaluation → Prompts for this campaign</b>.
-        A version a campaign has active cannot be deleted.</p>
-      <div class="tablewrap"><table class="rv"><thead><tr><th>Version</th><th>Parent</th><th>Note</th><th>Created</th><th>Hash</th>
-        <th>Characters</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
-      <p id="pv-msg" class="msg"></p></section>
-    ${ed ? `<section class="panel"><h3>New version from ${esc(ed.parent)}</h3>
-      <p class="hint" style="margin-top:0">Keep <code>{video_summary}</code> exactly once: it is where each video's data goes.
+      </div>`;
+  const prod = pl.versions.find((v) => v.is_production);
+  const cards = pl.versions.filter((v) => v !== prod).reverse().map((v) => `<section class="panel tile item">
+      <header><h3>${esc(v.id)}${v.id === pl.baseline ? ' <span class="chip muted">baseline</span>' : v.builtin ? ' <span class="chip muted">built in</span>' : ""}</h3>
+        <p>${from(v)}</p></header>
+      <p class="pv-note">${esc(v.note || "")}</p>
+      <footer><p class="hint">${size(v)}</p>${actions(v)}</footer></section>`).join("");
+  main.innerHTML = `<div class="bento">
+    <section class="panel tile pg t-8"><div><p class="kick">In production</p><h1>${prod ? esc(prod.id) : "No version in production"}</h1>
+        ${prod ? `<p>${from(prod)} · ${size(prod)}</p>` : ""}</div>
+      ${prod ? `<p class="pv-note">${esc(prod.note || "")}</p>${actions(prod)}` : "<p>Choose one of the versions below.</p>"}</section>
+    <section class="panel tile pg soft t-4"><h2>How versions work</h2>
+      <p>One library for every campaign. A version is saved once, from a parent, and never edited afterwards.
+        P5 (the fixed baseline) and P6 are built in and read-only.</p>
+      <p>Saving a version does not score or adopt anything: pick it in a campaign's Dataset tab to run it, then compare it with P5
+        under that campaign's <b>Evaluation → Prompts for this campaign</b>. A version a campaign has active cannot be deleted.</p></section>
+    ${ed ? `<section class="panel tile" id="pv-editor"><h2>New version from ${esc(ed.parent)}</h2>
+      <p class="hint">Keep <code>{video_summary}</code> exactly once: it is where each video's data goes.
         Write any other literal brace doubled, <code>{{</code> or <code>}}</code>, as in P5.</p>
       <label class="pv-field">What changed and why (from the error report)<input id="pv-note" type="text" maxlength="500" value="${esc(ed.note || "")}"></label>
-      <textarea id="pv-text" class="pv-text" rows="24" spellcheck="false">${esc(ed.text)}</textarea>
+      <textarea id="pv-text" class="pv-text" rows="24" spellcheck="false" aria-label="Prompt text">${esc(ed.text)}</textarea>
       <div class="row"><button class="btn small" data-pv="save">Save version</button>
         <button class="btn ghost small" data-pv="cancel">Cancel</button></div>
       <p id="pv-edmsg" class="msg"></p></section>` : ""}
-    ${view ? `<section class="panel"><h3>${esc(view.title)}</h3><button class="btn ghost small" data-pv="close">Close</button>
-      <pre class="text pv-pre">${esc(view.text)}</pre></section>` : ""}`;
+    ${view ? `<section class="panel tile" id="pv-view"><div class="tile-head"><h2>${esc(view.title)}</h2><button class="btn ghost small" data-pv="close">Close</button></div>
+      <pre class="text pv-pre">${esc(view.text)}</pre></section>` : ""}
+  </div>
+  <div class="home-head"><h2>${prod ? "Other versions" : "Versions"}</h2><p id="pv-msg" class="msg" role="status"></p></div>
+  <div class="bento">${cards}</div>`;
 }
 
 const pvJobLine = (job) => `${job.kind === "iteration" ? `Iteration #${job.iteration} (${job.prompt_id} + P5)` : "Pipeline"} running: ${job.done}/${job.total} videos…`;
@@ -1644,7 +1661,9 @@ async function promptAction(action, id, btn) {
     if (btn) btn.disabled = false;
     msg(`${action === "save" ? "Not saved" : "Failed"}: ${e.message}`); return;
   }
-  rerenderPrompts();
+  await rerenderPrompts();
+  // the text opens above the cards: bring it on screen for someone who clicked further down
+  if (state.view === "prompts") $({ view: "#pv-view", diff: "#pv-view", new: "#pv-editor" }[action] || "#pv-none")?.scrollIntoView({ block: "start" });
 }
 const rerenderPrompts = () => (state.view === "prompts" ? renderPromptLibrary() : renderPrompts());
 
@@ -1664,6 +1683,7 @@ function poll() {
         const td = main.querySelector(`td.st[data-id="${CSS.escape(v.video_id)}"]`);
         if (td) td.innerHTML = videoStatus(v, job);
       }
+      if ($("#ds-reels")) $("#ds-reels").innerHTML = dsReels(vids);
       if ($("#job-msg")) $("#job-msg").textContent = jobLine(job);
       if ($("#start")) $("#start").disabled = job.running;
     }
@@ -3381,31 +3401,39 @@ async function renderStopped(msg = "") {
   state.sr = Object.assign(state.sr || { rowKey: null, provider: null, model: "", plan: null, planKey: null, confirmed: false, jobId: null }, { list, info });
   const s = state.sr;
   if (s.rowKey && !srRow(s)) Object.assign(s, { rowKey: null, plan: null, planKey: null, confirmed: false });
-  main.innerHTML = `<section class="panel"><h3>Stopped runs <span class="chip admin">admin</span></h3>
-      <p class="hint">Bulk jobs and session runs that stopped before every video was scored. Nothing resumes on its own:
-        Resume asks where to run (the Claude API is billed, this machine uses the Claude Code subscription), previews the
-        calls without any model call, and scores only the missing videos.</p>
-      <p class="msg" id="sr-msg">${esc(msg)}</p><div id="sr-list">${srListHtml(s)}</div></section>
-    <section class="panel sr-dialog" id="sr-dialog" role="dialog" aria-label="Resume a stopped run"${s.rowKey ? "" : " hidden"}>${srDialogHtml(s)}</section>`;
+  const n = list?.length || 0;
+  main.innerHTML = `<div class="bento">
+    <section class="panel tile pg t-8"><h1>${n ? `${plural(n, "stopped run")}` : "Nothing is stopped"}</h1>
+      <p>Bulk jobs and session runs that stopped before every video was scored.</p>
+      <p class="msg" id="sr-msg" role="status">${esc(msg)}</p></section>
+    <section class="panel tile pg soft t-4"><h2>Before you resume</h2>
+      <p>Nothing resumes on its own. Resume asks where to run (the Claude API is billed, this machine uses the Claude Code
+        subscription), previews the calls without any model call, and scores only the missing videos.</p></section>
+    <section class="panel tile sr-dialog" id="sr-dialog" role="dialog" aria-label="Resume a stopped run"${s.rowKey ? "" : " hidden"}>${srDialogHtml(s)}</section>
+  </div><div id="sr-list">${srListHtml(s)}</div>`;
   if (s.rowKey) srModels(s.provider);
   if (state.job?.running) { updateJobBanner(state.job); srPoll(); }
 }
 
 function srListHtml(s) {
-  if (!s.list?.length) return '<p class="hint">No stopped run: every bulk job and session run finished.</p>';
+  if (!s.list?.length) return '<section class="panel"><p>No stopped run: every bulk job and session run finished.</p></section>';
   const busy = !!state.job?.running;
-  return `<div class="fwrap"><table class="sr-table"><tr><th>Kind</th><th>Name</th><th>Prompt</th><th>Provider / model</th><th>Scored</th>
-      <th>Reason</th><th>Resumable</th><th>Updated</th><th></th></tr>
-    ${s.list.map((x) => `<tr${srRowKey(x) === s.rowKey ? ' class="current"' : ""}><td>${esc(srKind(x))}${x.kind === "bulk" && x.mode ? `<div class="cap">${esc(x.mode === "score_only" ? "score-only" : "full")}</div>` : ""}</td>
-      <td><b>${x.name ? esc(x.name) : srNa()}</b>${x.collection ? `<div class="cap">${esc(x.collection.name || x.collection.id)}${x.collection.index != null ? ` · run ${String(x.collection.index).padStart(3, "0")}` : ""}</div>` : ""}
-        ${x.kind === "run" && x.run_n != null ? `<div class="cap">run ${String(x.run_n).padStart(3, "0")}</div>` : ""}<div class="cap"><code>${esc(x.id)}</code></div></td>
-      <td>${x.prompt_id ? esc(x.prompt_id) : srNa()}</td>
-      <td>${x.provider ? esc(x.provider) : srNa()} / ${x.model ? esc(x.model) : srNa()}${srMixed(x.mixed)}</td>
-      <td class="num">${srCount(x.scored, x.videos)}</td>
-      <td>${esc(SR_REASON[x.reason] || x.reason || NA)}${x.stop_error ? `<div class="cap err">${esc(x.stop_error)}</div>` : ""}</td>
-      <td>${srResets(x.resets_at)}</td><td>${x.updated_at ? esc(localTime(x.updated_at)) : srNa()}</td>
-      <td><button class="btn small" data-sr-open="${esc(srRowKey(x))}" ${busy ? "disabled" : ""}>Resume…</button></td></tr>`).join("")}</table></div>
-    ${busy ? '<p class="hint">A job is running; resume after it finishes.</p>' : ""}`;
+  return `${busy ? '<p class="hint">A job is running; resume after it finishes.</p>' : ""}<div class="bento">
+    ${s.list.map((x) => `<section class="panel tile item${srRowKey(x) === s.rowKey ? " current" : ""}">
+      <header><h3>${x.name ? esc(x.name) : srNa()}</h3>
+        <p>${esc(srKind(x))}${x.kind === "bulk" && x.mode ? ` · ${esc(x.mode === "score_only" ? "score-only" : "full")}` : ""}${
+          x.kind === "run" && x.run_n != null ? ` · run ${String(x.run_n).padStart(3, "0")}` : ""}</p>
+        ${x.collection ? `<p>in ${esc(x.collection.name || x.collection.id)}${x.collection.index != null ? ` · run ${String(x.collection.index).padStart(3, "0")}` : ""}</p>` : ""}
+        <p class="hint"><code>${esc(x.id)}</code></p></header>
+      <p class="step">${srCount(x.scored, x.videos)} videos scored</p>
+      ${x.scored != null && x.videos ? `<progress value="${esc(x.scored)}" max="${esc(x.videos)}" aria-label="Videos scored"></progress>` : ""}
+      <dl class="facts">
+        <dt>Stopped</dt><dd>${esc(SR_REASON[x.reason] || x.reason || NA)}${x.stop_error ? `<div class="err">${esc(x.stop_error)}</div>` : ""}</dd>
+        <dt>Prompt</dt><dd>${x.prompt_id ? esc(x.prompt_id) : srNa()}</dd>
+        <dt>Model</dt><dd>${x.provider ? esc(x.provider) : srNa()} / ${x.model ? esc(x.model) : srNa()}${srMixed(x.mixed)}</dd>
+        <dt>Resumable</dt><dd>${srResets(x.resets_at)}</dd>
+        <dt>Updated</dt><dd>${x.updated_at ? esc(localTime(x.updated_at)) : srNa()}</dd></dl>
+      <footer><button class="btn ink small" data-sr-open="${esc(srRowKey(x))}" ${busy ? "disabled" : ""}>Resume…</button></footer></section>`).join("")}</div>`;
 }
 
 function srPickerHtml(s) {
@@ -3911,72 +3939,51 @@ async function openUsersView() {
 
 async function renderUsers() {
   setView("users");
-  main.innerHTML = `
-    <div class="users-head">
-      <div>
-        <h2>User Management</h2>
-        <p class="sub" style="font-size:13px;color:var(--body);margin:4px 0 0;">Manage platform users, assign brand affiliations and roles.</p>
-      </div>
-      <button id="btn-create-user" class="btn primary small">+ Create User</button>
+  main.innerHTML = `<div class="bento">
+      <section class="panel tile pg t-8"><h1 id="users-count">Users</h1>
+        <p id="users-roles">Everyone who can sign in, with their role and brand.</p></section>
+      <section class="panel tile pg go t-4"><h2>Add someone</h2><p>Set their email, password, role and brand.</p>
+        <div class="row"><button id="btn-create-user" class="btn ink">+ Create User</button></div></section>
+      <aside id="activity-drawer" class="panel tile activity-drawer" hidden aria-label="User activity"></aside>
     </div>
-    <div class="users-table-wrap">
-      <table class="users-table">
-        <thead>
-          <tr>
-            <th>User ID</th>
-            <th>Name</th>
-            <th>Email</th>
-            <th>Role</th>
-            <th>Brand</th>
-            <th>Activity</th>
-            <th style="text-align:right;">Actions</th>
-          </tr>
-        </thead>
-        <tbody id="users-table-body">
-          <tr><td colspan="7" style="text-align:center;padding:24px;">Loading users…</td></tr>
-        </tbody>
-      </table>
-    </div>
-    <div id="users-other-activity"></div>
-    <aside id="activity-drawer" class="activity-drawer" hidden aria-label="User activity"></aside>
-  `;
+    <div class="bento" id="users-list"><p class="hint">Loading users…</p></div>
+    <div id="users-other-activity"></div>`;
 
   $("#btn-create-user")?.addEventListener("click", () => openUserModal());
 
   try {
     const [users, ov] = await Promise.all([api("/api/admin/users"), api("/api/admin/users/activity").catch(() => null)]);
     const acts = new Map((ov?.users || []).map((a) => [a.user_id, a]));
-    const tbody = $("#users-table-body");
-    if (!tbody) return;
+    const box = $("#users-list");
+    if (!box) return;
     if (!users.length) {
-      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:24px;">No users found.</td></tr>';
+      box.innerHTML = '<p class="hint">No users found.</p>';
       return;
     }
-    tbody.innerHTML = users.map(u => {
+    const roles = {};
+    for (const u of users) roles[u.role] = (roles[u.role] || 0) + 1;
+    $("#users-count").textContent = plural(users.length, "user");
+    $("#users-roles").textContent = Object.entries(roles).map(([r, n]) => plural(n, r)).join(" · ");
+    box.innerHTML = users.map(u => {
       const isSelf = currentUser && currentUser.id === u.id;
-      return `
-        <tr data-user-id="${esc(u.id)}">
-          <td><code>${esc(u.id)}</code></td>
-          <td><b>${esc(u.name || "—")}</b></td>
-          <td>${esc(u.email)}</td>
-          <td><span class="chip ${esc(u.role)}">${esc(u.role.toUpperCase())}</span></td>
-          <td>${esc(u.brand_name || "—")}</td>
-          <td>${activitySummary(acts.get(u.id))}</td>
-          <td style="text-align:right;">
-            <div class="actions" style="justify-content: flex-end;">
-              <button class="btn ghost small btn-activity-user" data-activity-user="${esc(u.id)}">Activity</button>
+      return `<section class="panel tile item" data-user-id="${esc(u.id)}">
+          <header><h3>${esc(u.name || "—")}</h3>
+            <p>${esc(u.email)}</p>
+            <p><span class="chip ${esc(u.role)}">${esc(u.role.toUpperCase())}</span>${u.brand_name ? ` <span class="chip">${esc(u.brand_name)}</span>` : ""}</p></header>
+          <p>${activitySummary(acts.get(u.id))}</p>
+          <footer>
+            <div class="row">
+              <button class="btn line small btn-activity-user" data-activity-user="${esc(u.id)}">Activity</button>
               <button class="btn ghost small btn-edit-user" data-id="${esc(u.id)}" data-name="${esc(u.name)}" data-email="${esc(u.email)}" data-role="${esc(u.role)}" data-brand="${esc(u.brand_name || "")}">Edit</button>
-              ${isSelf ? '<button class="btn ghost small" disabled title="Cannot delete your active account">Active</button>' : `<button class="btn ghost small btn-del-user" data-id="${esc(u.id)}" data-email="${esc(u.email)}" style="color:var(--danger)">Delete</button>`}
-            </div>
-          </td>
-        </tr>
-      `;
+              ${isSelf ? '<button class="btn ghost small" disabled title="Cannot delete your active account">Active</button>' : `<button class="btn danger small btn-del-user" data-id="${esc(u.id)}" data-email="${esc(u.email)}">Delete</button>`}
+            </div><code>${esc(u.id)}</code>
+          </footer></section>`;
     }).join("");
 
     // Activity not tied to a current account: deleted users, blind-link reviewers, sessions without an owner.
     const others = (ov?.users || []).filter((a) => a.kind !== "user");
     const otherEl = $("#users-other-activity");
-    if (otherEl && others.length) otherEl.innerHTML = `<section class="panel"><h3>Other activity</h3>
+    if (otherEl && others.length) otherEl.innerHTML = `<section class="panel"><h2>Other activity</h2>
       <ul class="activity-others">${others.map((a) => `<li><b>${esc(a.name || `${a.user_id} (deleted user)`)}</b>
         <span class="chip muted">${esc(a.kind === "deleted" ? "deleted user" : a.kind)}</span> ${activitySummary(a)}
         <button class="btn ghost small btn-activity-user" data-activity-user="${esc(a.user_id)}">Activity</button></li>`).join("")}</ul></section>`;
@@ -3984,7 +3991,7 @@ async function renderUsers() {
       btn.addEventListener("click", () => openActivityDrawer(btn.dataset.activityUser));
     });
 
-    tbody.querySelectorAll(".btn-edit-user").forEach(btn => {
+    box.querySelectorAll(".btn-edit-user").forEach(btn => {
       btn.addEventListener("click", () => openUserModal({
         id: btn.dataset.id,
         name: btn.dataset.name,
@@ -3994,7 +4001,7 @@ async function renderUsers() {
       }));
     });
 
-    tbody.querySelectorAll(".btn-del-user").forEach(btn => {
+    box.querySelectorAll(".btn-del-user").forEach(btn => {
       btn.addEventListener("click", async () => {
         if (!confirm(`Delete user ${btn.dataset.email}? This action cannot be undone.`)) return;
         try {
@@ -4006,8 +4013,8 @@ async function renderUsers() {
       });
     });
   } catch (err) {
-    const tbody = $("#users-table-body");
-    if (tbody) tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--danger);padding:24px;">Failed to load users: ${esc(err.message)}</td></tr>`;
+    const box = $("#users-list");
+    if (box) box.innerHTML = `<p class="hint err">Failed to load users: ${esc(err.message)}</p>`;
   }
 }
 
@@ -4342,22 +4349,22 @@ const trashNames = (m) => {
 };
 const PARENT_STATUS = { live: "live", restored_with_entry: "restored with this entry", missing: "missing" };
 
-function trashList(data) {
-  const entries = data?.entries || [];
-  return `<section class="panel"><h3>Trash</h3>
-    <p class="hint">Deleted sessions, runs and collections, kept until an admin purges them. Restoring brings every file back
-      under its original id; the restored session is not opened.</p>
-    <p>${((n) => `${n} ${n === 1 ? "entry" : "entries"}`)(data?.count ?? entries.length)} · disk usage <b>${esc(fmtBytes(data?.total_bytes))}</b></p>
-    <p class="msg" id="trash-msg"></p>
-    ${entries.length ? `<div class="fwrap"><table class="trash-table"><tr><th>Kind</th><th>Names</th><th>Items left</th>
-      <th>Deleted by</th><th>When</th><th>Reason</th><th>Size</th><th></th></tr>
-      ${entries.map((m) => `<tr class="${m.eid === state.trashEid ? "current" : ""}"><td>${esc(TRASH_KIND[m.kind] || m.kind || NA)}</td>
-        <td>${esc(trashNames(m))}<div class="cap"><code>${esc(m.eid)}</code></div></td>
-        <td class="num">${m.pending == null ? NA : `${m.pending} of ${(m.items || []).length}`}</td>
-        <td>${esc(whoLabel(m.deleted_by))}</td><td>${esc(localTime(m.deleted_at) || NA)}</td>
-        <td>${m.reason ? esc(m.reason) : NA}</td><td class="num">${esc(fmtBytes(m.bytes))}</td>
-        <td><button class="btn ghost small" data-trash-open="${esc(m.eid)}">Open</button></td></tr>`).join("")}</table></div>`
-      : '<p class="hint">The trash is empty.</p>'}</section>`;
+function trashList(data, detail = "") {
+  const entries = data?.entries || [], n = data?.count ?? entries.length;
+  return `<div class="bento">
+    <section class="panel tile pg t-8"><h1>${n ? `${n} ${n === 1 ? "entry" : "entries"} in the trash` : "The trash is empty"}</h1>
+      <p>Disk usage <b>${esc(fmtBytes(data?.total_bytes))}</b></p>
+      <p class="msg" id="trash-msg" role="status"></p></section>
+    <section class="panel tile pg soft t-4"><h2>How the trash works</h2>
+      <p>Deleted sessions, runs and collections stay here until an admin purges them. Restoring brings every file back
+        under its original id; the restored session is not opened.</p></section>
+    ${detail}</div>
+    ${entries.length ? `<div class="bento">${entries.map((m) => `<section class="panel tile item${m.eid === state.trashEid ? " current" : ""}">
+        <header><h3>${esc(trashNames(m))}</h3><p>${esc(TRASH_KIND[m.kind] || m.kind || NA)}</p></header>
+        <dl class="facts"><dt>Items left</dt><dd>${m.pending == null ? NA : `${m.pending} of ${(m.items || []).length}`}</dd>
+          <dt>Deleted by</dt><dd>${esc(whoLabel(m.deleted_by))}</dd><dt>When</dt><dd>${esc(localTime(m.deleted_at) || NA)}</dd>
+          <dt>Reason</dt><dd>${m.reason ? esc(m.reason) : NA}</dd><dt>Size</dt><dd>${esc(fmtBytes(m.bytes))}</dd></dl>
+        <footer><button class="btn line small" data-trash-open="${esc(m.eid)}">Open</button><code>${esc(m.eid)}</code></footer></section>`).join("")}</div>` : ""}`;
 }
 
 function trashParent(p) {
@@ -4374,7 +4381,7 @@ function trashDetail(d) {
   const done = (m.items || []).filter((i) => i.restored_at);
   const missing = items.some((i) => i.parent?.status === "missing");
   const col = p.collection;
-  return `<section class="panel" id="trash-detail"><h3>${esc(TRASH_KIND[m.kind] || m.kind || NA)} · <code>${esc(m.eid)}</code></h3>
+  return `<section class="panel tile" id="trash-detail"><h2>${esc(TRASH_KIND[m.kind] || m.kind || NA)} · <code>${esc(m.eid)}</code></h2>
     <dl class="features">
       <dt>Deleted by</dt><dd>${esc(whoLabel(m.deleted_by))} · ${esc(localTime(m.deleted_at) || NA)}</dd>
       <dt>Reason</dt><dd>${m.reason ? esc(m.reason) : NA}</dd>
@@ -4383,12 +4390,12 @@ function trashDetail(d) {
         ${col?.action === "restore" ? ` · the parent is restored first${col.conflict ? ' · <span class="bad">id already in use</span>' : ""}`
           : m.kind === "collection" ? " · parent already restored" : ""}</dd>` : ""}
     </dl>
-    ${items.length ? `<table class="trash-items"><tr><th><input type="checkbox" id="trash-all" checked aria-label="Select all items"></th>
+    ${items.length ? `<div class="tablewrap"><table class="trash-items"><tr><th><input type="checkbox" id="trash-all" checked aria-label="Select all items"></th>
       <th>Session</th><th>Run</th><th>Parent collection</th><th>Restore</th></tr>
       ${items.map((i) => `<tr><td><input type="checkbox" data-trash-item="${esc(i.id)}" checked aria-label="Restore ${esc(i.id)}"></td>
         <td>${esc(i.name || NA)}<div class="cap"><code>${esc(i.id)}</code></div></td><td>${esc(runNo(i.index))}</td>
         <td>${trashParent(i.parent)}</td>
-        <td>${i.conflict ? '<span class="bad">id already in use</span>' : esc(i.action === "restore_standalone" ? "standalone" : "under its id")}</td></tr>`).join("")}</table>`
+        <td>${i.conflict ? '<span class="bad">id already in use</span>' : esc(i.action === "restore_standalone" ? "standalone" : "under its id")}</td></tr>`).join("")}</table></div>`
       : '<p class="hint">No item left to restore in this entry.</p>'}
     ${done.length ? `<p class="hint">Already restored: ${done.map((i) => `${esc(i.name || i.id)} (${esc(localTime(i.restored_at) || NA)})`).join(", ")}</p>` : ""}
     ${warnings.length ? `<ul class="warn-list">${warnings.map((w) => `<li><b>${esc(w.code || "warning")}</b> · <code>${esc(w.id || NA)}</code>: ${esc(w.message)}</li>`).join("")}</ul>` : ""}
@@ -4401,7 +4408,7 @@ function trashDetail(d) {
         title="The parent collection is gone: bring the run back as a session on its own">Restore as standalone</button>` : ""}
       <button class="btn ghost small" data-trash-close>Close</button></div>
     <p class="msg" id="trash-detail-msg"></p>
-    <div class="row trash-purge"><label>Type <b>${esc(m.eid)}</b> to purge for good
+    <div class="row trash-purge"><label><span>Type <b>${esc(m.eid)}</b> to purge for good</span>
       <input type="text" id="trash-purge-name" autocomplete="off" aria-label="Trash entry id to confirm purge"></label>
       <button class="btn danger small" data-trash-purge="${esc(m.eid)}" disabled>Purge for good</button></div></section>`;
 }
@@ -4423,7 +4430,7 @@ async function renderTrash(msg = "") {
     if (state.trashEid) d = await api(`/api/admin/trash/${encodeURIComponent(state.trashEid)}`).catch(() => (state.trashEid = null));
   } catch (e) { main.innerHTML = `<p class="empty">Error: ${esc(e.message)}</p>`; return; }
   if (state.view !== "trash") return;
-  main.innerHTML = trashList(data) + (d ? trashDetail(d) : "");
+  main.innerHTML = trashList(data, d ? trashDetail(d) : "");
   if (msg) $("#trash-msg").textContent = msg;
   const name = $("#trash-purge-name"), go = main.querySelector("[data-trash-purge]");
   name?.addEventListener("input", () => { go.disabled = name.value.trim() !== go.dataset.trashPurge; });
@@ -4893,7 +4900,7 @@ function repByLlmHtml(data) {
     <td class="num">${repWinners(m.winners_caught, m.winners, m.winners_caught_rate, m.n)}</td>
     <td class="num">${m.mean_duration_s != null ? `<b>${esc(dur(m.mean_duration_s))}</b>${m.mean_per_video_s != null ? `<div class="cap">${esc(dur(m.mean_per_video_s))}/vid</div>` : ""}` : repNaSpan("—")}</td>
   </tr>`).join("");
-  return `<h4>By Provider / Model (unmixed runs only)</h4>
+  return `<h2>By Provider / Model (unmixed runs only)</h2>
     ${rows ? `<div class="rep-table-wrap"><table>
       <tr><th>Provider / Model</th><th>Runs</th><th>Videos</th><th>Basis</th><th class="num">Mean Acc</th><th class="num">Mean Prec</th><th class="num">Mean Rec</th><th class="num">Mean F1</th><th class="num">False SCALE</th><th class="num">Winners Caught</th><th class="num">Mean Run</th></tr>
       ${rows}</table></div>`
@@ -5048,30 +5055,30 @@ function repEvalSectionHtml(rep) {
     const revCountTxt = s.human?.reviewers?.length ? `${esc(s.human.reviewers.length)} reviewer${s.human.reviewers.length === 1 ? "" : "s"}` : null;
     const timeCap = [aiSpreadTxt, aiTimedTxt, revCountTxt].filter(Boolean).join(" · ") || repNaSpan();
 
-    const cards = `<div class="rep-kpis">
-      <div class="rep-kpi">
-        <div class="rep-kpi-head"><span class="k">Campaigns &amp; Runs</span></div>
-        <div class="v">${esc(pg.total_campaigns)} · ${esc(pg.total_runs)}</div>
-        <div class="cap">${esc(s.runs_evaluated ?? 0)} evaluated · ${s.videos_scored == null ? repNaSpan() : esc(s.videos_scored)} videos · ${esc(s.mixed_runs ?? d.mixed_runs?.length ?? 0)} mixed</div>
-      </div>
-      <div class="rep-kpi rep-kpi-accent">
+    const cards = `<div class="bento rep-kpis">
+      <div class="panel tile t-4 t-tall rep-kpi rep-kpi-accent">
         <div class="rep-kpi-head"><span class="k">Accuracy (AI vs Human)</span>${repBasisBadge(s.metric_source)}</div>
         <div class="v">${repPctCell(s.accuracy, REP_NA)}</div>
         <div class="cap">${s.mean_accuracy != null ? `mean ${esc(repPctNum(s.mean_accuracy))} (${esc(repPctNum(s.min_accuracy))}–${esc(repPctNum(s.max_accuracy))})` : repNaSpan()}</div>
         ${repMeterHtml(s.accuracy, s.human?.accuracy ?? null)}
       </div>
-      <div class="rep-kpi">
+      <div class="panel tile t-4 rep-kpi">
+        <div class="rep-kpi-head"><span class="k">Campaigns &amp; Runs</span></div>
+        <div class="v">${esc(pg.total_campaigns)} · ${esc(pg.total_runs)}</div>
+        <div class="cap">${esc(s.runs_evaluated ?? 0)} evaluated · ${s.videos_scored == null ? repNaSpan() : esc(s.videos_scored)} videos · ${esc(s.mixed_runs ?? d.mixed_runs?.length ?? 0)} mixed</div>
+      </div>
+      <div class="panel tile t-4 rep-kpi">
         <div class="rep-kpi-head"><span class="k">Precision · Recall · F1</span>${repBasisBadge(s.metric_source)}</div>
         <div class="v">${repPctCell(s.precision)} · ${repPctCell(s.recall)} · ${repPctCell(s.f1)}</div>
         <div class="cap">${s.mean_recall != null ? `Recall mean ${esc(repPctNum(s.mean_recall))} (${esc(repPctNum(s.min_recall))}–${esc(repPctNum(s.max_recall))})` : repNaSpan()}</div>
         ${repMeterHtml(s.recall, s.human?.recall ?? null)}
       </div>
-      <div class="rep-kpi">
+      <div class="panel tile t-4 rep-kpi">
         <div class="rep-kpi-head"><span class="k">False SCALE &amp; Winners</span></div>
         <div class="v">${repFalseScale(s.false_scale, s.false_scale_rate, s.n)} · ${repWinners(s.winners_caught, s.winners, s.winners_caught_rate, s.n)}</div>
         <div class="cap">Human blind FS: ${s.human?.n && s.human.false_scale != null ? esc(s.human.false_scale) : repNaSpan("—")} · mixed: ${esc(s.mixed_runs ?? d.mixed_runs?.length ?? 0)}</div>
       </div>
-      <div class="rep-kpi">
+      <div class="panel tile t-4 rep-kpi">
         <div class="rep-kpi-head"><span class="k">Review Time &amp; Run Duration</span></div>
         <div class="rep-time-stack">
           <div><span class="hint">AI mean run</span> ${s.mean_duration_s != null ? `<b>${esc(dur(s.mean_duration_s))}</b>${s.mean_per_video_s != null ? ` <span class="hint">(${esc(dur(s.mean_per_video_s))}/vid)</span>` : ""}` : repNaSpan()}</div>
@@ -5089,8 +5096,8 @@ function repEvalSectionHtml(rep) {
     };
     const camps = repSortCampaigns(d.campaigns || [], sort);
     const campTable = camps.length
-      ? `<div class="row" style="justify-content:space-between;margin:12px 0 6px">
-           <h4 style="margin:0">Campaigns &amp; Runs (${esc(pg.total_campaigns)} campaigns · ${esc(pg.total_runs)} runs)</h4>
+      ? `<div class="tile-head">
+           <h2>Campaigns &amp; Runs (${esc(pg.total_campaigns)} campaigns · ${esc(pg.total_runs)} runs)</h2>
            <div class="row">
              <button type="button" class="btn ghost small" id="rep-expand-all">Expand all</button>
              <button type="button" class="btn ghost small" id="rep-collapse-all">Collapse all</button>
@@ -5123,13 +5130,13 @@ function repEvalSectionHtml(rep) {
       </div>
     </div>`;
 
-    bodyHtml = `${cards}${repByLlmHtml(d)}${campTable}${pager}`;
+    bodyHtml = `${cards}<section class="panel">${repByLlmHtml(d)}</section><section class="panel">${campTable}${pager}</section>`;
   }
 
-  return `<section class="panel" id="rep-eval-section">
+  return `<section id="rep-eval-section">
     <div class="rep-head">
-      <div><h3>All-Runs Evaluation Dashboard <span class="chip admin">admin</span></h3>
-        <p class="hint" style="margin:4px 0 0">Read-only evaluation across full pipeline runs and score-only bulk jobs. Blank or unlocked ground truth stays <code>not available</code> / <code>—</code>, never <code>0</code>.</p></div>
+      <div><h2>All-Runs Evaluation Dashboard</h2>
+        <p class="hint">Read-only evaluation across full pipeline runs and score-only bulk jobs. Blank or unlocked ground truth stays <code>not available</code> / <code>—</code>, never <code>0</code>.</p></div>
       <div class="row">
         <button type="button" class="btn ghost small" id="rep-export-csv"${d ? "" : " disabled"}>Download All-Runs CSV</button>
         <button type="button" class="btn ghost small" id="rep-export-md"${d ? "" : " disabled"}>Download All-Runs Markdown</button>
@@ -5144,32 +5151,33 @@ function repParseMarkdown(md) {
   const lines = String(md ?? "").replace(/\r\n/g, "\n").split("\n");
   const out = [];
   let i = 0;
+  const inline = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>");   // escaped first
   const isSep = (ln) => /^\s*\|(?:\s*:?-+:?\s*\|)+\s*$/.test(ln);
   const splitPipe = (ln) => ln.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
   while (i < lines.length) {
     const ln = lines[i];
     if (!ln.trim()) { i++; continue; }
     const hm = /^(#{1,3})\s+(.*)$/.exec(ln);
-    if (hm) { const tag = `h${hm[1].length}`; out.push(`<${tag}>${esc(hm[2])}</${tag}>`); i++; continue; }
+    if (hm) { const tag = `h${hm[1].length}`; out.push(`<${tag}>${inline(hm[2])}</${tag}>`); i++; continue; }
     if (ln.trim().startsWith("|") && i + 1 < lines.length && isSep(lines[i + 1])) {
       const hdr = splitPipe(ln);
       i += 2;
       const body = [];
       while (i < lines.length && lines[i].trim().startsWith("|")) { body.push(splitPipe(lines[i])); i++; }
-      out.push(`<div class="tablewrap"><table><tr>${hdr.map((h) => `<th>${esc(h)}</th>`).join("")}</tr>${
-        body.map((r) => `<tr>${hdr.map((_, idx) => `<td>${esc(r[idx] ?? "")}</td>`).join("")}</tr>`).join("")}</table></div>`);
+      out.push(`<div class="tablewrap"><table><tr>${hdr.map((h) => `<th>${inline(h)}</th>`).join("")}</tr>${
+        body.map((r) => `<tr>${hdr.map((_, idx) => `<td>${inline(r[idx] ?? "")}</td>`).join("")}</tr>`).join("")}</table></div>`);
       continue;
     }
     if (/^\s*[-*]\s+/.test(ln)) {
       const items = [];
       while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
-        items.push(`<li>${esc(lines[i].replace(/^\s*[-*]\s+/, ""))}</li>`);
+        items.push(`<li>${inline(lines[i].replace(/^\s*[-*]\s+/, ""))}</li>`);
         i++;
       }
       out.push(`<ul>${items.join("")}</ul>`);
       continue;
     }
-    out.push(`<p>${esc(ln)}</p>`);
+    out.push(`<p>${inline(ln)}</p>`);
     i++;
   }
   return `<div class="rep-md">${out.join("")}</div>`;
@@ -5248,9 +5256,9 @@ function repGeneratorSectionHtml(rep) {
     ["sessions", "Multiple sessions"],
     ["collection", "Collection"],
   ];
-  return `<section class="panel" id="rep-gen-section">
-    <h3>Report Table Generator <span class="chip admin">admin</span></h3>
-    <p class="hint" style="margin:4px 0 0">Generate read-only evaluation tables for a session, multi-session comparison, or collection without switching the active session.</p>
+  return `<section class="bento" id="rep-gen-section"><div class="panel tile t-4">
+    <h2>Report Table Generator</h2>
+    <p class="hint">Generate read-only evaluation tables for a session, multi-session comparison, or collection without switching the active session.</p>
     <div style="margin-top:12px">
       <div class="hint" style="margin:0 0 6px;font-weight:600;color:var(--heading)">Scope</div>
       <div class="rep-seg" role="group" aria-label="Report scope">
@@ -5284,12 +5292,12 @@ function repGeneratorSectionHtml(rep) {
     </div>
     ${multiSessBlock}
     <div class="rep-gen-actions">
-      <button type="button" class="btn small" id="rep-gen-run"${needTarget || g.loading ? " disabled" : ""}>Generate</button>
+      <button type="button" class="btn ink small" id="rep-gen-run"${needTarget || g.loading ? " disabled" : ""}>Generate</button>
       <button type="button" class="btn ghost small" data-rep-dl="markdown"${needTarget ? " disabled" : ""}>Download .md</button>
       <button type="button" class="btn ghost small" data-rep-dl="csv"${needTarget ? " disabled" : ""}>Download .csv</button>
       <button type="button" class="btn ghost small" data-rep-dl="json"${needTarget ? " disabled" : ""}>Download .json</button>
-    </div>
-    <div id="rep-gen-preview">${repPreviewHtml(g)}</div>
+    </div></div>
+    <div class="panel tile t-8" id="rep-gen-preview">${repPreviewHtml(g)}</div>
   </section>`;
 }
 
@@ -5298,15 +5306,13 @@ function reportsPageHtml(rep) {
   return `<div id="rep-root">
     <div class="rep-workspace-head">
       <div>
-        <span class="rep-eyebrow">Admin · Evaluations &amp; Reports</span>
-        <h2>Evaluations &amp; Reports <span class="chip admin">admin</span></h2>
-        <p class="hint" style="margin:4px 0 0">Compare AI scoring against blind human review across campaigns and runs, or build read-only report exports.</p>
+        <h1>Evaluations &amp; Reports</h1>
+        <p>Compare AI scoring against blind human review across campaigns and runs, or build read-only report exports.</p>
       </div>
-    </div>
     <div class="rep-subtabs" role="tablist" aria-label="Reports workspace">
       <button type="button" class="rep-subtab${tab === "eval" ? " active" : ""}" data-rep-tab="eval" role="tab" aria-selected="${tab === "eval" ? "true" : "false"}">All-Runs Evaluation</button>
       <button type="button" class="rep-subtab${tab === "gen" ? " active" : ""}" data-rep-tab="gen" role="tab" aria-selected="${tab === "gen" ? "true" : "false"}">Report Builder</button>
-    </div>
+    </div></div>
     <div id="rep-workspace" role="tabpanel">${tab === "gen" ? repGeneratorSectionHtml(rep) : repEvalSectionHtml(rep)}</div>
   </div>`;
 }
