@@ -64,6 +64,14 @@ cd instagram-video-downloader && .venv/bin/python ig_collect.py urls.txt --out o
 
 No linter or build step is configured.
 
+## Codebase map
+
+`documentation/CODEBASE_MAP.md` (generated, do not edit) lists every module with its purpose, `path:line` of each
+function/class, all API routes with handler and auth dependency, the import graph (imports / imported by),
+frontend functions by section plus which endpoints they call, scripts, and which tests cover which module.
+Read it first to locate code instead of grepping blind. Regenerate after changing code:
+`.venv/bin/python scripts/codemap.py` (`--check` exits 1 when stale).
+
 ## Architecture
 
 **Data contract.** `data-template/` defines the CSV headers (`videos`, `creators`, `campaigns`,
@@ -115,6 +123,10 @@ evaluation (`evaluate.py`).
   `scripts/score_video.py` stays a low-level in-place scorer (no run recorded).
 - **Collections** (`app/collection.py`): a parent in `uploads/_collections/<id>/` groups copies ("runs") of one
   session; each run's `session.json` has `"collection"`. `scripts/run_collection_test.py` drives them.
+- **Bulk runs** (`app/jobs.py` bulk section, admin only, `/api/bulk*`, panel on the collection Dashboard): one
+  (P6.x, provider, model, mode) over several sessions. `full` uses `runs.run_for_session` (pinned, never
+  activates a session); `score_only` uses `app/score_only.py` (cached same-model vision only, refuses when missing,
+  writes `uploads/_bulk/<job_id>/<sid>/answers.jsonl`, never touches the session). Job state: `uploads/_bulk/<job_id>/job.json`.
 
 **bias-fairness-module9.** Single script `bias_study.py`: 10 videos × 6 personas (3 women / 3 men,
 surname-matched) with identical metrics; only name + gender line differ. Conditions: `baseline`,
@@ -125,3 +137,13 @@ feedback. The cache key is a hash of model + system + user prompt, so changing a
 that condition. When editing `WORDS`, list both grammatical genders and avoid words the model uses
 for the content rather than the person (e.g. "natural", "energía"), or the word metric reports false bias.
 `README.md` there still describes the TODOs and the old `FirstTest-prompts/.env` key path; both are outdated.
+
+
+# Generals rules
+each new code run .venv/bin/python scripts/codemap.py --check, and if there is new code .venv/bin/python scripts/codemap.py
+
+**User accounts are off limits (applies to Claude and every subagent).** Never create, delete or edit users:
+not through the app UI, the API (`/api/admin/users*`, also on a running server), scripts, or by editing files.
+Never touch `data/users.json` in any way: no edit, overwrite, `git stash`, `git checkout`/`restore`, copy-over
+or commit. Tests must never read it (`tests/conftest.py` seeds a temp file from `auth._DEFAULT_SEED_USERS`). For
+live smoke tests use a separate port with a throwaway users file and throwaway tokens, never port 8000's data. 

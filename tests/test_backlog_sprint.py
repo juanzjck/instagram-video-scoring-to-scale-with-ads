@@ -122,3 +122,31 @@ def test_sprint_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     )
     assert s_deploy["deployment"]["deployed"] is True
     assert "healthy" in s_deploy["deployment"]["status"]
+
+
+def test_ticket_types_ids_and_bug_fields(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(backlog, "BACKLOG_DIR", tmp_path)
+    monkeypatch.setattr(backlog, "BACKLOG_JSON", tmp_path / "backlog.json")
+    monkeypatch.setattr(backlog, "BACKLOG_MD", tmp_path / "BACKLOG.md")
+
+    f1 = backlog.add_feature(title="F", description="d")
+    b1 = backlog.add_feature(
+        title="Crash", description="d", ticket_type="bug", priority="P0", severity="critical",
+        repro_steps=["open card", "click scale"], expected="200", actual="500",
+        affected=["app/main.py"], related=["FEAT-001"],
+    )
+    b2 = backlog.add_feature(title="Crash 2", description="d", ticket_type="bug")
+    c1 = backlog.add_feature(title="Bump deps", description="d", ticket_type="chore")
+
+    assert [f1["id"], b1["id"], b2["id"], c1["id"]] == ["FEAT-001", "BUG-001", "BUG-002", "CHORE-001"]
+    assert b1["bug"]["severity"] == "critical" and b1["bug"]["repro_steps"] == ["open card", "click scale"]
+    assert "bug" not in c1
+    assert backlog.ticket_type({"id": "FEAT-009"}) == "feature"  # legacy entries default to feature
+
+    md = (tmp_path / "BACKLOG.md").read_text(encoding="utf-8")
+    assert "BUG-001" in md and "#### Bug Report" in md and "1. open card" in md
+
+    with pytest.raises(ValueError):
+        backlog.add_feature(title="x", description="d", ticket_type="epic")
+    with pytest.raises(ValueError):
+        backlog.add_feature(title="x", description="d", ticket_type="bug", severity="urgent")

@@ -1,0 +1,6 @@
+prompt_version,model,sessions,source,id,name,dataset
+P6,claude-opus-5-5,100,collection,col-20261114-183338-925667,Test 1 - XTB campaign,XTB (10 videos)
+P6.2,claude-opus-5-5,100,collection,col-20261119-180338-923160,XTB · 1 (copy) · P6.2 x100,XTB (10 videos)
+P6.4,claude-opus-5-5,100,collection,col-20261121-151432-747476,XTB · 1 (copy) · P6.4 x100,XTB (10 videos)
+P6.2,claude-opus-5-5,1,session (collection source),20261119-152838-287693,XTB · 1,XTB (10 videos)
+P6.4,claude-sonnet-4-6,1,session,20261122-232744-434879,Deuna,Deuna real (10 videos)
