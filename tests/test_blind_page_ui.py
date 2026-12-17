@@ -84,7 +84,7 @@ def test_one_column_on_a_phone_and_no_motion():
 
 
 def test_stylesheet_version_and_hidden_rule():
-    assert '<link rel="stylesheet" href="/static/style.css?v=28">' in PAGE
+    assert '<link rel="stylesheet" href="/static/style.css?v=29">' in PAGE
     assert re.search(r"\[hidden\]\s*\{\s*display:\s*none\s*!important", SHARED) and re.search(r"^\.sr \{", SHARED, re.M)
 
 

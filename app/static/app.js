@@ -129,6 +129,13 @@ function jobLine(job) {
 // Banner at the top of the page while a job runs: live progress in its own session, "running in <session>" elsewhere.
 function updateJobBanner(job) {
   let el = $("#job-banner");
+  const tile = state.view === "home" && $("#home-job");
+  if (tile && job?.running && job.kind !== "bulk") {
+    el?.remove();
+    const html = jobTile(job);
+    if (tile.dataset.shown !== html) { tile.innerHTML = html; tile.dataset.shown = html; }     // redrawn only on a change: screen readers
+    return;
+  }
   if (!job?.running) { el?.remove(); return; }
   if (!el) {
     el = document.createElement("p");
@@ -168,8 +175,19 @@ state.collections = [];
 document.addEventListener("toggle", (ev) => {
   const d = ev.target;
   if (d.matches?.("details.sess")) state.openSessions[d.open ? "add" : "delete"](d.dataset.session);
-  else if (d.matches?.("details.coll")) state.openCollections[d.open ? "add" : "delete"](d.dataset.collection);
+  else if (d.matches?.("details.coll")) {
+    const was = state.openCollections.has(d.dataset.collection);
+    state.openCollections[d.open ? "add" : "delete"](d.dataset.collection);
+    if (was && !d.open && $("#home-runs")) drawHomeLists();       // folding a parent's runs takes them off the screen
+  }
 }, true);
+// Header menus (Admin, account): close on Escape, on a click elsewhere and after choosing an entry.
+const closeMenus = (except) => document.querySelectorAll("details.menu[open]").forEach((d) => { if (d !== except) d.open = false; });
+document.addEventListener("click", (ev) => closeMenus(ev.target.closest?.(".menu-list button") ? null : ev.target.closest?.("details.menu")));
+document.addEventListener("keydown", (ev) => {
+  const d = ev.key === "Escape" && document.querySelector("details.menu[open]");
+  if (d) { d.open = false; $("summary", d).focus(); }
+});
 
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const formCols = (file) => form.schema.files[file].cols.filter((c) => !c.auto);
@@ -267,11 +285,11 @@ document.addEventListener("click", (ev) => {
 });
 
 async function refreshSessionList() {
-  const el = $("#session-list");
-  if (!el) return;
-  const [list, colls] = await Promise.all([api("/api/sessions").catch(() => []), api("/api/collections").catch(() => [])]);
-  state.collections = colls;
-  el.innerHTML = sessionList(filterByOwner(list));
+  if (!$("#session-list")) return;
+  const home = await loadHome().catch(() => null);      // a failed refresh keeps what is on screen
+  if (!home || !$("#session-list")) return;
+  state.home = home;
+  drawHome();
 }
 
 async function copySession(btn) {
@@ -550,7 +568,7 @@ function ownerFilterControl(list) {
   const ids = [...new Set([...Object.keys(state.userNames || {}), ...list.map((x) => x.owner_id).filter(Boolean)])];
   const opt = (v, t) => `<option value="${esc(v)}" ${state.ownerFilter === v ? "selected" : ""}>${esc(t)}</option>`;
   return `<label class="owner-filter">Owner <select id="owner-filter" aria-label="Filter sessions by owner">
-    ${opt("", "All users")}${ids.map((id) => opt(id, ownerLabel(id))).join("")}${opt("__unowned", "unowned")}</select></label>`;
+    ${opt("", "All owners")}${ids.map((id) => opt(id, ownerLabel(id))).join("")}${opt("__unowned", "unowned")}</select></label>`;
 }
 async function loadUserNames() {
   if (!isAdminUser()) return;
@@ -559,22 +577,7 @@ async function loadUserNames() {
   if (users) state.testerUsers = users.filter((u) => u.role === "tester");     // the assign dropdown offers only these
 }
 
-// Every saved session as a toggle: the summary line, and its contents when expanded. Runs of a
-// collection (session.json "collection") are grouped under their parent, which is a toggle too.
-function sessionList(list) {
-  if (!list.length) return '<p class="hint">No saved sessions yet.</p>';
-  const groups = new Map(), loose = [];
-  for (const x of list) {
-    const cid = x.collection?.id;
-    if (!cid) { loose.push(x); continue; }
-    if (!groups.has(cid)) groups.set(cid, []);
-    groups.get(cid).push(x);
-  }
-  const meta = new Map((state.collections || []).map((c) => [c.id, c]));
-  return [...groups].map(([cid, kids]) => collectionGroup(cid, kids, meta.get(cid))).join("")
-    + loose.map(sessionItem).join("");
-}
-
+// The runs of a parent session (session.json "collection"), as a toggle with one toggle per run.
 function collectionGroup(cid, kids, c) {
   kids.sort((a, b) => (a.collection.index || 0) - (b.collection.index || 0));
   const t = c?.test, scored = kids.filter((k) => k.scored).length;
@@ -607,14 +610,20 @@ function collectionGroup(cid, kids, c) {
 function sessionItem(x) {
     const current = x.id === state.session?.id;
     state.sessionNames[x.id] = x.name;
-    const r = x.rows || {};
     return `<details class="sess${current ? " current" : ""}" data-session="${esc(x.id)}" ${state.openSessions?.has(x.id) ? "open" : ""}>
       <summary><b>${esc(x.name)}</b>
         ${current ? '<span class="chip SCALE">open now</span>' : ""}
         <span class="chip ${x.generated ? "" : "muted"}">${x.generated ? "dataset generated" : "draft"}</span>
         <span class="hint">${plural(x.videos_in_form, "video")} · updated ${esc(localTime(x.updated_at) || "—")}</span>
         ${isAdminUser() ? `<span class="chip owner${x.owner_id ? "" : " muted"}" data-owner="${esc(x.owner_id || "")}" title="Owner">owner: ${esc(ownerLabel(x.owner_id))}</span>` : ""}</summary>
-      <dl class="features sess-body">
+      ${sessionBody(x, current)}
+    </details>`;
+}
+
+// Everything about one session and every action on it.
+function sessionBody(x, current) {
+  const r = x.rows || {};
+  return `<dl class="features sess-body">
         <dt>Campaign</dt><dd>${esc(x.campaign?.brand || "—")} · ${esc(x.campaign?.campaign_id || "no id yet")}</dd>
         <dt>Details</dt><dd>${esc([x.campaign?.brand_category, label(x.campaign?.product_type || ""),
           x.campaign?.target_cac ? `target CAC $${x.campaign.target_cac}` : "", x.campaign?.target_countries].filter((v) => v && v !== "—").join(" · ") || "—")}</dd>
@@ -641,8 +650,7 @@ function sessionItem(x) {
           title="Same ZIP plus clips, audio, keyframes and recap videos (can be large)">+ media</a>
         <button class="btn ghost small" data-copy-session="${esc(x.id)}" ${state.job?.running ? "disabled" : ""} title="Duplicate everything: form, clips, scores, reviews, ground truth">Copy session</button>
         <button class="btn danger small" data-delete-session="${esc(x.id)}" ${state.job?.running ? "disabled" : ""}>Delete session</button>
-        <span class="hint" data-copy-msg="${esc(x.id)}"></span></div>
-    </details>`;
+        <span class="hint" data-copy-msg="${esc(x.id)}"></span></div>`;
 }
 
 // Open a session and land on its results: Evaluation when it has scored videos (or when the caller asks for
@@ -660,9 +668,11 @@ async function openSession(id, then, scored) {
     setForm(s.form);
     state.videoId = null; state.card = null;
     state.runPrompt = "";        // a prompt chosen for the last session may not exist here
-    const land = then === "eval" || scored > 0 ? "eval" : "setup";
+    if (then === "truth" || then === "results") { state.evalTab = then; then = "eval"; }
+    const land = then === "review" || then === "recap" ? then : then === "eval" || scored > 0 ? "eval" : "setup";
     setView(land);
-    await Promise.all([land === "eval" ? renderEval() : renderSetup(), loadList()]);
+    await Promise.all([land === "eval" ? renderEval() : land === "recap" ? renderRecap()
+      : land === "review" ? openNextReview() : renderSetup(), land === "review" ? null : loadList()]);
     if (job?.running) { updateJobBanner(job); poll(); }   // live progress here, or "running in <session>" elsewhere
   } catch (e) {
     const m = $("#home-msg") || $("#coll-msg");
@@ -670,8 +680,175 @@ async function openSession(id, then, scored) {
   }
 }
 
-// Landing screen: the parent sessions (collections, and sessions on their own). Everything else
-// (Dataset, Review, Evaluation, Recap) is inside a session, reached from here.
+// The first video of the open session that is scored and has no decision yet; else the first one.
+async function openNextReview() {
+  const vids = await listVideos();
+  const v = vids.find((x) => x.verdict && !x.decided) || vids.find((x) => !x.decided) || vids[0];
+  if (v) return openVideo(v.video_id);
+  main.innerHTML = '<p class="empty">No videos yet. Add them in the Dataset tab.</p>';
+  return loadList();
+}
+
+// ------------------------------------------------------------------ Sessions screen (landing)
+// Verdicts are drawn as a rack of 9:16 cells, one per Reel. The symbol repeats the colour, and the text names the counts.
+const RACK = { SCALE: ["↑", "Scale"], DO_NOT_SCALE: ["✕", "Don’t scale"], DEFER_TO_HUMAN: ["?", "Human decides"], FLAG: ["!", "Flagged"],
+  none: ["", "Not scored"] };
+const rackKey = (v) => (RACK[v] ? v : v ? "FLAG" : "none");
+function rackCounts(videos) {
+  const n = {};
+  for (const v of videos) n[rackKey(v.verdict)] = (n[rackKey(v.verdict)] || 0) + 1;
+  return Object.keys(RACK).filter((k) => n[k]).map((k) => [k, n[k]]);
+}
+function rack(videos, big = false) {
+  const cells = videos.slice(0, 40), more = videos.length - cells.length;
+  return `<div class="rack${big ? " big" : ""}"${big ? ` style="--n: ${cells.length}"` : ""} role="img" aria-label="${esc(rackCounts(videos).map(([k, n]) => `${n} ${RACK[k][1].toLowerCase()}`).join(", "))}">${
+    cells.map((v) => `<i class="${rackKey(v.verdict)}">${RACK[rackKey(v.verdict)][0]}</i>`).join("")}${more > 0 ? `<b>+${more}</b>` : ""}</div>`;
+}
+const rackLegend = (videos) => `<ul class="legend">${rackCounts(videos).map(([k, n]) =>
+  `<li><i class="${k}" aria-hidden="true">${RACK[k][0]}</i><b>${n}</b> ${RACK[k][1]}</li>`).join("")}</ul>`;
+
+// Where a session stands and what comes next: {kind, n, text, action, then}. `v` is its entry of /api/sessions/verdicts
+// (missing when that call failed: the list's own counts are used). A submitted blind sheet covers every video.
+// Real results and the evaluation are admin screens, so a brand goes from the review to the recap.
+function nextStep(x, v) {
+  const videos = v?.videos || [], total = videos.length || x.videos_in_form || 0;
+  const scored = v ? videos.filter((y) => y.verdict).length : Math.min(x.scored || 0, total);
+  const sheet = Object.values(x.manual_review || {}).some((r) => r?.submitted_at);
+  const decided = sheet ? total : v ? videos.filter((y) => y.decided).length : Math.min(x.decisions || 0, total);
+  const job = state.job, base = { total, scored, decided };
+  if (job?.running && job.session_id === x.id) return { ...base, kind: "running", n: 0, text: `Scoring now: ${job.done} of ${job.total}.`, action: "See progress", then: "setup" };
+  if (!x.generated || !total) return { ...base, kind: "draft", n: 0, text: "Draft. Finish its dataset.", action: "Continue setup", then: "setup" };
+  if (scored < total) return { ...base, kind: "score", n: total - scored, then: "setup", action: "Score videos",
+    text: scored ? `${scored} of ${total} scored.` : "Ready to score." };
+  if (isAdminUser() && x.ground_truth?.locked_at) return { ...base, kind: "done", n: 0, text: "Results locked. Evaluation ready.", action: "See evaluation", then: "results" };
+  if (decided < total) return { ...base, kind: "review", n: total - decided, then: "review", action: "Review",
+    text: decided ? `${decided} of ${total} reviewed.` : "Scored. Ready to review." };
+  if (isAdminUser()) return { ...base, kind: "results", n: 1, text: "All reviewed. Add the real results.", action: "Add results", then: "truth" };
+  return { ...base, kind: "done", n: 0, text: "All reviewed.", action: "Open recap", then: "recap" };
+}
+
+const openBtn = (x, step, cls, text) => `<button class="btn ${cls}" data-open-session="${esc(x.id)}" data-then="${step.then}"
+  aria-label="${esc(`${text}: ${x.name}`)}">${esc(text)}</button>`;
+
+function heroTile(x, v) {
+  if (!x) return `<section class="panel tile home-hero"><div><h1>No campaigns yet</h1>
+    <p>A session is one campaign: its Reels, their scores and your decisions. Start one to see it here.</p></div></section>`;
+  const s = nextStep(x, v);
+  const text = { review: `Review the next ${plural(s.n, "video")}`, score: `Score ${plural(s.n, "video")}` }[s.kind] || s.action;
+  return `<section class="panel tile home-hero"><div><p class="kick">Pick up where you left off</p><h1>${esc(x.name)}</h1>
+      <p>${esc([plural(s.total, "Reel"), s.scored ? `${s.decided} of ${s.total} reviewed` : "", x.updated_at ? `updated ${localTime(x.updated_at)}` : ""].filter(Boolean).join(" · "))}</p></div>
+    ${v?.videos.length ? rack(v.videos, true) + rackLegend(v.videos) : ""}
+    <div class="row">${openBtn(x, s, "ink", text)}
+      ${isAdminUser() && s.scored && s.then !== "results" ? openBtn(x, { then: "results" }, "line", "See evaluation") : ""}</div></section>`;
+}
+
+function startTile(loose, tall) {
+  return `<section class="panel tile t-4 home-new${tall ? " t-tall" : ""}"><h2>Start a campaign</h2>
+    <p>Upload its CSV files or fill in the form.</p>
+    <div class="row"><button class="btn ink" id="home-new">New session</button></div>
+    ${loose.length ? `<details class="repeat"><summary>Repeat a session</summary>
+      <p>Makes a parent session with full copies of one campaign, to compare several runs. The original is only read.</p>
+      <label>Session to repeat <select id="coll-source">${loose.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</select></label>
+      <label>Name of the parent <input type="text" id="coll-name" maxlength="100"></label>
+      <label>Copies <input type="number" id="coll-n" value="3" min="0" max="1000"></label>
+      <button class="btn ink small" id="coll-create">Create copies</button>
+      <p class="msg" id="coll-msg"></p></details>` : ""}
+    <p class="msg" id="home-msg"></p></section>`;
+}
+
+function jobTile(job) {
+  const failed = Object.values(job.videos || {}).filter((v) => v.state === "error").length, left = job.total - job.done;
+  return `<h2>Scoring now</h2><p>${esc(job.session_id ? state.sessionNames[job.session_id] || "Another session" : "Another session")}</p>
+    <p class="num">${job.done} <small>of ${plural(job.total, "video")} done</small></p>
+    <progress max="${job.total || 1}" value="${job.done}" aria-label="Videos done"></progress>
+    <p>${[failed ? `${failed} failed` : "", `${left} left`].filter(Boolean).join(", ")}. New runs, copies and deletes wait until it ends.</p>`;
+}
+
+// One line per kind of work, over the sessions on their own; the button opens the first one named.
+const TODO = { review: ["Videos to review", "Review"], score: ["Videos not scored yet", "Score"], results: ["Campaigns without real results", "Add"] };
+function todoTile(loose, verdicts) {
+  const by = {};
+  for (const x of loose) {
+    const s = nextStep(x, verdicts?.[x.id]);
+    if (TODO[s.kind]) (by[s.kind] ||= []).push([x, s]);
+  }
+  const rows = Object.keys(TODO).filter((k) => by[k]).map((k) => {
+    const list = by[k], names = list.slice(0, 2).map(([x]) => x.name).join(", "), more = list.length - 2;
+    return `<li><span class="q">${list.reduce((n, [, s]) => n + s.n, 0)}</span><div><strong>${TODO[k][0]}</strong>${esc(names)}${more > 0 ? ` and ${more} more` : ""}</div>
+      ${openBtn(list[0][0], list[0][1], "ink small", TODO[k][1])}</li>`;
+  }).join("");
+  return `<section class="panel tile home-todo"><h2>Waiting for you</h2>
+    ${rows ? `<ul class="home-list">${rows}</ul>` : "<p>Nothing is waiting. Every campaign is up to date.</p>"}</section>`;
+}
+
+// Parent sessions with their number of runs. The runs themselves (there can be hundreds) are drawn only when asked for.
+function parentsList(groups) {
+  if (!groups.length) return "<h2>Parent sessions</h2><p>A parent session groups several runs of one campaign. Repeat a session to make one.</p>";
+  return `<h2>Parent sessions</h2><ul class="home-list">${groups.map(([cid, kids, c]) => {
+    const t = c?.test, open = state.openCollections.has(cid), name = c?.name || kids[0]?.collection.name || cid;
+    return `<li><span class="q">${kids.length}</span><div><strong>${esc(name)}</strong>${t
+      ? `${plural(t.done, "run")} done${t.error ? `, ${t.error} failed` : ""}${t.running ? `, ${t.running} running` : ""}`
+      : `${plural(kids.length, "run")}, ${kids.filter((k) => k.scored).length} with scored videos`}</div>
+      ${c ? `<button class="btn line small" data-open-collection="${esc(cid)}" aria-label="${esc(`Dashboard: ${name}`)}">Dashboard</button>` : ""}
+      <button class="btn line small" data-home-runs="${esc(cid)}" aria-expanded="${open}" aria-label="${esc(`${open ? "Hide" : "Show"} runs: ${name}`)}">${open ? "Hide runs" : "Show runs"}</button></li>`;
+  }).join("")}</ul>`;
+}
+
+function sessionCard(x, v) {
+  const current = x.id === state.session?.id, s = nextStep(x, v);
+  return `<article class="panel tile home-card">
+    <header><h3>${esc(x.name)}</h3><p>${esc([x.campaign?.brand, plural(s.total, "Reel")].filter(Boolean).join(" · "))}</p>
+      ${current ? '<span class="chip SCALE">open now</span>' : ""}
+      ${isAdminUser() ? `<span class="chip owner${x.owner_id ? "" : " muted"}" data-owner="${esc(x.owner_id || "")}">${x.owner_id ? `owner: ${esc(ownerLabel(x.owner_id))}` : "no owner"}</span>` : ""}</header>
+    ${v?.videos.length ? rack(v.videos) : ""}
+    <p class="step">${esc(s.text)}</p>
+    <footer>${openBtn(x, s, "line small", s.action)}<span>${esc(localTime(x.updated_at) || "—")}</span></footer>
+    <details class="sess more" data-session="${esc(x.id)}" ${state.openSessions.has(x.id) ? "open" : ""}><summary>Details and actions</summary>
+      ${sessionBody(x, current)}</details></article>`;
+}
+
+// {sessions, verdicts, job}; verdicts is null when they could not be read (the cards then show counts only)
+async function loadHome() {
+  const [sessions, colls, verdicts, job] = await Promise.all([api("/api/sessions"), api("/api/collections").catch(() => []),
+    api("/api/sessions/verdicts").catch(() => null), api("/api/pipeline/status").catch(() => null), loadUserNames()]);
+  state.collections = colls;
+  for (const x of sessions) state.sessionNames[x.id] = x.name;
+  if (job) state.job = job;
+  return { sessions, verdicts };
+}
+
+function drawHome() {
+  const { sessions, verdicts } = state.home, loose = sessions.filter((x) => !x.collection?.id);
+  const last = sessions.find((x) => x.id === state.session?.id) || loose[0] || sessions[0];
+  const running = state.job?.running && state.job.kind !== "bulk";
+  $("#home-top").innerHTML = heroTile(last, verdicts?.[last?.id]) + startTile(loose, !running)
+    + (running ? '<section class="panel tile t-4 home-job" id="home-job" aria-label="Pipeline running"></section>' : "")
+    + (loose.length ? todoTile(loose, verdicts) : "")
+    + `<section class="panel tile home-parents${loose.length ? "" : " t-12"}" id="home-parents"></section>`;
+  drawHomeLists();
+  updateJobBanner(state.job);
+}
+
+// What the owner filter and the search change: the parents, their opened runs and the session cards.
+function drawHomeLists() {
+  const { sessions, verdicts } = state.home, q = (state.homeFind || "").trim().toLowerCase();
+  const meta = new Map((state.collections || []).map((c) => [c.id, c])), groups = new Map(), loose = [];
+  for (const x of filterByOwner(sessions)) {
+    const cid = x.collection?.id;
+    if (!cid) loose.push(x);
+    else if (groups.has(cid)) groups.get(cid).push(x);
+    else groups.set(cid, [x]);
+  }
+  const all = [...groups].map(([cid, kids]) => [cid, kids, meta.get(cid)]);
+  $("#home-parents").innerHTML = parentsList(all);
+  $("#home-runs").innerHTML = all.filter(([cid]) => state.openCollections.has(cid))
+    .map(([cid, kids, c]) => `<section class="panel">${collectionGroup(cid, kids, c)}</section>`).join("");
+  const hits = loose.filter((x) => !q || [x.name, x.campaign?.brand, x.campaign?.campaign_id].some((t) => String(t || "").toLowerCase().includes(q)));
+  $("#session-list").innerHTML = hits.map((x) => sessionCard(x, verdicts?.[x.id])).join("")
+    || `<p class="hint">${q || state.ownerFilter ? "No session matches. Change the search or the owner." : "No sessions on their own yet."}</p>`;
+}
+
+// Landing screen. Dataset, Review, Evaluation and Recap are inside a session, reached from here.
 async function renderHome() {
   if (!currentAuthToken) {
     showLoginModal(true);
@@ -682,33 +859,19 @@ async function renderHome() {
   setView("home");
   clearInterval(state.timerId);
   main.innerHTML = `<p class="empty">Loading…</p>`;
-  let sessions, colls, job;
-  try { [sessions, colls, job] = await Promise.all([api("/api/sessions"), api("/api/collections").catch(() => []),
-    api("/api/pipeline/status").catch(() => null), loadUserNames()]); }
+  let home;
+  try { home = await loadHome(); }
   catch (e) { main.innerHTML = `<p class="empty">Error: ${esc(e.message)}</p>`; return; }
   if (state.view !== "home") return;
-  state.collections = colls;
-  for (const x of sessions) state.sessionNames[x.id] = x.name;
-  if (job) state.job = job;
-  const loose = sessions.filter((x) => !x.collection?.id);
-  main.innerHTML = `<section class="panel"><h3>Sessions</h3>
-      <div class="row"><button class="btn small" id="home-new">New session</button>
-        <span class="hint" id="home-msg"></span></div>
-      <p class="hint">A session is one campaign. A parent session (collection) groups several child sessions, runs of the
-        same campaign; open it to see the evaluation of all of them, or open a child to review, evaluate and recap it.
-        Opening a single session goes straight inside it.</p>
-      ${ownerFilterControl(sessions)}
-      <div id="session-list">${sessionList(filterByOwner(sessions))}</div></section>
-    <section class="panel"><h3>New parent session</h3>
-      ${loose.length ? `<div class="row">
-        <select id="coll-source" aria-label="Session to repeat">${loose.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</select>
-        <input type="text" id="coll-name" placeholder="Parent name" aria-label="Parent session name" maxlength="100">
-        <input type="number" id="coll-n" value="3" min="0" max="1000" aria-label="Child sessions" style="width:70px">
-        <button class="btn small" id="coll-create">Create with child sessions</button></div>
-        <p class="hint">Each child is a full copy of the chosen session (the original is only read). Run the batch on them with
-          <code>scripts/run_collection_test.py</code>.</p><p class="msg" id="coll-msg"></p>`
-        : `<p class="hint">Save a session first; a parent is made from one.</p>`}</section>`;
-  if (job?.running) { updateJobBanner(job); poll(); }
+  state.home = home;
+  state.homeFind = "";
+  main.innerHTML = `<div class="bento" id="home-top"></div><div id="home-runs"></div>
+    <div class="home-head"><h2>Sessions</h2>
+      <input type="search" id="home-find" placeholder="Find a session" aria-label="Find a session">
+      ${ownerFilterControl(home.sessions)}</div>
+    <div class="bento" id="session-list"></div>`;
+  drawHome();
+  if (state.job?.running) poll();
 }
 
 // A parent session has its own route: #/collections/<id> (Dashboard) and #/collections/<id>/reviews (Reviews),
@@ -1508,7 +1671,7 @@ function poll() {
       clearInterval(id); state.pollId = null;
       $("#generate")?.removeAttribute("disabled");
       if (state.session) $("#ds-reset")?.removeAttribute("disabled");
-      if (state.view === "home") main.querySelectorAll("[data-copy-session], [data-delete-session], [data-delete-collection], [data-delete-runs]").forEach((b) => b.removeAttribute("disabled"));
+      if (state.view === "home") refreshSessionList();     // new verdicts, the tile gone, copy and delete enabled again
       loadList();
       cardAfterJob(job);
     }
@@ -3414,7 +3577,7 @@ main.addEventListener("change", (ev) => {
     if (t.id === "sr-confirm") { sr.confirmed = t.checked; if ($("#sr-go")) $("#sr-go").disabled = !srCanResume(sr); return; }
   }
   if (ev.target.name === "llm-which") saveLlm(ev.target.value);
-  if (ev.target.id === "owner-filter") { state.ownerFilter = ev.target.value; refreshSessionList(); }
+  if (ev.target.id === "owner-filter") { state.ownerFilter = ev.target.value; drawHomeLists(); }
   if (ev.target.id === "coll-unique" && state.coll) { state.collUnique = ev.target.checked; openCollection(state.coll.cid, "reviews"); }
   if (ev.target.dataset?.runSel) {
     const cid = ev.target.dataset.cid;
@@ -3432,9 +3595,20 @@ main.addEventListener("change", (ev) => {
     syncRunSel(cid);
   }
 });
+main.addEventListener("input", (ev) => {
+  if (ev.target.id === "home-find") { state.homeFind = ev.target.value; drawHomeLists(); }
+});
 main.addEventListener("click", async (ev) => {
   const t = ev.target.closest("button");
   if (!t) return;
+  if (t.dataset.homeRuns) {
+    const cid = t.dataset.homeRuns, open = !state.openCollections.has(cid);
+    state.openCollections[open ? "add" : "delete"](cid);
+    drawHomeLists();
+    main.querySelector(`[data-home-runs="${CSS.escape(cid)}"]`)?.focus();
+    if (open) main.querySelector(`details.coll[data-collection="${CSS.escape(cid)}"]`)?.scrollIntoView({ block: "nearest" });
+    return;
+  }
   if (state.view === "reports" && t.closest?.("#rep-root") && await repHandleClick(t)) return;
   if (t.dataset.t != null) return seek(+t.dataset.t);
   if (t.dataset.action) return decide(t.dataset.action);
@@ -3679,6 +3853,9 @@ function setView(v) {
   $("#tab-reports")?.classList.toggle("active", v === "reports");
   const tabUsers = $("#tab-users");
   if (tabUsers) tabUsers.classList.toggle("active", v === "users");
+  $("#admin-menu > summary")?.classList.toggle("active", v === "users" || v === "trash" || v === "stopped");
+  $("#review-controls").hidden = isTesterUser() || (v !== "review" && v !== "eval");
+  $("fieldset.mode").hidden = isTesterUser() || v !== "review";
   refreshCrumb();
   for (const name of SESSION_VIEWS) $(`#tab-${name}`).classList.toggle("active", v === name);
 }
@@ -4254,13 +4431,11 @@ async function renderTrash(msg = "") {
 
 const trashSelected = () => [...main.querySelectorAll("[data-trash-item]")].filter((b) => b.checked).map((b) => b.dataset.trashItem);
 
-// Session names and collections changed: the next Sessions screen (or the list on screen) must show them.
+// Session names and collections changed: what names them must show the new ones (Sessions reads its own on opening).
 async function refreshLists() {
   const [list, colls] = await Promise.all([api("/api/sessions").catch(() => null), api("/api/collections").catch(() => null)]);
   if (colls) state.collections = colls;
   for (const x of list || []) state.sessionNames[x.id] = x.name;
-  const el = $("#session-list");
-  if (el && list) el.innerHTML = sessionList(filterByOwner(list));
 }
 
 async function restoreTrash(eid, standalone, btn) {
@@ -4342,6 +4517,8 @@ async function initAuth() {
     const nameStr = currentUser.name || currentUser.email;
     const brandStr = currentUser.brand_name ? ` (${currentUser.brand_name})` : "";
     if (userDisplay) userDisplay.textContent = `${nameStr}${brandStr}`;
+    const initials = $("#user-initials");
+    if (initials) initials.textContent = nameStr.split(/[\s.@_-]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
 
     if (badge) {
       badge.textContent = currentUser.role.toUpperCase();

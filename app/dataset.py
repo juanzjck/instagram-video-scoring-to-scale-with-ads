@@ -553,6 +553,15 @@ def list_sessions(owner_id=None, assignee_id=None):
     return sorted(out, key=lambda s: s["updated_at"] or s["id"], reverse=True)
 
 
+def own_session_ids(owner_id=None):
+    """Ids of the saved sessions that are not runs of a collection, plus the open one. owner_id keeps a brand's own."""
+    if not config.UPLOADS.is_dir():
+        return []
+    saved = ((f.name, _load_session(f)) for f in config.UPLOADS.iterdir() if f.is_dir() and config.DATASET_ID_RE.match(f.name))
+    return [sid for sid, s in saved if (not s.get("collection") or sid == config.DATASET_ID)
+            and (owner_id is None or s.get("owner_id") == owner_id)]
+
+
 # --- Tester assignment (FEAT-012): session.json "assignees" = [{user_id, assigned_by, assigned_at}] --------------
 # Read and written by path, never by opening the session. A copy or a child run starts without assignees.
 
