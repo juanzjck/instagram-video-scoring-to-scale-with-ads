@@ -1,0 +1,4 @@
+# One Instagram post or reel link per line. Lines starting with # are ignored.
+# A CSV export with links in any column works too.
+https://www.instagram.com/p/REPLACE_ME_1/
+https://www.instagram.com/reel/REPLACE_ME_2/
