@@ -1,6 +1,6 @@
 # PartGram Product Backlog
 
-*Last updated: 2026-12-17T04:48:19.526004+00:00*
+*Last updated: 2026-12-17T04:53:25.100170+00:00*
 
 ## Summary
 
@@ -46,6 +46,7 @@
 | **PERF-001** | perf | P1 | Slow runs list and evaluations: session.json re-read ~41,000 times, results not persisted | `completed` | - | 3 criteria |
 | **FEAT-026** | feature | P2 | Bento redesign of the review card, Evaluation results, collection Dashboard and Recap | `in_sprint` | sprint-14 | 9 criteria |
 | **SEC-004** | security | P1 | Blind review cards send AI notes to the reviewer's browser | `in_sprint` | sprint-14 | 2 criteria |
+| **SEC-005** | security | P1 | Admin routes work without a login | `ready_for_sprint` | - | 3 criteria |
 
 ## Ticket Details
 
@@ -1329,5 +1330,39 @@
 
 #### Test Plan
 - Regression test with planted AI values at every stage, run against both blind routes
+
+---
+
+### SEC-005: Admin routes work without a login
+- **Type:** security
+- **Priority:** P1
+- **Status:** `ready_for_sprint`
+- **Sprint:** Unassigned
+- **Description:** NO_TESTER only refuses a logged-in tester; a request with no login passes. 34 routes depend on an optional login only, among them the review card, decisions, export, ground truth, dataset upload and reset, processing and session edits. A blind reviewer can read the AI verdict of the open session this way, and anyone who can reach the server can change its data. Found in TASK-14-01; GET /api/videos and /api/decisions confirmed 200 without login on the local stack, the rest listed from the route dependencies. The Docker stack listens on 127.0.0.1 only, which limits it to this computer.
+- **Affected:** app/main.py, app/auth.py, app/static/app.js
+- **Related:** SEC-002, SEC-003, SEC-004
+
+#### Bug Report
+- **Severity:** high
+- **Expected:** 401 without a login
+- **Actual:** 200
+- **Steps to reproduce:**
+  1. Open a session as admin
+  2. Request /api/videos without an Authorization header
+
+#### Deliberation Summary
+- **Dev 1 (Architecture & Strategy):** Replace _deny_tester with a dependency that requires a login and refuses testers; keep the blind link, login, health and static routes public.
+- **Dev 2 (Invariants & Edge Cases):** <img> and <video> cannot send the Authorization header: clips, captions, keyframes and recap media need another way (cookie or short-lived signed URL). Check brand ownership on the open session and the import/collection scripts that call the API.
+- **QA (Testability & Acceptance):** One test walks every route: anything outside a short public list must answer 401 without a login.
+- **Agreed Technical Strategy:** Login required by default, with an explicit public list checked by a test. Do it together with SEC-002 and SEC-003 before the app is reachable from other computers.
+
+#### Acceptance Criteria
+- [ ] Every route outside the public list answers 401 without a login
+- [ ] Testers still get 403 on admin routes and can do their blind review
+- [ ] Clips, keyframes and recap videos still play for logged-in users
+
+#### Test Plan
+- Route walk against an explicit public list
+- Admin, brand, tester and blind link flows
 
 ---

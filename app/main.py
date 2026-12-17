@@ -588,7 +588,7 @@ def tester_card(session_id: str, video_id: str, user: auth.User = Depends(auth.g
     if c.get("captions_url"):
         c["captions_url"] = f"{base}/videos/{video_id}/captions.vtt"
     for f in c.get("frames") or []:
-        if f.get("url", "").startswith("/artifacts/"):
+        if (f.get("url") or "").startswith("/artifacts/"):       # None: a dataset keyframe without an image
             f["url"] = f"{base}/artifacts/" + f["url"][len("/artifacts/"):]
     return c
 
@@ -2064,14 +2064,19 @@ def verdicts():
     return scoring.VERDICTS
 
 
+# The pages load only these from /artifacts (keyframes, recap video / captions / chart). The route has no login (<img> and
+# <video> cannot send one), so the cached model answers and decisions.jsonl in the same folder are not served.
+_ARTIFACT_SUFFIXES = {".jpg", ".jpeg", ".png", ".mp4", ".vtt"}
+
+
 @app.get("/artifacts/{path:path}")
 def artifact(path: str):
-    """Pipeline artifacts (keyframes) of the active dataset."""
+    """Pipeline artifacts (keyframes and recap media) of the active dataset."""
     if config.RUNS is None:
         raise HTTPException(404, "not found")
     root = config.RUNS.resolve()
     p = (root / path).resolve()
-    if not p.is_relative_to(root) or not p.is_file():
+    if not p.is_relative_to(root) or p.suffix.lower() not in _ARTIFACT_SUFFIXES or not p.is_file():
         raise HTTPException(404, "not found")
     return FileResponse(p, headers={"Cache-Control": "no-cache"})     # revalidate, see _frame_url
 

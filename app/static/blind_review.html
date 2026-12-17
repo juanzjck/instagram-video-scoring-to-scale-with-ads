@@ -52,7 +52,7 @@
     const token = window.location.pathname.split("/").pop();
     let state = { videos: [], currentVideoId: null, card: null, startTime: null, timerId: null };
 
-    function esc(s) { return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+    function esc(s) { return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
 
     async function init() {
       try {
@@ -73,12 +73,17 @@
     function renderList() {
       const container = document.getElementById("video-list");
       container.innerHTML = state.videos.map(v => `
-        <div class="video-item ${v.video_id === state.currentVideoId ? 'active' : ''} ${v.decided ? 'decided' : ''}" onclick="selectVideo('${v.video_id}')">
+        <div class="video-item ${v.video_id === state.currentVideoId ? 'active' : ''} ${v.decided ? 'decided' : ''}" data-video-id="${esc(v.video_id)}">
           <span>${esc(v.video_id)}</span>
           <span>${v.decided ? '✓' : ''}</span>
         </div>
       `).join("");
     }
+
+    document.getElementById("video-list").addEventListener("click", (ev) => {
+      const item = ev.target.closest("[data-video-id]");
+      if (item) selectVideo(item.dataset.videoId);
+    });
 
     async function selectVideo(videoId) {
       state.currentVideoId = videoId;
@@ -87,7 +92,7 @@
       const panel = document.getElementById("card-panel");
       panel.innerHTML = "<p>Loading signals...</p>";
       try {
-        const res = await fetch(`/api/blind-review/${token}/videos/${videoId}/card`);
+        const res = await fetch(`/api/blind-review/${token}/videos/${encodeURIComponent(videoId)}/card`);
         if (!res.ok) throw new Error("Failed to load video signals");
         state.card = await res.json();
         renderCard(state.card);
@@ -166,7 +171,7 @@
       const elapsed_ms = Date.now() - state.startTime;
 
       try {
-        const res = await fetch(`/api/blind-review/${token}/videos/${state.currentVideoId}/decision`, {
+        const res = await fetch(`/api/blind-review/${token}/videos/${encodeURIComponent(state.currentVideoId)}/decision`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ verdict, note, elapsed_ms })

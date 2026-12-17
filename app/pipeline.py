@@ -374,16 +374,22 @@ def card(video_id, prompt_id=None):
     }
 
 
+# What the blind card may carry: facts about the post, never anything a model wrote. An allow-list, so a field added to
+# card() stays hidden until it is listed here. `status` is left out: it tells whether the AI has scored the video.
+BLIND_CARD_FIELDS = ("video_id", "caption", "brand", "brand_category", "creator", "hours_since_post", "video_url",
+                     "captions_url", "media_source", "duration_s", "language", "transcript", "metrics",
+                     "text_summary", "na")
+BLIND_FRAME_FIELDS = ("t_s", "frame_id", "url")           # not note / on_screen_text / flagged: the vision model's reading
+
+
 def blind_card(video_id):
-    """Sanitized review card for blind manual review: strictly omits AI scores, verdicts, and prompt metadata."""
+    """The review card for blind manual review: only the allow-listed facts of card(). The AI keys older readers of
+    this payload look up are present and always None."""
     c = card(video_id)
-    c["score"] = None
-    c["prompt_id"] = None
-    c["active_prompt"] = None
-    c["spoken_summary"] = None
-    c["features"] = None
-    c["mode"] = "blind"
-    return c
+    return {**{k: c.get(k) for k in BLIND_CARD_FIELDS},
+            "frames": [{k: f.get(k) for k in BLIND_FRAME_FIELDS} for f in c.get("frames") or []],
+            **dict.fromkeys(("score", "prompt_id", "active_prompt", "spoken_summary", "features")),
+            "mode": "blind"}
 
 
 def captions_vtt(video_id):

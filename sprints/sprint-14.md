@@ -4,14 +4,14 @@
 - **Sprint Goal:** Stop AI content reaching blind reviewers, then give the review card, Evaluation results, collection Dashboard and Recap a readable bento layout without changing scoring.
 - **Features:** SEC-004, FEAT-026
 - **Branch:** `sprint/sprint-14` (branched from `develop`, merges to `develop` only; never merge to `main`/`master`)
-- **Last Updated:** 2026-12-17T04:48:19.535541+00:00
+- **Last Updated:** 2026-12-17T04:53:25.207997+00:00
 
 ## Tasks Breakdown
 
 | Task ID | Feature | Title | Assigned Role | Status | Files |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **TASK-14-01** | SEC-004 | Blind card returns only factual fields | `senior-ai-system-developer` | `pending` | `app/pipeline.py`, `app/main.py`, `app/static/blind_review.html`, `tests/test_blind_review_offline.py`, `tests/test_tester_assignment_offline.py` |
-| **TASK-14-02** | FEAT-026 | Shared bento grid, ink-on-mint and accessibility base | `senior-ai-system-developer` | `pending` | `app/static/style.css`, `app/static/app.js`, `app/static/index.html`, `tests/test_bento_ui.py`, `tests/test_sessions_ui.py`, `tests/test_resume_ui.py` |
+| **TASK-14-01** | SEC-004 | Blind card returns only factual fields | `senior-ai-system-developer` | `dev_complete` | `app/pipeline.py`, `app/main.py`, `app/static/blind_review.html`, `tests/test_blind_review_offline.py`, `tests/test_tester_assignment_offline.py` |
+| **TASK-14-02** | FEAT-026 | Shared bento grid, ink-on-mint and accessibility base | `senior-ai-system-developer` | `dev_complete` | `app/static/style.css`, `app/static/app.js`, `app/static/index.html`, `tests/test_bento_ui.py`, `tests/test_sessions_ui.py`, `tests/test_resume_ui.py` |
 | **TASK-14-03** | FEAT-026 | Evaluation results: top tiles | `senior-ai-system-developer` | `pending` | `app/static/style.css`, `app/static/app.js`, `app/static/index.html`, `tests/test_bento_ui.py` |
 | **TASK-14-04** | FEAT-026 | Collection Dashboard and Recap tiles | `senior-ai-system-developer` | `pending` | `app/static/style.css`, `app/static/app.js`, `app/static/index.html`, `tests/test_bento_ui.py` |
 | **TASK-14-05** | FEAT-026 | Keep card timings from before and after the redesign apart | `senior-ai-system-developer` | `pending` | `app/evaluate.py`, `app/config.py`, `app/static/app.js`, `tests/test_bento_ui.py` |
@@ -22,7 +22,7 @@
 ## Task Details & Acceptance Criteria
 
 ### TASK-14-01: Blind card returns only factual fields
-- **Status:** `pending`
+- **Status:** `dev_complete`
 - **Description:** Allow-list in pipeline.blind_card, used by the public link and the tester route. In blind_review.html escape quotes in esc() and replace the inline onclick that holds a raw video_id with a data attribute.
 
 #### Acceptance Criteria
@@ -37,7 +37,7 @@
 ---
 
 ### TASK-14-02: Shared bento grid, ink-on-mint and accessibility base
-- **Status:** `pending`
+- **Status:** `dev_complete`
 - **Description:** 12-column .bento with .tile and size classes, container breakpoints at 900 and 600 px, ink text on mint buttons, darker muted/tester/admin chips, global visible focus, reduced motion and [hidden] rule. Add .bento beside .top/.grid2; leave .rep-* alone. Bump the static versions and their six test assertions.
 
 #### Acceptance Criteria
