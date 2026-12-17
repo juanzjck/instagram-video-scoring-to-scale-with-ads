@@ -614,6 +614,8 @@ def tester_captions(session_id: str, video_id: str, user: auth.User = Depends(au
 def tester_frame(session_id: str, video_id: str, file: str, user: auth.User = Depends(auth.get_current_user)):
     """Tester: a keyframe of the assigned session. Only frames: recaps (which show AI verdicts) are not reachable."""
     paths = _tester_paths(session_id, user)
+    if "\0" in video_id + file:
+        raise HTTPException(404, "not found")
     root = (paths["RUNS"] / video_id / "frames").resolve()
     p = (root / file).resolve()
     if not p.is_relative_to(paths["RUNS"].resolve()) or p.parent != root or not p.is_file():
@@ -2072,7 +2074,7 @@ _ARTIFACT_SUFFIXES = {".jpg", ".jpeg", ".png", ".mp4", ".vtt"}
 @app.get("/artifacts/{path:path}")
 def artifact(path: str):
     """Pipeline artifacts (keyframes and recap media) of the active dataset."""
-    if config.RUNS is None:
+    if config.RUNS is None or "\0" in path:
         raise HTTPException(404, "not found")
     root = config.RUNS.resolve()
     p = (root / path).resolve()

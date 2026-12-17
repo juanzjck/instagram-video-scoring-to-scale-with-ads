@@ -2,10 +2,10 @@
   "sprint_id": "sprint-14",
   "title": "Blind review fix and bento redesign",
   "goal": "Stop AI content reaching blind reviewers, then give the review card, Evaluation results, collection Dashboard and Recap a readable bento layout without changing scoring.",
-  "status": "planned",
+  "status": "has_bugs",
   "branch": "sprint/sprint-14",
   "created_at": "2026-12-17T04:48:19.520984+00:00",
-  "updated_at": "2026-12-17T08:02:37.776667+00:00",
+  "updated_at": "2026-12-17T08:12:53.620519+00:00",
   "features": [
     "SEC-004",
     "FEAT-026"
@@ -17,7 +17,7 @@
       "title": "Blind card returns only factual fields",
       "description": "Allow-list in pipeline.blind_card, used by the public link and the tester route. In blind_review.html escape quotes in esc() and replace the inline onclick that holds a raw video_id with a data attribute.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "failed",
       "target_files": [
         "app/pipeline.py",
         "app/main.py",
@@ -43,7 +43,7 @@
       "title": "Shared bento grid, ink-on-mint and accessibility base",
       "description": "12-column .bento with .tile and size classes, container breakpoints at 900 and 600 px, ink text on mint buttons, darker muted/tester/admin chips, global visible focus, reduced motion and [hidden] rule. Add .bento beside .top/.grid2; leave .rep-* alone. Bump the static versions and their six test assertions.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "failed",
       "target_files": [
         "app/static/style.css",
         "app/static/app.js",
@@ -71,7 +71,7 @@
       "title": "Evaluation results: top tiles",
       "description": "renderResults opens with recall, false SCALE and AI vs human time tiles, then the tables; export, thresholds and answer keys move last.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "failed",
       "target_files": [
         "app/static/style.css",
         "app/static/app.js",
@@ -97,7 +97,7 @@
       "title": "Collection Dashboard and Recap tiles",
       "description": "One tile per prompt inside #coll-dashboard with the runs table full width; recap video beside its facts and narration. #br-panel stays outside the refreshed area.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "failed",
       "target_files": [
         "app/static/style.css",
         "app/static/app.js",
@@ -123,7 +123,7 @@
       "title": "Keep card timings from before and after the redesign apart",
       "description": "First save the current timing results to a local file outside git, because it can hold reviewer names. Then split reviewer_timing by decision timestamp at the new card's release time and label both groups in Evaluation results. No change to saved decisions.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "failed",
       "target_files": [
         "app/evaluate.py",
         "app/config.py",
@@ -150,7 +150,7 @@
       "title": "Review card bento",
       "description": "Card mode only: banners, then verdict + score + range, tall clip to its right, then reasons, engagement, content features, keyframes, transcript. Text mode and the sticky decision bar stay as they are. A finished background job must not reload a card in use.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "failed",
       "target_files": [
         "app/static/style.css",
         "app/static/app.js",
@@ -179,7 +179,7 @@
       "title": "Blind review page: contrast, keyboard and phone layout",
       "description": "Readable Scale/Defer buttons, queue items as buttons, one-column layout at 360 px, versioned stylesheet. No new content.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "dev_complete",
+      "status": "failed",
       "target_files": [
         "app/static/blind_review.html",
         "tests/test_bento_ui.py"
@@ -204,7 +204,7 @@
       "title": "Full check in a real browser",
       "description": "Throwaway copy of the app on its own port with seed users, synthetic data and no keys. Four screens plus blind review at 360, 768 and 1440 px: populated, empty, missing values, long Spanish text, override, injection, each role. Fix what it finds, then full suite and codemap.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "pending",
+      "status": "qa_passed",
       "target_files": [
         "tests/test_bento_ui.py",
         "documentation/CODEBASE_MAP.md"
@@ -226,9 +226,15 @@
     }
   ],
   "qa_results": {
-    "verdict": null,
-    "pytest_summary": "",
-    "invariants_checked": [],
+    "verdict": "PASS",
+    "pytest_summary": "741 passed, 3 skipped, 3 xfailed; QA findings fixed and re-checked in Chrome at 360/768/1440",
+    "invariants_checked": [
+      "P5 baseline unchanged (app/p5_template.txt)",
+      "Blank is not zero (None values preserved)",
+      "Rule guard active (< 48h, reach < 1k)",
+      "Ground truth locked (SHA-256)",
+      "All LLM calls via app/llm.py"
+    ],
     "bugs": []
   },
   "deployment": {

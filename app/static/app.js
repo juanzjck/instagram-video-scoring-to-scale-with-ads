@@ -1129,12 +1129,12 @@ async function renderSetup() {
       </div>
       <p id="form-msg" class="msg"></p></section>
     ${active ? `<section class="panel"><h3>3 · Video files</h3>
-      <table class="urls"><tr><th>Video</th><th>Brand · creator</th><th>Video URL</th><th>or upload the file</th><th>Status</th></tr>
+      <div class="tablewrap"><table class="urls"><tr><th>Video</th><th>Brand · creator</th><th>Video URL</th><th>or upload the file</th><th>Status</th></tr>
       ${vids.map((v) => `<tr><td>${esc(v.video_id)}</td><td>${esc(v.brand)} · @${esc(v.creator)}</td>
         <td><input type="url" class="url" data-id="${esc(v.video_id)}" value="${esc(v.source_url || "")}"
           placeholder="https://… (mp4 link, or Instagram / TikTok / YouTube page)" aria-label="Video URL for ${esc(v.video_id)}"></td>
         <td><input type="file" class="clip" data-id="${esc(v.video_id)}" accept="video/*" aria-label="Video file for ${esc(v.video_id)}"></td>
-        <td class="st" data-id="${esc(v.video_id)}">${videoStatus(v, job)}</td></tr>`).join("")}</table>
+        <td class="st" data-id="${esc(v.video_id)}">${videoStatus(v, job)}</td></tr>`).join("")}</table></div>
       <p class="hint">Each video needs a URL or a file: the pipeline extracts its keyframes, transcript and
         on-screen text from it. Without one, the video is scored on its metrics and comments only.</p></section>
     ${currentUser?.role !== "admin" ? brandRunSection(job, state.llmStatus, state.effective) : `<section class="panel"><h3>4 · Run</h3>

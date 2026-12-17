@@ -88,6 +88,7 @@ button { font: inherit; cursor: pointer; }
 .empty { padding: 60px; text-align: center; }
 .head h1 { font-size: 20px; }
 .head .meta { font-size: 13px; margin-top: 4px; }
+.head { overflow-wrap: anywhere; }
 .head .cap { color: var(--heading); margin-top: 8px; }
 .banner { border-radius: 10px; padding: 10px 14px; margin-top: 12px; font-size: 14px; }
 .banner.warn { background: var(--warn-bg); color: var(--warn); }
@@ -218,6 +219,7 @@ main, .panel { min-width: 0; }
 .row select, .urls input.url { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font: inherit; }
 .urls input.url { width: 100%; min-width: 260px; }
 .urls td { vertical-align: middle; }
+.row label, .row select, .row input { max-width: 100%; }  /* a long option must not widen a phone page */
 .hint { font-size: 13px; margin: 10px 0 0; }
 .hint code { background: var(--icon-bg); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
 .msg { font-size: 13px; margin: 10px 0 0; color: var(--heading); }

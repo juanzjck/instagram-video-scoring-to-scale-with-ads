@@ -467,3 +467,22 @@ def test_a_decision_always_belongs_to_the_card_on_screen(tmp_path):
         ok(String(posts) === "b,b", "decisions: " + posts);
         ok(/AI result changed/.test(els["#logged"].textContent), "the reviewer is told why");
       })();""")
+
+
+# ---- QA in a real browser (TASK-14-08): the two pages that still scrolled sideways at 360 px
+
+def _sets(selectors, prop, values):
+    return any(s in selectors and d.get(prop) in values for s, d in _rules())
+
+
+def test_long_caption_word_wraps_in_the_card_head():
+    assert _sets({".head .cap", ".head", ".panel", "main", "#main", "body"}, "overflow-wrap", {"anywhere", "break-word"})
+
+
+def test_bulk_run_select_fits_a_phone():
+    assert _sets({"#br-provider", ".br-settings select", ".br-panel select", ".row.llm select", ".row select", "select"},
+                 "max-width", {"100%"})
+
+
+def test_the_dataset_video_table_scrolls_inside_its_panel():
+    assert '<div class="tablewrap"><table class="urls">' in JS

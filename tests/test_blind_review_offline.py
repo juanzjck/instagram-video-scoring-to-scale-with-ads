@@ -260,6 +260,7 @@ def test_tester_card_with_keyframes_that_have_no_image(unauth_client, planted, m
 
 def test_artifacts_serve_media_but_not_cached_answers(unauth_client, planted):
     assert unauth_client.get(f"/artifacts/{VID}/frames/kf_00_t001.jpg").status_code == 200
+    assert unauth_client.get("/artifacts/x%00.png").status_code == 404          # was a 500
     config.DECISIONS_LOG.write_text('{"ai_verdict": "ZZVERDICT"}')
     cached = [p for p in config.RUNS.rglob("*") if p.suffix in (".json", ".jsonl")]
     assert len(cached) == 4                             # preprocess, features, the score and the decision log
