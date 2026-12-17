@@ -1,0 +1,136 @@
+{
+  "sprint_id": "sprint-15",
+  "title": "Login required everywhere, and a backup that survives a remount",
+  "goal": "No route answers without a login unless it is on a short public list; a token counts only while its account exists; the uploads/ backup is verified from the drive itself.",
+  "status": "planned",
+  "branch": "sprint/sprint-15",
+  "created_at": "2026-12-17T16:14:06.591031+00:00",
+  "updated_at": "2026-12-17T16:14:07.581971+00:00",
+  "features": [
+    "SEC-002",
+    "SEC-003",
+    "SEC-005",
+    "BUG-006"
+  ],
+  "tasks": [
+    {
+      "id": "TASK-15-01",
+      "feature_id": "SEC-002",
+      "title": "A token counts only while its account exists",
+      "description": "",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "dev_complete",
+      "target_files": [
+        "app/auth.py",
+        "tests/conftest.py",
+        "tests/test_login_required_offline.py"
+      ],
+      "dependencies": [],
+      "acceptance_criteria": [
+        "Deleted account: 401 at once; changed role counts at once; a blind link's token is not a login"
+      ],
+      "test_requirements": [
+        "Delete and demote with a live token"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-15-02",
+      "feature_id": "SEC-003",
+      "title": "Remove the public account list",
+      "description": "",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "dev_complete",
+      "target_files": [
+        "app/main.py",
+        "tests/test_auth_rbac_offline.py"
+      ],
+      "dependencies": [],
+      "acceptance_criteria": [
+        "GET /api/auth/users is gone; /api/admin/users stays admin only"
+      ],
+      "test_requirements": [
+        "No login, brand, admin"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-15-03",
+      "feature_id": "SEC-005",
+      "title": "Login required by default, with an explicit public list",
+      "description": "",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "dev_complete",
+      "target_files": [
+        "app/main.py",
+        "tests/test_login_required_offline.py"
+      ],
+      "dependencies": [
+        "TASK-15-01"
+      ],
+      "acceptance_criteria": [
+        "Every route outside PUBLIC_ROUTES answers 401 without a login"
+      ],
+      "test_requirements": [
+        "Walk every route"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-15-04",
+      "feature_id": "SEC-005",
+      "title": "Signed links for clips, captions, keyframes and recaps; downloads and the last save send the login",
+      "description": "",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "dev_complete",
+      "target_files": [
+        "app/auth.py",
+        "app/main.py",
+        "app/pipeline.py",
+        "app/dataset.py",
+        "app/static/app.js"
+      ],
+      "dependencies": [
+        "TASK-15-03"
+      ],
+      "acceptance_criteria": [
+        "A link opens one file of one session for 12 to 13 hours; media still plays for admin, brand, tester and blind link"
+      ],
+      "test_requirements": [
+        "Tampered, expired and other-session links; browser check"
+      ],
+      "dev_notes": ""
+    },
+    {
+      "id": "TASK-15-05",
+      "feature_id": "BUG-006",
+      "title": "Build the backup on the Mac, copy, remount, then verify",
+      "description": "",
+      "assigned_role": "senior-ai-system-developer",
+      "status": "pending",
+      "target_files": [
+        "scripts/backup_uploads.py"
+      ],
+      "dependencies": [],
+      "acceptance_criteria": [
+        "All 167,262 files match after a remount"
+      ],
+      "test_requirements": [
+        "Trial on exFAT, then the real backup"
+      ],
+      "dev_notes": ""
+    }
+  ],
+  "qa_results": {
+    "verdict": null,
+    "pytest_summary": "",
+    "invariants_checked": [],
+    "bugs": []
+  },
+  "deployment": {
+    "needed": false,
+    "deployed": false,
+    "endpoint_checked": "",
+    "status": "pending"
+  }
+}
