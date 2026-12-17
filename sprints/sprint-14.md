@@ -4,7 +4,7 @@
 - **Sprint Goal:** Stop AI content reaching blind reviewers, then give the review card, Evaluation results, collection Dashboard and Recap a readable bento layout without changing scoring.
 - **Features:** SEC-004, FEAT-026
 - **Branch:** `sprint/sprint-14` (branched from `develop`, merges to `develop` only; never merge to `main`/`master`)
-- **Last Updated:** 2026-12-17T07:56:41.409519+00:00
+- **Last Updated:** 2026-12-17T08:02:37.776667+00:00
 
 ## Tasks Breakdown
 
@@ -15,7 +15,7 @@
 | **TASK-14-03** | FEAT-026 | Evaluation results: top tiles | `senior-ai-system-developer` | `dev_complete` | `app/static/style.css`, `app/static/app.js`, `app/static/index.html`, `tests/test_bento_ui.py` |
 | **TASK-14-04** | FEAT-026 | Collection Dashboard and Recap tiles | `senior-ai-system-developer` | `dev_complete` | `app/static/style.css`, `app/static/app.js`, `app/static/index.html`, `tests/test_bento_ui.py` |
 | **TASK-14-05** | FEAT-026 | Keep card timings from before and after the redesign apart | `senior-ai-system-developer` | `dev_complete` | `app/evaluate.py`, `app/config.py`, `app/static/app.js`, `tests/test_bento_ui.py` |
-| **TASK-14-06** | FEAT-026 | Review card bento | `senior-ai-system-developer` | `pending` | `app/static/style.css`, `app/static/app.js`, `app/static/index.html`, `tests/test_bento_ui.py` |
+| **TASK-14-06** | FEAT-026 | Review card bento | `senior-ai-system-developer` | `dev_complete` | `app/static/style.css`, `app/static/app.js`, `app/static/index.html`, `tests/test_bento_ui.py` |
 | **TASK-14-07** | FEAT-026 | Blind review page: contrast, keyboard and phone layout | `senior-ai-system-developer` | `dev_complete` | `app/static/blind_review.html`, `tests/test_bento_ui.py` |
 | **TASK-14-08** | FEAT-026 | Full check in a real browser | `senior-ai-system-developer` | `pending` | `tests/test_bento_ui.py`, `documentation/CODEBASE_MAP.md` |
 
@@ -96,7 +96,7 @@
 ---
 
 ### TASK-14-06: Review card bento
-- **Status:** `pending`
+- **Status:** `dev_complete`
 - **Description:** Card mode only: banners, then verdict + score + range, tall clip to its right, then reasons, engagement, content features, keyframes, transcript. Text mode and the sticky decision bar stay as they are. A finished background job must not reload a card in use.
 
 #### Acceptance Criteria

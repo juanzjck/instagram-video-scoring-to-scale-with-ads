@@ -1460,9 +1460,10 @@ const rerenderPrompts = () => (state.view === "prompts" ? renderPromptLibrary() 
 
 function poll() {
   clearInterval(state.pollId);
-  state.pollId = setInterval(async () => {
+  const id = state.pollId = setInterval(async () => {
     let job, vids;
     try { [job, vids] = await Promise.all([api("/api/pipeline/status"), listVideos().catch(() => [])]); } catch (_) { return; }
+    if (state.pollId !== id) return;                  // a slow tick: the end of the job was already handled
     state.job = job;
     updateJobBanner(job);
     const btn = $("#process-all");
@@ -1477,14 +1478,38 @@ function poll() {
       if ($("#start")) $("#start").disabled = job.running;
     }
     if (!job.running) {
-      clearInterval(state.pollId);
+      clearInterval(id); state.pollId = null;
       $("#generate")?.removeAttribute("disabled");
       if (state.session) $("#ds-reset")?.removeAttribute("disabled");
       if (state.view === "home") main.querySelectorAll("[data-copy-session], [data-delete-session], [data-delete-collection], [data-delete-runs]").forEach((b) => b.removeAttribute("disabled"));
       loadList();
-      if (state.view === "review" && state.videoId) openVideo(state.videoId);
+      cardAfterJob(job);
     }
   }, 1500);
+}
+
+// Reloading the card resets its clip, override note and decision timer, so a card in use is never reloaded under the
+// reviewer: the clip was played, an override is open or typed, or the decision is still being timed.
+function cardInUse() {
+  const v = main.querySelector("video");
+  if (v && (!v.paused || v.currentTime > 0)) return true;
+  if ($("#ov")?.classList.contains("open") || $("#ov-note")?.value.trim()) return true;
+  return !!$("#elapsed") && !main.querySelector(".decision button:disabled");      // decide() disables the buttons
+}
+
+// A job ended: show its result on the open card, or offer it. state.cardStale lasts until the card is read again.
+function cardAfterJob(job) {
+  if (!state.videoId || !(jobIsHere(job) || job.kind === "bulk")) return;      // another session's job changes nothing here
+  state.cardStale = true;
+  if (state.view !== "review") return;                  // the Review tab reads it again
+  if (!cardInUse()) { openVideo(state.videoId); return; }
+  if ($("#card-new")) return;
+  const el = document.createElement("p");
+  el.id = "card-new";
+  el.className = "banner job-running card-new";
+  el.style.top = `${($(".topbar")?.offsetHeight || 0) + 8}px`;
+  el.innerHTML = '<button class="btn ghost small" id="card-reload">New results available, reload card</button>';
+  main.prepend(el);
 }
 
 async function startPipeline() {
@@ -1565,23 +1590,27 @@ async function uploadAnswerKeys() {
 }
 
 // ------------------------------------------------------------------ card pieces
+// The verdict tile of the card: the final verdict in words, then the score and its range.
 function scoreBlock(s) {
-  if (!s) return "";
-  const has = s.score != null;
-  return `
+  const has = s.score != null, na = '<span class="na">not available</span>';
+  return `<p class="verdict">${chip(s.verdict)}</p>
     <div class="score-row">
-      <div class="score-num">${has ? s.score : "—"}<small> / 100</small></div>
-      <div>${chip(s.verdict)}<div style="font-size:13px;margin-top:4px">Confidence: <b>${esc(s.confidence || "n/a")}</b></div></div>
-      <button class="btn ghost small" id="tts" style="margin-left:auto">🔊 Listen to summary</button>
+      <div class="score-num">${has ? `${s.score}<small> / 100</small>` : `<small>Score ${na}</small>`}</div>
+      <div class="confidence">Confidence: <b>${s.confidence ? esc(s.confidence) : na}</b></div>
+      <button class="btn ghost small" id="tts">🔊 Listen to summary</button>
     </div>
-    ${has ? `
+    ${!has ? "" : s.score_low == null || s.score_high == null ? `<p class="tile-note">Plausible range ${na}</p>` : `
     <div class="range" role="img" aria-label="Score ${s.score}, plausible range ${s.score_low} to ${s.score_high}">
       <div class="band" style="left:${s.score_low}%;width:${Math.max(1, s.score_high - s.score_low)}%"></div>
       <div class="mark" style="left:${s.score}%"></div>
     </div>
     <div class="range-labels"><span>0</span>
-      <span>plausible range <b>${s.score_low}–${s.score_high}</b> (${esc(s.range_source)})</span><span>100</span></div>` : ""}
-    <ol class="reasons">${s.reasons.map((r) => `<li>${linkTs(esc(r))}</li>`).join("")}</ol>
+      <span>plausible range <b>${s.score_low}–${s.score_high}</b> (${esc(s.range_source)})</span><span>100</span></div>`}`;
+}
+
+function reasonsBlock(s) {
+  return `${s.reasons?.length ? `<ol class="reasons">${s.reasons.map((r) => `<li>${linkTs(esc(r))}</li>`).join("")}</ol>`
+    : '<p class="na">not available</p>'}
     ${s.usage?.model ? `<p class="hint">Scored by ${esc(s.usage.provider || "anthropic")} / ${esc(s.usage.model)}${s.prompt_id ? ` · prompt ${esc(s.prompt_id)}` : ""}</p>` : ""}`;
 }
 
@@ -1640,7 +1669,7 @@ function chart(m) {
   const max = Math.max(0.01, ...rates.map(([, v]) => v || 0));
   const row = (name, width, text, alt) => `
     <div class="bar-row"><span>${name}</span>
-      <div class="track">${width == null ? "" : `<div class="fill ${alt ? "alt" : ""}" style="width:${Math.min(100, width)}%"></div>`}</div>
+      ${width == null ? "<span></span>" : `<div class="track"><div class="fill ${alt ? "alt" : ""}" style="width:${Math.min(100, width)}%"></div></div>`}
       <span class="v ${text == null ? "na" : ""}">${text ?? "not available"}</span></div>`;
   const r = m.raw;
   return `<div class="bars">
@@ -1676,11 +1705,12 @@ function decisionBar() {
 
 // ------------------------------------------------------------------ views
 function renderCard(c) {
+  const or = (v, what, pre = "") => (v == null && mode() === "card" ? `${what} not available` : pre + esc(v));   // text mode keeps its markup
   const head = `<section class="panel head">
-      <h1>${esc(c.brand)} <span style="font-weight:400">· @${esc(c.creator)}</span></h1>
-      <div class="meta">${esc(c.video_id)} · ${esc(c.brand_category)} · posted ${c.hours_since_post ?? "?"}h ago ·
+      <h1>${or(c.brand, "Brand")} <span style="font-weight:400">· ${or(c.creator, "creator", "@")}</span></h1>
+      <div class="meta">${esc(c.video_id)} · ${or(c.brand_category, "category")} · ${c.hours_since_post == null && mode() === "card" ? "posting time not available" : `posted ${c.hours_since_post ?? "?"}h ago`} ·
         spoken language: ${esc(c.language || "not available")} · media: ${esc(c.media_source || "not available")}</div>
-      <div class="cap">${esc(c.caption)}</div>${c.prompt_id !== c.active_prompt
+      <div class="cap">${or(c.caption, "Caption")}</div>${c.prompt_id !== c.active_prompt
         ? `<p class="hint">This session's run used <b>${esc(c.prompt_id)}</b>; the active (adopted) prompt is <b>${esc(c.active_prompt)}</b>.</p>` : ""}${c.mixed
         ? `<p class="hint"><span class="chip mixed">mixed run</span> This video was scored on <b>${esc(c.provider || "not available")}</b> (the run used more than one provider with the same model id).</p>` : ""}${mode() === "card" ? banners(c) : ""}</section>`;
 
@@ -1698,21 +1728,20 @@ function renderCard(c) {
       + decisionBar();
   } else {
     main.innerHTML = head + `
-      <section class="panel top">
-        <div>${c.video_url ? `<video controls playsinline preload="metadata" src="${esc(c.video_url)}">
+      <div class="bento card-grid">
+        <section class="panel tile t-8"><h3 class="tile-name">Final verdict</h3>${scoreBlock(c.score)}</section>
+        <section class="panel tile t-4 t-tall" aria-label="Clip">${c.video_url ? `<video controls playsinline preload="metadata" src="${esc(c.video_url)}">
             ${c.captions_url ? `<track kind="captions" srclang="${esc(c.language || "und")}" label="Transcript" src="${esc(c.captions_url)}" default>` : ""}
-          </video>` : `<div class="no-video">No clip on disk.<br>Dataset fixtures used.</div>`}</div>
-        <div>${scoreBlock(c.score)}</div>
-      </section>
-      <section class="panel"><h3>Keyframes · AI notes</h3>${strip(c.frames)}</section>
-      <div class="grid2">
-        <section class="panel"><h3>Engagement</h3>${chart(c.metrics)}</section>
-        <section class="panel"><h3>Content features</h3>${features(c.features)}</section>
+          </video>` : `<div class="no-video">No clip on disk.<br>Dataset fixtures used.</div>`}</section>
+        <section class="panel tile t-8"><h3 class="tile-name">Reasons</h3>${reasonsBlock(c.score)}</section>
+        <section class="panel tile t-6"><h3 class="tile-name">Engagement</h3>${chart(c.metrics)}</section>
+        <section class="panel tile t-6"><h3 class="tile-name">Content features</h3>${features(c.features)}</section>
+        <section class="panel tile t-12"><h3 class="tile-name">Keyframes · AI notes</h3>${strip(c.frames)}</section>
+        <section class="panel tile t-12"><h3 class="tile-name">Transcript</h3>${
+          c.transcript == null ? "<p>not available</p>" : !c.transcript.length ? "<p>No speech detected.</p>"
+          : `<ul class="transcript">${c.transcript.map((s) =>
+              `<li>${linkTs(esc(fmtTs(s.start_s)))} ${esc(s.text)}</li>`).join("")}</ul>`}</section>
       </div>
-      <section class="panel"><h3>Transcript</h3>${
-        c.transcript == null ? "<p>not available</p>" : !c.transcript.length ? "<p>No speech detected.</p>"
-        : `<ul class="transcript">${c.transcript.map((s) =>
-            `<li>${linkTs(esc(fmtTs(s.start_s)))} ${esc(s.text)}</li>`).join("")}</ul>`}</section>
       <details class="panel"><summary>What the model read (flatten, 7 sections)</summary>
         <pre class="text" id="mm-summary">loading…</pre></details>`
       + decisionBar();
@@ -1737,13 +1766,22 @@ async function openVideo(id) {
   state.videoId = id;
   main.innerHTML = `<p class="empty">Loading…</p>`;
   try {
-    state.card = await api(`/api/videos/${id}/card`);
+    const card = await api(`/api/videos/${id}/card`);
+    if (state.videoId !== id) return;                   // a slower answer for a video already left
+    state.card = card;
+    state.cardStale = false;
     renderCard(state.card);
-  } catch (e) { main.innerHTML = `<p class="empty">Error: ${esc(e.message)}</p>`; }
+  } catch (e) { if (state.videoId === id) main.innerHTML = `<p class="empty">Error: ${esc(e.message)}</p>`; }
   loadList();
 }
 
+// Draw the open card again, or read it again when a job ended since it was read.
+function showCard() {
+  if (state.cardStale) openVideo(state.videoId); else renderCard(state.card);
+}
+
 async function decide(action) {
+  const card = state.card;                              // the decision belongs to the card on screen
   const body = { action, reviewer: $("#reviewer").value, mode: mode(),
     elapsed_ms: Math.round(performance.now() - state.startedAt), note: "" };
   if (action === "override") {
@@ -1752,7 +1790,14 @@ async function decide(action) {
     if (!body.note.trim()) { $("#logged").textContent = "An override needs a note."; return; }
   }
   try {
-    const r = await api(`/api/videos/${state.videoId}/decision`, {
+    if (state.cardStale) {                              // a job ended since: the server compares with its newest verdict
+      const now = await api(`/api/videos/${card.video_id}/card`);
+      if (now.score?.verdict !== card.score?.verdict) {
+        $("#logged").textContent = "Not logged: the AI result changed. Reload the card, then decide.";
+        return;
+      }
+    }
+    const r = await api(`/api/videos/${card.video_id}/decision`, {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     clearInterval(state.timerId);
     $("#logged").textContent = `Logged ${r.ts}: ${label(r.human_verdict)} in ${(r.elapsed_ms / 1000).toFixed(1)}s — ` +
@@ -3366,6 +3411,7 @@ main.addEventListener("click", async (ev) => {
   if (state.view === "reports" && t.closest?.("#rep-root") && await repHandleClick(t)) return;
   if (t.dataset.t != null) return seek(+t.dataset.t);
   if (t.dataset.action) return decide(t.dataset.action);
+  if (t.id === "card-reload") return openVideo(state.videoId);
   if (t.id === "ov-toggle") return $("#ov").classList.toggle("open");
   if (t.id === "eval-run") return renderResults(true);
   if (t.id === "home-new") { setView("setup"); return resetDataset(); }
@@ -3617,10 +3663,10 @@ $("#tab-trash")?.addEventListener("click", () => openTrash());
 $("#tab-stopped")?.addEventListener("click", () => openStoppedRuns());
 $("#tab-setup").addEventListener("click", () => { setView("setup"); clearInterval(state.timerId); renderSetup(); });
 $("#tab-recap").addEventListener("click", () => { setView("recap"); clearInterval(state.timerId); renderRecap(); });
-$("#tab-review").addEventListener("click", () => { setView("review"); state.card ? renderCard(state.card) : (main.innerHTML = '<p class="empty">Select a video.</p>'); });
+$("#tab-review").addEventListener("click", () => { setView("review"); state.card ? showCard() : (main.innerHTML = '<p class="empty">Select a video.</p>'); });
 $("#tab-eval").addEventListener("click", () => { setView("eval"); clearInterval(state.timerId); renderEval(); });
 document.querySelectorAll('input[name="mode"]').forEach((r) =>
-  r.addEventListener("change", () => { if (state.view === "review" && state.card) renderCard(state.card); }));
+  r.addEventListener("change", () => { if (state.view === "review" && state.card) showCard(); }));
 
 const savedName = (() => { try { return localStorage.getItem("reviewer") || ""; } catch (_) { return ""; } })();
 $("#reviewer").value = savedName;

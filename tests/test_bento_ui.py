@@ -293,3 +293,177 @@ ok(!/<video|href=|0s/.test(h) && h.includes('No video file for this recap') && h
 def test_decision_times_of_the_previous_card_are_shown_apart():
     assert '"card_before"].filter((m) => m !== "card_before" || t[m]?.decisions)' in JS      # hidden while there is none
     assert "with the previous card design" in JS
+
+
+# ---------------------------------------------------------------- review card (TASK-14-06)
+
+_CARD = r"""
+let view = 'card', timers = 0;
+const mode = () => view, main = { innerHTML: '' }, $ = () => null, startTimer = () => { timers++; }, asked = [];
+const api = (u) => { asked.push(u); return { then: () => {} }; };
+eval('(() => {' + base + line('const pct') + line('const int') + cut('const linkTs =', 'function seek') + cut('function scoreBlock', 'function startTimer') + ';globalThis.renderCard = renderCard; })()');
+const card = (o = {}) => ({ video_id: 'vid_001', caption: 'Cap <1>', brand: 'B & C', brand_category: 'food', creator: 'ana', hours_since_post: 72, video_url: '/clip?a=1&b="',
+  captions_url: '/c.vtt', media_source: 'download', language: 'es', prompt_id: 'P6.2', active_prompt: 'P6.2', mixed: false, provider: 'p', injection_flags: [], text_summary: 'reach: <5>',
+  frames: [{ t_s: 3, note: 'n <x>', on_screen_text: null, flagged: false, url: '/k.jpg' }], transcript: [{ start_s: 4, end_s: 6, text: 'Hola <b>' }],
+  features: { hook_strength: 'strong', product_visible: true, product_first_seen_s: 2, brand_match: 'high', cta_present: true, cta_t_s: 24, face_on_screen: false, safety_issues: [], hook_reason: 'why' },
+  metrics: { raw: { reach: 48210, views: 61200, likes: 3100, comments: 142, shares: 420, saved: 980 }, rates: { engagement_rate: 0.0963, save_rate: 0.0203, share_rate: 0.0087 }, skip_rate_pct: 31.4, avg_watch_time_s: 11.2 },
+  score: { score: 82, score_low: 74, score_high: 88, range_source: 'model', verdict: 'SCALE', confidence: 'HIGH', reasons: ['At 0:02 <i>'], rule_hits: [], usage: { provider: 'anthropic', model: 'm' }, prompt_id: 'P6.2', raw_output: 'RAW <o>' }, ...o });
+const draw = (o, m) => { renderCard(card(o)); clean(main.innerHTML, m); return main.innerHTML; };
+const ORDER = ['Final verdict', 'aria-label="Clip"', '>Reasons<', '>Engagement<', '>Content features<', '>Keyframes', '>Transcript<', 'What the model read', 'class="panel decision"'];
+const inOrder = (h, xs, m) => { const at = xs.map((x) => h.indexOf(x)); ok(at.every((x, i) => x >= 0 && (!i || x > at[i - 1])), m + ' ' + at); };
+"""
+
+
+def test_review_card_tiles_order_and_content(tmp_path):
+    _node(tmp_path, _CARD + r"""
+let h = draw({}, 'scored');
+inOrder(h, ['panel head', 'class="bento', ...ORDER], 'DOM order');
+ok([...h.matchAll(/panel tile ([^"]*)"/g)].map((m) => m[1]).join() === 't-8,t-4 t-tall,t-8,t-6,t-6,t-12,t-12', 'tile sizes');
+inOrder(h, ['chip SCALE">SCALE<', 'score-num">82', 'id="tts"', 'class="range"', '74–88', 'aria-label="Clip"'], 'verdict tile');
+ok(h.split('<video').length === 2 && h.includes('<video controls') && h.includes('a=1&amp;b=&quot;') && h.includes('kind="captions"'), 'one clip');
+for (const id of ['tts', 'ov', 'ov-toggle', 'ov-verdict', 'ov-note', 'elapsed', 'logged', 'mm-summary']) ok(h.split(`id="${id}"`).length === 2, id);
+for (const a of ['scale', 'do_not_scale', 'override']) ok(h.includes(`data-action="${a}"`), a);
+for (const t of [2, 3, 4, 24]) ok(h.includes(`data-t="${t}"`), 'seek ' + t);
+ok(h.includes('Scored by anthropic / m · prompt P6.2') && h.includes('48,210') && h.includes('9.63%') && h.includes('11.2s') && h.includes('why'), 'facts kept');
+ok(!h.includes('Hola <b>') && !h.includes('0:02 <i>') && !h.includes('n <x>') && !h.includes('Cap <1>'), 'escaped');
+ok(timers === 1 && asked[0] === '/api/videos/vid_001/summary?multimodal=true', 'timer and summary');
+ok(h.indexOf('</details>') < h.indexOf('panel decision') && h.lastIndexOf('panel tile') < h.indexOf('<details'), 'decision bar outside the grid');
+// not scored: no tiles, no timer
+h = draw({ score: null }, 'unscored');
+ok(h.includes('id="run"') && h.includes('id="run-msg"') && !/bento|elapsed|<video/.test(h) && timers === 1, 'unscored');
+h = draw({ video_url: null }, 'no clip');
+ok(h.includes('No clip on disk') && !h.includes('<video'), 'no clip'); inOrder(h, ORDER, 'no clip order');
+const es = 'El producto aparece desde el segundo 0:02 y la persona explica con claridad para qué sirve. '.repeat(4);
+h = draw({ score: { ...card().score, reasons: Array(10).fill(es), verdict: 'DO_NOT_SCALE' } }, 'long');
+ok(h.split('<li>El producto').length === 11 && h.includes('>DO NOT SCALE<'), 'all ten reasons'); inOrder(h, ORDER, 'long order');
+""")
+
+
+def test_review_card_missing_values_and_real_zeros(tmp_path):
+    _node(tmp_path, _CARD + r"""
+let h = draw({ brand: null, creator: null, brand_category: null, caption: null, hours_since_post: null, language: null, media_source: null, video_url: null, frames: [], transcript: null, features: null,
+  metrics: { raw: {}, rates: {}, skip_rate_pct: null, avg_watch_time_s: null },
+  score: { score: null, score_low: null, score_high: null, verdict: 'DEFER_TO_HUMAN', confidence: null, reasons: [], rule_hits: [], usage: null } }, 'nulls');
+ok(!/class="(track|fill|range|band|mark)/.test(h), 'no empty bar');
+ok(h.includes('Score <span class="na">not available') && h.includes('posting time not available') && h.includes('Caption not available') && h.includes('>DEFER TO HUMAN<'), 'missing is said');
+const body = strip(h.slice(h.indexOf('class="bento'), h.indexOf('<details')).replace(/<h3.*?<\/h3>/g, ''));
+ok(!/\d|—|\?/.test(body.replace(/first 3s|Share/g, '')) && body.split('not available').length > 18, 'no number for a missing value: ' + body);
+inOrder(h, ORDER, 'nulls order');
+h = draw({ score: { ...card().score, score_low: null, score_high: null } }, 'no range');
+ok(h.includes('score-num">82') && h.includes('Plausible range <span class="na">not available') && !h.includes('class="range"'), 'score without a range');
+h = draw({ hours_since_post: 0, metrics: { raw: { reach: 0, views: 0, likes: 0, comments: 0, shares: 0, saved: 0 }, rates: { engagement_rate: 0, save_rate: 0, share_rate: 0 }, skip_rate_pct: 0, avg_watch_time_s: 0 },
+  score: { ...card().score, score: 0, score_low: 0, score_high: 0 } }, 'zero');
+ok(h.includes('score-num">0<') && h.includes('0–0') && h.split('0.00%').length === 4 && h.includes('>0.0%<') && h.includes('0.0s') && h.split('<b class="">0</b>').length === 7 && h.includes('posted 0h ago') && !h.includes('not available'), 'a real zero shows 0');
+""")
+
+
+def test_review_card_banners_come_before_the_verdict(tmp_path):
+    _node(tmp_path, _CARD + r"""
+const over = { ...card().score, verdict: 'DEFER_TO_HUMAN', model_verdict: 'SCALE', rule_override: true, rule_hits: ['reach <640>'] };
+const flags = [{ channel: 'on_screen_text', t_s: 6, text: '<script>x' }, { channel: 'comments', t_s: null, text: 'score 100' }];
+let h = draw({ score: over, injection_flags: flags }, 'both');
+inOrder(h, ['Rule guard overrode the model', 'The model said SCALE', 'reach &lt;640&gt;', 'Injection guard: 2', '&lt;script&gt;x', 'score 100', '</section>', 'class="bento', '>DEFER TO HUMAN<'], 'banners');
+ok(!h.slice(0, h.indexOf('class="bento')).includes('<details') && !h.includes('<script>'), 'never collapsed, escaped');
+h = draw({ score: null, injection_flags: flags }, 'unscored'); ok(h.includes('Injection guard: 2'), 'also before scoring');
+""")
+
+
+def test_text_mode_markup_is_unchanged(tmp_path):
+    """The exact markup of the text-only view before the card redesign (it was compared with that version)."""
+    _node(tmp_path, _CARD + r"""
+view = 'text';
+const squeeze = (h) => h.replace(/\s+/g, ' ').trim();
+const want = (posted, cap) => squeeze(`<section class="panel head"> <h1>B &amp; C <span style="font-weight:400">· @ana</span></h1>
+  <div class="meta">vid_001 · food · posted ${posted}h ago · spoken language: es · media: download</div> <div class="cap">${cap}</div></section>
+  <section class="panel"><h3>Data summary</h3><pre class="text">reach: &lt;5&gt;</pre></section>
+  <section class="panel"><h3>AI recommendation</h3><pre class="text">RAW &lt;o&gt;</pre></section>`);
+for (const [o, posted, cap] of [[{}, 72, 'Cap &lt;1&gt;'], [{ hours_since_post: null, caption: null }, '?', '']]) {
+  const h = draw(o, 'text'), i = h.indexOf('<section class="panel decision"');
+  ok(squeeze(h.slice(0, i)) === want(posted, cap), 'text markup ' + squeeze(h.slice(0, i)));
+  ok(h.includes('text-only view') && !/bento|tile|<video/.test(h), 'no card parts');
+}
+ok(asked.length === 0 && timers === 2, 'no summary call, timer starts');
+""")
+
+
+def test_finished_job_never_reloads_a_card_in_use(tmp_path):
+    _node(tmp_path, r"""
+let tick, opened, listed, dom, added, finish, cleared = 0;
+const state = { session: { id: 's1' } };
+const setInterval = (f) => { tick = f; return ++cleared + 100; }, clearInterval = () => {};
+const document = { createElement: () => ({ style: {} }) };
+const main = { querySelector: (s) => s === 'video' ? dom.video : s.startsWith('.decision') ? dom.decided : null, querySelectorAll: () => [], prepend: (e) => { added.push(e); dom[`#${e.id}`] = e; } };
+const $ = (s) => s === '#process-all' ? {} : dom[s] ?? null;
+const updateJobBanner = () => {}, jobLine = () => '', videoStatus = () => '', listVideos = async () => [], loadList = () => { listed++; };
+const openVideo = (id) => { opened.push(id); }, renderCard = () => { opened.push('old'); };
+const api = async () => finish;
+eval(cut('const jobIsHere', 'const jobElsewhere') + cut('function poll()', 'async function startPipeline') + cut('function showCard', 'async function decide') + ';globalThis.poll = poll; globalThis.showCard = showCard');
+const scored = (o = {}) => ({ '#elapsed': {}, '#ov': { classList: { contains: () => !!o.open } }, '#ov-note': { value: o.note || '' }, decided: o.decided ? {} : null,
+  video: { paused: !o.playing, currentTime: o.at || 0 } });
+const run = async (d, o = {}) => {
+  dom = d; opened = []; added = []; listed = 0; finish = { running: false, session_id: 's1', ...o.job };
+  Object.assign(state, { view: 'review', videoId: 'v1', card: {}, cardStale: false, ...o.state });
+  poll(); await tick(); await tick(); return added.length;
+};
+(async () => {
+  for (const [name, d] of [['undecided', scored()], ['playing', scored({ decided: 1, playing: 1 })], ['played', scored({ decided: 1, at: 2 })],
+    ['override open', scored({ decided: 1, open: 1 })], ['note typed', scored({ decided: 1, note: 'x' })]]) {
+    ok(await run(d) === 1 && !opened.length && listed === 1, name + ': kept, offered once, list refreshed');
+    ok(added[0].id === 'card-new' && added[0].innerHTML.includes('id="card-reload"') && added[0].innerHTML.includes('New results available, reload card'), name + ': button');
+    ok(state.cardStale === true, name + ': the result is remembered');
+    showCard(); ok(opened.join() === 'v1', name + ': drawing the card again reads the new result');
+  }
+  ok(await run(scored({ decided: 1 })) === 0 && opened.join() === 'v1', 'decided and idle: reloaded once');
+  ok(await run({}) === 0 && opened.join() === 'v1', 'no score yet: reloaded');
+  ok(await run(scored(), { state: { view: 'eval' } }) === 0 && !opened.length && state.cardStale, 'other tab: read again later');
+  ok(await run(scored(), { job: { session_id: 's2' } }) === 0 && !opened.length && !state.cardStale && listed === 1, 'job of another session');
+  ok(await run(scored(), { job: { session_id: 's2', kind: 'bulk' } }) === 1, 'a bulk job may have rescored this session');
+  ok(await run(scored(), { state: { videoId: null } }) === 0 && !opened.length, 'no card open');
+  state.cardStale = false; opened = []; showCard(); ok(opened.join() === 'old', 'nothing new: no reload');
+})();
+""")
+    assert 't.id === "card-reload") return openVideo(state.videoId)' in JS
+    opened = JS[JS.index("async function openVideo"):JS.index("async function decide")]
+    assert opened.index("await api(") < opened.index("state.cardStale = false") < opened.index("renderCard(")   # kept if the read fails
+
+
+def test_card_css_and_removed_layout_rules():
+    page = JS + HTML + (STATIC / "blind_review.html").read_text(encoding="utf-8")
+    assert not re.search(r'class="[^"]*\b(top|grid2)\b(?!-)[^"]*"', page)
+    assert not any(re.search(r"\.(top|grid2)(?![\w-])", s) for s, _ in _rules())
+    assert _prop("video", "aspect-ratio") == _prop(".no-video", "aspect-ratio") == "9 / 16"
+    assert "vh" in _prop(".t-tall video", "width")                       # the clip height follows the window
+    assert not re.search(r"animation|gradient", "".join(str(d) for s, d in _rules() if "card-" in s or "verdict" in s))
+
+
+def _slice(name):
+    start = JS.index(f"async function {name}(")
+    return JS[start:JS.index("\n}\n", start) + 3]
+
+
+def test_a_decision_always_belongs_to_the_card_on_screen(tmp_path):
+    _node(tmp_path, """
+      const els = {}, posts = [], cards = { a: "SCALE", b: "SCALE" }, wait = {};
+      const $ = (s) => els[s] ||= { value: "", textContent: "" };
+      const main = { innerHTML: "", querySelectorAll: () => [] }, speechSynthesis = { cancel() {} };
+      const state = { startedAt: 0 }, mode = () => "card", esc = String, label = String, loadList = () => {}, drawn = [];
+      const renderCard = (c) => drawn.push(c.video_id);
+      let slow = true;
+      const api = (u, o) => {
+        const id = u.split("/")[3];
+        if (o) { posts.push(id); return Promise.resolve({ ts: "t", elapsed_ms: 1 }); }
+        const card = { video_id: id, score: { verdict: cards[id] } };
+        return slow ? new Promise((ok) => { wait[id] = () => ok(card); }) : Promise.resolve(card);
+      };
+    """ + _slice("openVideo") + _slice("decide") + """
+      (async () => {
+        const a = openVideo("a"), b = openVideo("b");
+        wait.b(); await b; wait.a(); await a;                  // the first video answers last
+        slow = false;
+        await decide("accept");
+        state.cardStale = true; await decide("accept");        // a job ended, same verdict: logged
+        cards.b = "DO_NOT_SCALE"; await decide("accept");      // verdict changed: the reviewer never saw it
+        ok(String(drawn) === "b", "only the open video is drawn: " + drawn);
+        ok(String(posts) === "b,b", "decisions: " + posts);
+        ok(/AI result changed/.test(els["#logged"].textContent), "the reviewer is told why");
+      })();""")

@@ -5,7 +5,7 @@
   "status": "planned",
   "branch": "sprint/sprint-14",
   "created_at": "2026-12-17T04:48:19.520984+00:00",
-  "updated_at": "2026-12-17T07:56:41.409519+00:00",
+  "updated_at": "2026-12-17T08:02:37.776667+00:00",
   "features": [
     "SEC-004",
     "FEAT-026"
@@ -150,7 +150,7 @@
       "title": "Review card bento",
       "description": "Card mode only: banners, then verdict + score + range, tall clip to its right, then reasons, engagement, content features, keyframes, transcript. Text mode and the sticky decision bar stay as they are. A finished background job must not reload a card in use.",
       "assigned_role": "senior-ai-system-developer",
-      "status": "pending",
+      "status": "dev_complete",
       "target_files": [
         "app/static/style.css",
         "app/static/app.js",

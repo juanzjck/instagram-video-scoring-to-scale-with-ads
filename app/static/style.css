@@ -95,7 +95,6 @@ button { font: inherit; cursor: pointer; }
 .banner ul { margin: 6px 0 0; padding-left: 18px; }
 .banner code { background: rgba(0,0,0,.06); padding: 1px 5px; border-radius: 4px; font-size: 12px; word-break: break-word; }
 
-.top { display: grid; grid-template-columns: 300px 1fr; gap: 16px; }
 video { width: 100%; aspect-ratio: 9 / 16; background: #000; border-radius: 10px; display: block; }
 .no-video { aspect-ratio: 9 / 16; display: grid; place-items: center; background: #EEE; border-radius: 10px; text-align: center; padding: 16px; }
 
@@ -105,7 +104,8 @@ video { width: 100%; aspect-ratio: 9 / 16; background: #000; border-radius: 10px
 .range { position: relative; height: 12px; background: #ECEFEC; border-radius: 6px; margin: 16px 0 4px; }
 .range .band { position: absolute; top: 0; bottom: 0; background: var(--primary); opacity: .35; border-radius: 6px; }
 .range .mark { position: absolute; top: -5px; width: 4px; height: 22px; background: var(--heading); border-radius: 2px; transform: translateX(-2px); }
-.range-labels { display: flex; justify-content: space-between; font-size: 12px; }
+.range-labels { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; }
+.range-labels span { overflow-wrap: normal; }
 .reasons { padding-left: 20px; margin: 14px 0; color: var(--heading); }
 .reasons li { margin-bottom: 8px; }
 .ts { color: #0E7A4E; font-weight: 700; background: var(--icon-bg); border: 0; border-radius: 5px; padding: 0 5px; font-size: inherit; }
@@ -122,7 +122,6 @@ video { width: 100%; aspect-ratio: 9 / 16; background: #000; border-radius: 10px
 .kf .t { font-weight: 700; color: var(--heading); display: flex; justify-content: space-between; }
 .kf .ost { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--border); color: var(--heading); word-break: break-word; }
 
-.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .features { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font-size: 14px; margin: 0; }
 .features dt { color: var(--body); } .features dd { margin: 0; color: var(--heading); font-weight: 600; }
 .bars .bar-row { display: grid; grid-template-columns: 130px 1fr 80px; gap: 10px; align-items: center; font-size: 13px; margin-bottom: 8px; }
@@ -156,11 +155,11 @@ td.num { font-variant-numeric: tabular-nums; }
 
 @media (max-width: 1000px) {
   .layout { grid-template-columns: 1fr; } .sidebar { position: static; }
-  .top, .grid2 { grid-template-columns: 1fr; } video, .no-video { max-width: 300px; margin: 0 auto; }
+  video, .no-video { max-width: 300px; margin: 0 auto; }
 }
 
 /* grid/flex children must be allowed to shrink, or the keyframe strip widens the page */
-main, .top > div, .grid2 > *, .panel { min-width: 0; }
+main, .panel { min-width: 0; }
 .kf { display: flex; flex-direction: column; justify-content: flex-start; }
 
 /* bento grid: <div class="bento"><section class="panel tile t-8">...</section></div>
@@ -192,6 +191,20 @@ main, .top > div, .grid2 > *, .panel { min-width: 0; }
   .bento { grid-template-columns: minmax(0, 1fr); }
   .bento > .tile:is(.tile, .t-4, .t-6, .t-8, .t-12) { grid-column: auto; grid-row: auto; }
 }
+
+/* review card: the verdict row keeps its own height, the reasons take the rest of the tall clip tile */
+.card-grid { grid-template-rows: auto 1fr; }
+.verdict { margin: 0 0 14px; }
+.verdict .chip { font-size: 30px; line-height: 1.2; letter-spacing: 0; padding: 6px 18px; white-space: normal; }
+.card-grid .confidence { font-size: 13px; }
+.card-grid #tts { margin-left: auto; }
+.card-grid .reasons { margin: 0 0 14px; }
+.t-tall video, .t-tall .no-video { width: min(100%, max(200px, 26vh)); margin: 0 auto; }  /* 26vh wide = 46vh high: fits above the decision bar */
+@container content (min-width: 900.02px) {  /* the injection banner takes height: a smaller clip still fits */
+  .head:has(.banner.danger) + .card-grid :is(video, .no-video) { width: max(180px, 20vh); }
+}
+@container content (max-width: 599.98px) { .verdict .chip { font-size: 24px; } }
+.card-new { position: sticky; z-index: 4; width: fit-content; }  /* top is set below the top bar, whose height varies */
 
 /* phone: menus and header controls wrap instead of widening the page */
 @media (max-width: 600px) {

@@ -39,20 +39,20 @@
 | [`app/scoring.py`](#appscoringpy) | 126 | Step 6 - score a video with P5 (text only) or P6 (multimodal), then apply the rule guard. | config, ingest, llm, prompts | evaluate, main, pipeline, score_only |
 | [`app/llm.py`](#appllmpy) | 671 | Every LLM call goes through complete(). The provider and model come from config.llm_choice() | config | dataset, genmedia, jobs, main, recap, score_only, scoring, vision |
 | [`app/guard.py`](#appguardpy) | 66 | Step 7 - injection guard. | — | flatten, main, pipeline, recap, score_only, vision |
-| [`app/pipeline.py`](#apppipelinepy) | 399 | Orchestrates steps 1-8 for one video and caches each stage as JSON under runs/<video_id>/. | config, fetch, flatten, guard, ingest, media, prompt_versions, runs, scoring, vision | activity, dataset, evaluate, export, iterations, jobs, main, recap, runs, score_only |
+| [`app/pipeline.py`](#apppipelinepy) | 405 | Orchestrates steps 1-8 for one video and caches each stage as JSON under runs/<video_id>/. | config, fetch, flatten, guard, ingest, media, prompt_versions, runs, scoring, vision | activity, dataset, evaluate, export, iterations, jobs, main, recap, runs, score_only |
 | [`app/jobs.py`](#appjobspy) | 2137 | The "Start pipeline" job: runs every video of the active dataset in a background thread | collection, config, evaluate, ingest, llm, pipeline, prompt_versions, runs, score_only, store | collection, dataset, iterations, main, prompt_versions, runs |
 | [`app/runs.py`](#apprunspy) | 564 | Runs: one pipeline execution with a fixed (prompt version, provider, model), recorded on the session. | collection, config, dataset, ingest, jobs, pipeline, prompt_versions, score_only | collection, jobs, main, pipeline, recap, report |
 | [`app/iterations.py`](#appiterationspy) | 120 | Iterations: run one prompt version over the whole campaign, next to the P5 baseline, and freeze the result. | config, evaluate, ingest, jobs, pipeline, prompt_versions | main |
 | [`app/recap.py`](#apprecappy) | 624 | Step 10 - campaign recap video: a ~45 second mp4 for the brand, one per campaign. | config, flatten, genmedia, guard, ingest, llm, media, pipeline, prompt_versions, runs | main |
 | [`app/genmedia.py`](#appgenmediapy) | 168 | Generated media: pictures and voice. | config, llm, media | main, recap |
-| [`app/evaluate.py`](#appevaluatepy) | 407 | Evaluate. The only module that opens the answer keys. | config, ingest, pipeline, prompt_versions, scoring | collection, export, iterations, jobs, main, report, score_only |
+| [`app/evaluate.py`](#appevaluatepy) | 424 | Evaluate. The only module that opens the answer keys. | config, ingest, pipeline, prompt_versions, scoring | collection, export, iterations, jobs, main, report, score_only |
 | [`app/export.py`](#appexportpy) | 377 | Download a session's results as one ZIP. | config, evaluate, ingest, pipeline, prompt_versions | main |
 | [`app/activity.py`](#appactivitypy) | 388 | Who did what: read-only per-user activity across every session, for the admin (FEAT-014; reused by FEAT-012). | auth, config, dataset, pipeline, prompt_versions | main |
 | [`app/auth.py`](#appauthpy) | 567 | Authentication, Role-Based Access Control (RBAC), and JWT token management. | config, store | activity, main, trash |
 | [`app/collection.py`](#appcollectionpy) | 586 | Collections: a parent that groups many copies ("runs") of one source session. | config, dataset, evaluate, jobs, runs, trash | dataset, jobs, main, report, runs, trash |
-| [`app/config.py`](#appconfigpy) | 248 | Paths, environment and the thresholds the rule guard enforces. | — | activity, auth, collection, dataset, evaluate, export, fetch, flatten, genmedia, ingest, iterations, jobs, llm, main, media, pipeline, prompt_versions, recap, report, runs, score_only, scoring, store, trash, vision |
+| [`app/config.py`](#appconfigpy) | 252 | Paths, environment and the thresholds the rule guard enforces. | — | activity, auth, collection, dataset, evaluate, export, fetch, flatten, genmedia, ingest, iterations, jobs, llm, main, media, pipeline, prompt_versions, recap, report, runs, score_only, scoring, store, trash, vision |
 | [`app/dataset.py`](#appdatasetpy) | 1199 | Sessions and the datasets built in them. | collection, config, flatten, ingest, jobs, llm, media, pipeline, prompt_versions, store, trash | activity, collection, main, report, runs, trash |
-| [`app/main.py`](#appmainpy) | 2100 | FastAPI app: the pipeline as an API, plus the review-card UI at /. | activity, auth, collection, config, dataset, evaluate, export, fetch, genmedia, guard, ingest, iterations, jobs, llm, pipeline, prompt_versions, recap, report, runs, score_only, scoring, store, trash | — |
+| [`app/main.py`](#appmainpy) | 2105 | FastAPI app: the pipeline as an API, plus the review-card UI at /. | activity, auth, collection, config, dataset, evaluate, export, fetch, genmedia, guard, ingest, iterations, jobs, llm, pipeline, prompt_versions, recap, report, runs, score_only, scoring, store, trash | — |
 | [`app/report.py`](#appreportpy) | 1054 | Evaluation report builders and table/Markdown/CSV/JSON formatters. | collection, config, dataset, evaluate, runs | main |
 | [`app/score_only.py`](#appscore_onlypy) | 329 | Score-only: re-run just the P6-family scoring on a session's cached inputs, with no session copies. | config, evaluate, guard, llm, pipeline, prompt_versions, scoring | jobs, main, runs |
 | [`app/store.py`](#appstorepy) | 1142 | Durable storage for the Docker stack: text data in Postgres, media in S3, users in Postgres. | config | auth, dataset, jobs, main |
@@ -187,9 +187,9 @@
 | POST | `/api/prompt-versions/adopt` | `adopt_prompt_version` `app/main.py:2053` | require_admin |  |
 | POST | `/api/prompt-versions/iterate` | `iterate_prompt_version` `app/main.py:2058` | require_admin |  |
 | GET | `/api/verdicts` | `verdicts` `app/main.py:2063` | none |  |
-| GET | `/artifacts/{path:path}` | `artifact` `app/main.py:2068` | none | Pipeline artifacts (keyframes) of the active dataset. |
-| GET | `/` | `index` `app/main.py:2091` | none |  |
-| GET | `/review/blind/{token}` | `blind_review_page` `app/main.py:2096` | none | Serve the standalone blind review web interface. |
+| GET | `/artifacts/{path:path}` | `artifact` `app/main.py:2073` | none | Pipeline artifacts (keyframes and recap media) of the active dataset. |
+| GET | `/` | `index` `app/main.py:2096` | none |  |
+| GET | `/review/blind/{token}` | `blind_review_page` `app/main.py:2101` | none | Serve the standalone blind review web interface. |
 
 ## Modules in detail
 
@@ -387,9 +387,9 @@ Tested by: test_integration_offline.py
 
 ### app/pipeline.py
 
-Orchestrates steps 1-8 for one video and caches each stage as JSON under runs/<video_id>/. — 399 lines.
+Orchestrates steps 1-8 for one video and caches each stage as JSON under runs/<video_id>/. — 405 lines.
 
-Tested by: test_admin_evaluations_offline.py, test_bulk_kpis_offline.py, test_bulk_qa_sprint8.py, test_bulk_runs_offline.py, test_claude_code.py, test_collection_evaluation.py, test_collection_harness.py, test_llm_providers.py, test_mandated_prompt_offline.py, test_mixed_attribution.py, test_mixed_runs.py, test_model_governance_offline.py, test_prompt_evidence.py, test_prompt_versions.py, test_recap_offline.py, test_resume_qa_sprint9.py, test_resume_stopped_runs.py, test_runs.py, test_score_only.py, test_score_only_core.py, test_score_only_qa.py, test_session_pinning_offline.py, test_sessions_ui.py, test_sprint6_qa_offline.py, test_tester_assignment_offline.py
+Tested by: test_admin_evaluations_offline.py, test_blind_review_offline.py, test_bulk_kpis_offline.py, test_bulk_qa_sprint8.py, test_bulk_runs_offline.py, test_claude_code.py, test_collection_evaluation.py, test_collection_harness.py, test_llm_providers.py, test_mandated_prompt_offline.py, test_mixed_attribution.py, test_mixed_runs.py, test_model_governance_offline.py, test_prompt_evidence.py, test_prompt_versions.py, test_recap_offline.py, test_resume_qa_sprint9.py, test_resume_stopped_runs.py, test_runs.py, test_score_only.py, test_score_only_core.py, test_score_only_qa.py, test_session_pinning_offline.py, test_sessions_ui.py, test_sprint6_qa_offline.py, test_tester_assignment_offline.py
 
 - `is_model_stage(stage)` `app/pipeline.py:28`
 - `active_stage()` `app/pipeline.py:32` — The score stage of the open session's active prompt version (what the review card shows).
@@ -420,8 +420,8 @@ Tested by: test_admin_evaluations_offline.py, test_bulk_kpis_offline.py, test_bu
 - `_spoken_summary(row, s)` `app/pipeline.py:290` — Plain sentences for text-to-speech: no symbols, no markup.
 - `_frame_url(video_id, file)` `app/pipeline.py:306` — Frame files keep their names when a video is replaced, so the URL carries the file's
 - `card(video_id, prompt_id)` `app/pipeline.py:316` — Everything the review card renders, in one payload. prompt_id shows that version's answer (default: the active one).
-- `blind_card(video_id)` `app/pipeline.py:377` — Sanitized review card for blind manual review: strictly omits AI scores, verdicts, and prompt metadata.
-- `captions_vtt(video_id)` `app/pipeline.py:389` — The transcript as WebVTT, for the player's captions track.
+- `blind_card(video_id)` `app/pipeline.py:385` — The review card for blind manual review: only the allow-listed facts of card(). The AI keys older readers of
+- `captions_vtt(video_id)` `app/pipeline.py:395` — The transcript as WebVTT, for the player's captions track.
 
 ### app/jobs.py
 
@@ -622,32 +622,33 @@ Tested by: test_linux_media_fallback_offline.py, test_recap_offline.py
 
 ### app/evaluate.py
 
-Evaluate. The only module that opens the answer keys. — 407 lines.
+Evaluate. The only module that opens the answer keys. — 424 lines.
 
-Tested by: test_admin_evaluations_offline.py, test_bulk_kpis_offline.py, test_collection_evaluation.py, test_evaluation_cache_offline.py, test_mixed_attribution.py, test_prompt_evidence.py, test_prompt_evidence_qa.py, test_prompt_versions.py, test_report_runs_offline.py
+Tested by: test_admin_evaluations_offline.py, test_bulk_kpis_offline.py, test_card_timing_split_offline.py, test_collection_evaluation.py, test_evaluation_cache_offline.py, test_mixed_attribution.py, test_prompt_evidence.py, test_prompt_evidence_qa.py, test_prompt_versions.py, test_report_runs_offline.py
 
-- `has_ground_truth(folder)` `app/evaluate.py:21` — Whether ground_truth.csv exists for the given session folder (default: config.DATA).
-- `is_ground_truth_locked(folder)` `app/evaluate.py:27` — Whether ground truth is locked (session.json ground_truth.locked_at is truthy) for folder (default config.DATA).
-- `_key(name, folder)` `app/evaluate.py:42`
-- `_yn(b)` `app/evaluate.py:52`
-- `_feature_checks(feats, gt)` `app/evaluate.py:56` — Per-feature (got, expected, ok) for one video; None when either side is blank.
-- `_manual()` `app/evaluate.py:84`
-- `_scale(verdict)` `app/evaluate.py:91` — A verdict as the reviewer's two choices: SCALE, or anything else (defer, flag) = DO_NOT_SCALE.
-- `_cac_call(gt)` `app/evaluate.py:96` — The call the real CAC supports: scale when it performed well (CAC ≤ target), blank if never scaled.
-- `manual_vs_ai(rows, manual)` `app/evaluate.py:101` — Per reviewer: their accuracy and the AI's on exactly the videos they reviewed, plus minutes spent.
-- `confusion(pairs)` `app/evaluate.py:127` — Precision, recall, F1 and accuracy for (decision, truth) pairs, SCALE being the positive class:
-- `classification(rows, manual)` `app/evaluate.py:142` — The three methods (blind human, P5, P6 after the rule guard) as scale / don't-scale classifiers.
-- `read_decisions()` `app/evaluate.py:170`
-- `reviewer_timing()` `app/evaluate.py:176` — Decision time by review mode, and how often the human agreed with the AI.
-- `_stats(xs)` `app/evaluate.py:191`
-- `pipeline_timing(video_ids, manual)` `app/evaluate.py:196` — Seconds per pipeline stage across the campaign's videos, and the end-to-end time per video
-- `run(run_missing, reviewers, prompt_id)` `app/evaluate.py:209` — Build the evaluation report. With run_missing, videos not yet scored are processed.
-- `_method(verdicts, truth)` `app/evaluate.py:319` — Exact-verdict and scale / don't-scale metrics of one prompt's final verdicts on the given videos.
-- `truth(folder)` `app/evaluate.py:330` — Per video of one session folder's answer keys: {"expected", "expected_multimodal", "cac_call",
-- `verdict_metrics(verdicts, keys, multimodal)` `app/evaluate.py:344` — _method() of one run's final verdicts ({video_id: verdict}) against truth() rows: P6-family prompts on
-- `beats(cand, base)` `app/evaluate.py:353` — The adoption gate's rule (see _beats) on any two confusion()-shaped dicts.
-- `_beats(cand, base)` `app/evaluate.py:358` — Whether the candidate is strictly better than the baseline on one measure (a confusion() dict).
-- `compare_iteration(videos)` `app/evaluate.py:372` — A prompt-version iteration against the P5 baseline, on the videos both prompts scored.
+- `has_ground_truth(folder)` `app/evaluate.py:22` — Whether ground_truth.csv exists for the given session folder (default: config.DATA).
+- `is_ground_truth_locked(folder)` `app/evaluate.py:28` — Whether ground truth is locked (session.json ground_truth.locked_at is truthy) for folder (default config.DATA).
+- `_key(name, folder)` `app/evaluate.py:43`
+- `_yn(b)` `app/evaluate.py:53`
+- `_feature_checks(feats, gt)` `app/evaluate.py:57` — Per-feature (got, expected, ok) for one video; None when either side is blank.
+- `_manual()` `app/evaluate.py:85`
+- `_scale(verdict)` `app/evaluate.py:92` — A verdict as the reviewer's two choices: SCALE, or anything else (defer, flag) = DO_NOT_SCALE.
+- `_cac_call(gt)` `app/evaluate.py:97` — The call the real CAC supports: scale when it performed well (CAC ≤ target), blank if never scaled.
+- `manual_vs_ai(rows, manual)` `app/evaluate.py:102` — Per reviewer: their accuracy and the AI's on exactly the videos they reviewed, plus minutes spent.
+- `confusion(pairs)` `app/evaluate.py:128` — Precision, recall, F1 and accuracy for (decision, truth) pairs, SCALE being the positive class:
+- `classification(rows, manual)` `app/evaluate.py:143` — The three methods (blind human, P5, P6 after the rule guard) as scale / don't-scale classifiers.
+- `read_decisions()` `app/evaluate.py:171`
+- `_before_redesign(d)` `app/evaluate.py:177` — Was this decision made with the review card as it was before config.CARD_REDESIGN_AT? No readable time: yes.
+- `reviewer_timing()` `app/evaluate.py:189` — Decision time by review mode, and how often the human agreed with the AI. Times measured with the card as it
+- `_stats(xs)` `app/evaluate.py:208`
+- `pipeline_timing(video_ids, manual)` `app/evaluate.py:213` — Seconds per pipeline stage across the campaign's videos, and the end-to-end time per video
+- `run(run_missing, reviewers, prompt_id)` `app/evaluate.py:226` — Build the evaluation report. With run_missing, videos not yet scored are processed.
+- `_method(verdicts, truth)` `app/evaluate.py:336` — Exact-verdict and scale / don't-scale metrics of one prompt's final verdicts on the given videos.
+- `truth(folder)` `app/evaluate.py:347` — Per video of one session folder's answer keys: {"expected", "expected_multimodal", "cac_call",
+- `verdict_metrics(verdicts, keys, multimodal)` `app/evaluate.py:361` — _method() of one run's final verdicts ({video_id: verdict}) against truth() rows: P6-family prompts on
+- `beats(cand, base)` `app/evaluate.py:370` — The adoption gate's rule (see _beats) on any two confusion()-shaped dicts.
+- `_beats(cand, base)` `app/evaluate.py:375` — Whether the candidate is strictly better than the baseline on one measure (a confusion() dict).
+- `compare_iteration(videos)` `app/evaluate.py:389` — A prompt-version iteration against the P5 baseline, on the videos both prompts scored.
 
 ### app/export.py
 
@@ -793,24 +794,24 @@ Tested by: conftest.py, test_admin_evaluations_offline.py, test_claude_code.py, 
 
 ### app/config.py
 
-Paths, environment and the thresholds the rule guard enforces. — 248 lines.
+Paths, environment and the thresholds the rule guard enforces. — 252 lines.
 
-Tested by: conftest.py, test_admin_evaluations_offline.py, test_admin_session_parity_offline.py, test_auth_rbac_offline.py, test_bias_evaluation_offline.py, test_blind_review_offline.py, test_bulk_kpis_offline.py, test_bulk_reconcile.py, test_bulk_runs_offline.py, test_claude_code.py, test_collection_auth.py, test_collection_bulk_delete_offline.py, test_collection_delete_permissions_offline.py, test_collection_evaluation.py, test_collection_harness.py, test_evaluation_cache_offline.py, test_export.py, test_integration_offline.py, test_linux_media_fallback_offline.py, test_llm_providers.py, test_mandated_prompt_offline.py, test_mixed_attribution.py, test_mixed_runs.py, test_model_governance_offline.py, test_normal_user_pipeline_offline.py, test_prompt_evidence.py, test_prompt_evidence_qa.py, test_prompt_versions.py, test_qa_sprint10.py, test_recap_offline.py, test_report_api_offline.py, test_report_runs_offline.py, test_resume_qa_sprint9.py, test_resume_stopped_runs.py, test_runs.py, test_runs_pinned.py, test_score_only.py, test_score_only_core.py, test_score_only_qa.py, test_session_pinning_offline.py, test_sessions_ui.py, test_sprint5_qa_offline.py, test_sprint6_qa_offline.py, test_sprint7_qa_offline.py, test_store_live.py, test_store_offline.py, test_tester_assignment_offline.py, test_trash_restore_offline.py, test_uploads_guard.py, test_user_activity_offline.py
+Tested by: conftest.py, test_admin_evaluations_offline.py, test_admin_session_parity_offline.py, test_auth_rbac_offline.py, test_bias_evaluation_offline.py, test_blind_review_offline.py, test_bulk_kpis_offline.py, test_bulk_reconcile.py, test_bulk_runs_offline.py, test_card_timing_split_offline.py, test_claude_code.py, test_collection_auth.py, test_collection_bulk_delete_offline.py, test_collection_delete_permissions_offline.py, test_collection_evaluation.py, test_collection_harness.py, test_evaluation_cache_offline.py, test_export.py, test_integration_offline.py, test_linux_media_fallback_offline.py, test_llm_providers.py, test_mandated_prompt_offline.py, test_mixed_attribution.py, test_mixed_runs.py, test_model_governance_offline.py, test_normal_user_pipeline_offline.py, test_prompt_evidence.py, test_prompt_evidence_qa.py, test_prompt_versions.py, test_qa_sprint10.py, test_recap_offline.py, test_report_api_offline.py, test_report_runs_offline.py, test_resume_qa_sprint9.py, test_resume_stopped_runs.py, test_runs.py, test_runs_pinned.py, test_score_only.py, test_score_only_core.py, test_score_only_qa.py, test_session_pinning_offline.py, test_sessions_ui.py, test_sprint5_qa_offline.py, test_sprint6_qa_offline.py, test_sprint7_qa_offline.py, test_store_live.py, test_store_offline.py, test_tester_assignment_offline.py, test_trash_restore_offline.py, test_uploads_guard.py, test_user_activity_offline.py
 
-- class `_ConfigModule(types.ModuleType)` `app/config.py:89`
+- class `_ConfigModule(types.ModuleType)` `app/config.py:93`
 - `_env(name, fallback)` `app/config.py:23` — A setting from the environment, else from the fallback .env.
-- `_cur(key)` `app/config.py:58`
-- `current_paths()` `app/config.py:63` — The session folders this thread sees now; pass to pinned() to keep them in another thread.
-- `pinned(paths)` `app/config.py:69` — Inside the block this thread reads `paths` (a current_paths() dict) as config.DATA etc.,
-- `_session_property(key)` `app/config.py:80`
-- `activate(dataset_id)` `app/config.py:98` — Point the app at a dataset under uploads/, or at no dataset when None.
-- `session_paths(dataset_id)` `app/config.py:110` — The folders of one saved session as a current_paths() dict, without activating it: pass to pinned() to read
-- `default_llm()` `app/config.py:163`
-- `llm_choice()` `app/config.py:167` — {"provider", "model"} the open session runs on: session.json's "llm", else the env default.
-- `resolve_llm(saved)` `app/config.py:172` — A session.json "llm" entry (or None) -> {"provider", "model"}.
-- `execution_mode(provider)` `app/config.py:182` — Where a provider's model runs: "cloud_api" (Anthropic / OpenAI / Gemini) or "local_machine" (Ollama, the
-- `_session_value(key)` `app/config.py:216` — One key of the open session's session.json, or None.
-- `thresholds()` `app/config.py:238` — The open session's rule guard thresholds: the defaults above unless changed in session.json.
+- `_cur(key)` `app/config.py:62`
+- `current_paths()` `app/config.py:67` — The session folders this thread sees now; pass to pinned() to keep them in another thread.
+- `pinned(paths)` `app/config.py:73` — Inside the block this thread reads `paths` (a current_paths() dict) as config.DATA etc.,
+- `_session_property(key)` `app/config.py:84`
+- `activate(dataset_id)` `app/config.py:102` — Point the app at a dataset under uploads/, or at no dataset when None.
+- `session_paths(dataset_id)` `app/config.py:114` — The folders of one saved session as a current_paths() dict, without activating it: pass to pinned() to read
+- `default_llm()` `app/config.py:167`
+- `llm_choice()` `app/config.py:171` — {"provider", "model"} the open session runs on: session.json's "llm", else the env default.
+- `resolve_llm(saved)` `app/config.py:176` — A session.json "llm" entry (or None) -> {"provider", "model"}.
+- `execution_mode(provider)` `app/config.py:186` — Where a provider's model runs: "cloud_api" (Anthropic / OpenAI / Gemini) or "local_machine" (Ollama, the
+- `_session_value(key)` `app/config.py:220` — One key of the open session's session.json, or None.
+- `thresholds()` `app/config.py:242` — The open session's rule guard thresholds: the defaults above unless changed in session.json.
 
 ### app/dataset.py
 
@@ -892,9 +893,9 @@ Tested by: test_admin_session_parity_offline.py, test_auth_rbac_offline.py, test
 
 ### app/main.py
 
-FastAPI app: the pipeline as an API, plus the review-card UI at /. — 2100 lines.
+FastAPI app: the pipeline as an API, plus the review-card UI at /. — 2105 lines.
 
-Tested by: conftest.py, test_admin_evaluations_offline.py, test_auth_login_ui_offline.py, test_auth_rbac_offline.py, test_bulk_kpis_offline.py, test_bulk_qa_sprint8.py, test_bulk_runs_offline.py, test_bulk_start_key_check.py, test_claude_code.py, test_collection_auth.py, test_collection_bulk_delete_offline.py, test_collection_delete_permissions_offline.py, test_collection_evaluation.py, test_evaluation_cache_offline.py, test_export.py, test_jwt_secret_offline.py, test_llm_providers.py, test_mandated_prompt_offline.py, test_mixed_attribution.py, test_model_governance_offline.py, test_prompt_versions.py, test_recap_offline.py, test_report_api_offline.py, test_resume_stopped_runs.py, test_runs.py, test_runs_pinned.py, test_session_pinning_offline.py, test_sessions_ui.py, test_sprint5_qa_offline.py, test_sprint6_qa_offline.py, test_sprint7_qa_offline.py, test_store_offline.py, test_tester_assignment_offline.py, test_trash_restore_offline.py, test_user_activity_offline.py, test_user_management_offline.py
+Tested by: conftest.py, test_admin_evaluations_offline.py, test_auth_login_ui_offline.py, test_auth_rbac_offline.py, test_blind_review_offline.py, test_bulk_kpis_offline.py, test_bulk_qa_sprint8.py, test_bulk_runs_offline.py, test_bulk_start_key_check.py, test_claude_code.py, test_collection_auth.py, test_collection_bulk_delete_offline.py, test_collection_delete_permissions_offline.py, test_collection_evaluation.py, test_evaluation_cache_offline.py, test_export.py, test_jwt_secret_offline.py, test_llm_providers.py, test_mandated_prompt_offline.py, test_mixed_attribution.py, test_model_governance_offline.py, test_prompt_versions.py, test_recap_offline.py, test_report_api_offline.py, test_resume_stopped_runs.py, test_runs.py, test_runs_pinned.py, test_session_pinning_offline.py, test_sessions_ui.py, test_sprint5_qa_offline.py, test_sprint6_qa_offline.py, test_sprint7_qa_offline.py, test_store_offline.py, test_tester_assignment_offline.py, test_trash_restore_offline.py, test_user_activity_offline.py, test_user_management_offline.py
 
 - class `Decision(BaseModel)` `app/main.py:42`
 - class `GroundTruthRows(BaseModel)` `app/main.py:51`
@@ -920,7 +921,7 @@ Tested by: conftest.py, test_admin_evaluations_offline.py, test_auth_login_ui_of
 - class `TrashRestore(BaseModel)` `app/main.py:156`
 - class `TrashPurge(BaseModel)` `app/main.py:161`
 - class `DatasetForm(BaseModel)` `app/main.py:165`
-- class `_RevalidatedStatic(StaticFiles)` `app/main.py:2079` — Static files the browser must revalidate (ETag -> 304), so an edited app.js is never served stale. methods: get_response
+- class `_RevalidatedStatic(StaticFiles)` `app/main.py:2084` — Static files the browser must revalidate (ETag -> 304), so an edited app.js is never served stale. methods: get_response
 - `_lifespan(_app)` `app/main.py:26`
 - `_check(video_id)` `app/main.py:170`
 - `_set_url(video_id, url)` `app/main.py:175`
@@ -1104,21 +1105,21 @@ Tested by: conftest.py, test_admin_evaluations_offline.py, test_admin_session_pa
 
 - Entry pages: `app/static/blind_review.html`, `app/static/index.html`
 
-### app/static/app.js (5314 lines)
+### app/static/app.js (5420 lines)
 
 - **(top)** (`app/static/app.js:1`): `$`:4, `esc`:9, `mode`:11, `fmtTs`:12, `pct`:13, `int`:14, `label`:15, `chip`:16, `showLoginModal`:21, `api`:31, `linkTs`:62, `seek`:65
 - **sidebar** (`app/static/app.js:72`): `videosUrl`:75, `listVideos`:76, `loadList`:77
 - **dataset + pipeline run** (`app/static/app.js:94`): `dur`:100, `jobIsHere`:104, `jobElsewhere`:105, `sessionName`:107, `videoStatus`:109, `jobLine`:118, `updateJobBanner`:128, `campaign`:159, `campaignReady`:160, `plural`:172, `formCols`:173, `blankRow`:174, `loadForm`:177, `setForm`:183, `clearForm`:192, `formIsBlank`:198, `localTime`:201, `setSaveStatus`:203, `saveDraft`:207, `draftBody`:215, `flushDraft`:219, `refreshSessionList`:242, `copySession`:250, `delDialog`:266, `afterRemoved`:280, `askDeleteSession`:294, `runSel`:342, `runNo`:344, `isSourceRun`:345, `whoLabel`:346, `runCheckbox`:348, `selectAllBox`:355, `bulkBar`:361, `removedRunsBlock`:370, `memberLine`:381, `collDeleteBody`:390, `runsDeleteBody`:405, `delForm`:423, `deleteFailures`:431, `askDeleteCollection`:435, `askDeleteRuns`:463, `syncRunSel`:498, `isAdminUser`:508, `isTesterUser`:509, `ownerLabel`:510, `filterByOwner`:516, `ownerFilterControl`:521, `loadUserNames`:528, `sessionList`:537, `collectionGroup`:551, `sessionItem`:580, `openSession`:624, `renderHome`:648, `collRoute`:690, `parseCollRoute`:691, `openCollection`:699, `collectionMenu`:731, `routeFromHash`:736, `refIds`:750, `refOptions`:755, `formCell`:762, `formSection`:781, `bulkPanel`:810, `bulkRows`:827, `addBulk`:847, `campaignCard`:897, `renderForm`:906, `refreshRefs`:933, `parseDelimited`:944, `parseCsv`:968, `matchSchemaFile`:970, `importCsvs`:980, `generateDataset`:1045, `resetDataset`:1068, `renderSetup`:1081, `brandRunSection`:1163
-- **which LLM runs the pipeline** (`app/static/app.js:1173`): `visionNote`:1176, `llmReason`:1182, `llmTwoChoice`:1188, `renderLlmPicker`:1200, `refreshRunLine`:1229, `startChoice`:1245, `saveLlm`:1250, `pvMetric`:1274, `evalBasis`:1277, `pvResult`:1280, `renderPrompts`:1288, `openPromptLibrary`:1355, `renderPromptLibrary`:1362, `pvJobLine`:1400, `pvPoll`:1402, `promptAction`:1413, `rerenderPrompts`:1459, `poll`:1461, `startPipeline`:1490, `uploadClip`:1517, `uploadVideoFile`:1535, `uploadAnswerKeys`:1556
-- **card pieces** (`app/static/app.js:1567`): `scoreBlock`:1568, `banners`:1588, `strip`:1606, `features`:1619, `chart`:1637, `decisionBar`:1657
-- **views** (`app/static/app.js:1677`): `renderCard`:1678, `startTimer`:1726, `openVideo`:1735, `decide`:1746, `renderEval`:1767, `reviewerFilter`:1778, `thresholdPanel`:1791, `saveThresholds`:1808, `pname`:1817, `shown`:1820, `classificationPanel`:1823, `timingPanel`:1858, `collectionDashboard`:1884, `collByLlm`:1915, `collectionReviews`:1928, `renderResults`:1952
-- **bulk run (admin, FEAT-018)** (`app/static/app.js:2055`): `brNa`:2064, `brPct`:2065, `brIds`:2066, `brKey`:2067, `brProviderOk`:2068, `brStatus`:2069, `brCanStart`:2071, `brDefaultModel`:2074, `renderBulkPanel`:2079, `brForm`:2113, `brPlanHtml`:2142, `brJobOverlap`:2169, `brJobsHtml`:2186, `brModels`:2213, `brChanged`:2224, `brPreview`:2231, `brErrorText`:2248, `brStart`:2255, `brAfterStart`:2275, `brRefreshJobs`:2284, `brPoll`:2292, `brCancel`:2312, `brMetrics`:2320, `brVerdicts`:2329, `brDetailHtml`:2339, `brOpenJob`:2371, `collRefreshDashboard`:2392, `brSelectBulkKpis`:2403, `collResetBulkKpis`:2425, `collBulkDashboard`:2431, `brResume`:2558
-- **ground truth (real results, locked)** (`app/static/app.js:2577`): `gtCell`:2578, `renderTruth`:2600, `embedUrl`:2650, `playVideo`:2666, `saveTruth`:2691, `gtBody`:2699, `flushTruth`:2702, `lockTruth`:2719, `importTruth`:2736
-- **reviews: every reviewer at a glance** (`app/static/app.js:2755`): `renderReviews`:2758
-- **manual review (blind human baseline)** (`app/static/app.js:2814`): `reviewerName`:2815, `blindSignals`:2819, `mrCell`:2828, `mrUrl`:2842, `mrShown`:2843, `renderManual`:2845, `saveManual`:2904, `flushManual`:2910, `submitManual`:2923, `importManual`:2940
-- **campaign recap (step 10)** (`app/static/app.js:2957`): `recapsOf`:2962, `recapPanel`:2964, `renderRecap`:2988, `makeRecap`:3020
-- **stopped runs (admin, FEAT-019)** (`app/static/app.js:3037`): `srNa`:3051, `hhmm`:3052, `srResets`:3054, `srKind`:3060, `srMixed`:3061, `srCount`:3062, `srRowKey`:3063, `srKey`:3064, `srPaid`:3065, `srCanResume`:3066, `srRow`:3068, `openStoppedRuns`:3070, `renderStopped`:3078, `srListHtml`:3099, `srPickerHtml`:3116, `srPlanHtml`:3133, `srDialogHtml`:3150, `srRedrawPlan`:3164, `srOpen`:3170, `srModels`:3183, `srChanged`:3195, `srBase`:3197, `srPreview`:3199, `srErrorText`:3216, `srResume`:3222, `srPoll`:3249
-- **events** (`app/static/app.js:3263`): `refreshCrumb`:3530, `setView`:3534, `savedName`:3565, `createCollection`:3578, `openUsersView`:3592, `renderUsers`:3602, `agreeRate`:3709, `activitySummary`:3711, `verdictCounts`:3718, `inferredMark`:3723, `agreeCell`:3724, `elapsedCell`:3725, `activityRunRows`:3727, `activitySession`:3736, `openActivityDrawer`:3754, `openUserModal`:3774, `closeUserModal`:3814, `handleUserFormSubmit`:3819, `assigneeControl`:3879, `assignTester`:3898, `unassignTester`:3910, `testerInputsTable`:3920, `testerInputsPanel`:3936, `toggleTesterInputs`:3941, `testerSessionRow`:3951, `renderTesterHome`:3959, `openTesterReview`:3975, `authBlobUrl`:3984, `openTesterCard`:3991, `fmtBytes`:4026, `trashNames`:4028, `trashList`:4035, `trashParent`:4053, `trashDetail`:4061, `openTrash`:4099, `renderTrash`:4107, `trashSelected`:4122, `refreshLists`:4125, `restoreTrash`:4133, `purgeTrash`:4154, `initAuth`:4169, `repDefaultState`:4355, `parseReportsRoute`:4384, `reportsRoute`:4402, `repEvalQuery`:4411, `repReportUrl`:4425, `repNaSpan`:4446, `repPctNum`:4447, `repPctCell`:4448, `repSpreadPct`:4452, `repSpreadCount`:4458, `repBasisBadge`:4464, `repFalseScale`:4469, `repWinners`:4474, `repHumanCell`:4479, `repProviderHtml`:4488, `repModeBadge`:4496, `repStatusBadge`:4501, `repHumanTimeTxt`:4508, `repTimeCellHtml`:4517, `repMeterHtml`:4525, `repSortCampaigns`:4539, `repByLlmHtml`:4569, `repRunRowHtml`:4594, `repCampaignGroupHtml`:4626, `repActiveFilterChipsHtml`:4652, `repEvalSectionHtml`:4669, `repParseMarkdown`:4833, `repPreviewHtml`:4868, `repGeneratorSectionHtml`:4890, `reportsPageHtml`:4986, `repCsvEscape`:5004, `repAllRunsCsv`:5009, `repAllRunsMarkdown`:5036, `repTriggerBlobDownload`:5063, `repRedrawRoot`:5075, `repRedrawEval`:5081, `repRedrawGen`:5085, `repFetchEvaluations`:5090, `repGenerateReport`:5106, `repDownloadReport`:5127, `repHandleChange`:5151, `repHandleClick`:5178, `openReports`:5262, `renderReports`:5291
+- **which LLM runs the pipeline** (`app/static/app.js:1173`): `visionNote`:1176, `llmReason`:1182, `llmTwoChoice`:1188, `renderLlmPicker`:1200, `refreshRunLine`:1229, `startChoice`:1245, `saveLlm`:1250, `pvMetric`:1274, `evalBasis`:1277, `pvResult`:1280, `renderPrompts`:1288, `openPromptLibrary`:1355, `renderPromptLibrary`:1362, `pvJobLine`:1400, `pvPoll`:1402, `promptAction`:1413, `rerenderPrompts`:1459, `poll`:1461, `cardInUse`:1493, `cardAfterJob`:1501, `startPipeline`:1515, `uploadClip`:1542, `uploadVideoFile`:1560, `uploadAnswerKeys`:1581
+- **card pieces** (`app/static/app.js:1592`): `scoreBlock`:1594, `reasonsBlock`:1611, `banners`:1617, `strip`:1635, `features`:1648, `chart`:1666, `decisionBar`:1686
+- **views** (`app/static/app.js:1706`): `renderCard`:1707, `startTimer`:1755, `openVideo`:1764, `showCard`:1779, `decide`:1783, `renderEval`:1812, `reviewerFilter`:1823, `thresholdPanel`:1836, `saveThresholds`:1853, `pname`:1862, `shown`:1865, `classificationPanel`:1868, `aiVsHuman`:1905, `timingPanel`:1910, `collectionDashboard`:1936, `collByLlm`:1982, `collectionReviews`:1995, `renderResults`:2019
+- **bulk run (admin, FEAT-018)** (`app/static/app.js:2144`): `brNa`:2153, `brPct`:2154, `brIds`:2155, `brKey`:2156, `brProviderOk`:2157, `brStatus`:2158, `brCanStart`:2160, `brDefaultModel`:2163, `renderBulkPanel`:2168, `brForm`:2202, `brPlanHtml`:2231, `brJobOverlap`:2258, `brJobsHtml`:2275, `brModels`:2302, `brChanged`:2313, `brPreview`:2320, `brErrorText`:2337, `brStart`:2344, `brAfterStart`:2364, `brRefreshJobs`:2373, `brPoll`:2381, `brCancel`:2401, `brMetrics`:2409, `brVerdicts`:2418, `brDetailHtml`:2428, `brOpenJob`:2460, `collPaint`:2482, `collRefreshDashboard`:2492, `brSelectBulkKpis`:2503, `collResetBulkKpis`:2525, `collBulkDashboard`:2531, `brResume`:2658
+- **ground truth (real results, locked)** (`app/static/app.js:2677`): `gtCell`:2678, `renderTruth`:2700, `embedUrl`:2750, `playVideo`:2766, `saveTruth`:2791, `gtBody`:2799, `flushTruth`:2802, `lockTruth`:2819, `importTruth`:2836
+- **reviews: every reviewer at a glance** (`app/static/app.js:2855`): `renderReviews`:2858
+- **manual review (blind human baseline)** (`app/static/app.js:2914`): `reviewerName`:2915, `blindSignals`:2919, `mrCell`:2928, `mrUrl`:2942, `mrShown`:2943, `renderManual`:2945, `saveManual`:3004, `flushManual`:3010, `submitManual`:3023, `importManual`:3040
+- **campaign recap (step 10)** (`app/static/app.js:3057`): `recapsOf`:3062, `recapPanel`:3064, `renderRecap`:3092, `makeRecap`:3125
+- **stopped runs (admin, FEAT-019)** (`app/static/app.js:3142`): `srNa`:3156, `hhmm`:3157, `srResets`:3159, `srKind`:3165, `srMixed`:3166, `srCount`:3167, `srRowKey`:3168, `srKey`:3169, `srPaid`:3170, `srCanResume`:3171, `srRow`:3173, `openStoppedRuns`:3175, `renderStopped`:3183, `srListHtml`:3204, `srPickerHtml`:3221, `srPlanHtml`:3238, `srDialogHtml`:3255, `srRedrawPlan`:3269, `srOpen`:3275, `srModels`:3288, `srChanged`:3300, `srBase`:3302, `srPreview`:3304, `srErrorText`:3321, `srResume`:3327, `srPoll`:3354
+- **events** (`app/static/app.js:3368`): `refreshCrumb`:3636, `setView`:3640, `savedName`:3671, `createCollection`:3684, `openUsersView`:3698, `renderUsers`:3708, `agreeRate`:3815, `activitySummary`:3817, `verdictCounts`:3824, `inferredMark`:3829, `agreeCell`:3830, `elapsedCell`:3831, `activityRunRows`:3833, `activitySession`:3842, `openActivityDrawer`:3860, `openUserModal`:3880, `closeUserModal`:3920, `handleUserFormSubmit`:3925, `assigneeControl`:3985, `assignTester`:4004, `unassignTester`:4016, `testerInputsTable`:4026, `testerInputsPanel`:4042, `toggleTesterInputs`:4047, `testerSessionRow`:4057, `renderTesterHome`:4065, `openTesterReview`:4081, `authBlobUrl`:4090, `openTesterCard`:4097, `fmtBytes`:4132, `trashNames`:4134, `trashList`:4141, `trashParent`:4159, `trashDetail`:4167, `openTrash`:4205, `renderTrash`:4213, `trashSelected`:4228, `refreshLists`:4231, `restoreTrash`:4239, `purgeTrash`:4260, `initAuth`:4275, `repDefaultState`:4461, `parseReportsRoute`:4490, `reportsRoute`:4508, `repEvalQuery`:4517, `repReportUrl`:4531, `repNaSpan`:4552, `repPctNum`:4553, `repPctCell`:4554, `repSpreadPct`:4558, `repSpreadCount`:4564, `repBasisBadge`:4570, `repFalseScale`:4575, `repWinners`:4580, `repHumanCell`:4585, `repProviderHtml`:4594, `repModeBadge`:4602, `repStatusBadge`:4607, `repHumanTimeTxt`:4614, `repTimeCellHtml`:4623, `repMeterHtml`:4631, `repSortCampaigns`:4645, `repByLlmHtml`:4675, `repRunRowHtml`:4700, `repCampaignGroupHtml`:4732, `repActiveFilterChipsHtml`:4758, `repEvalSectionHtml`:4775, `repParseMarkdown`:4939, `repPreviewHtml`:4974, `repGeneratorSectionHtml`:4996, `reportsPageHtml`:5092, `repCsvEscape`:5110, `repAllRunsCsv`:5115, `repAllRunsMarkdown`:5142, `repTriggerBlobDownload`:5169, `repRedrawRoot`:5181, `repRedrawEval`:5187, `repRedrawGen`:5191, `repFetchEvaluations`:5196, `repGenerateReport`:5212, `repDownloadReport`:5233, `repHandleChange`:5257, `repHandleClick`:5284, `openReports`:5368, `renderReports`:5397
 
 #### UI → API
 
@@ -1190,14 +1191,17 @@ Tested by: conftest.py, test_admin_evaluations_offline.py, test_admin_session_pa
 | `tests/test_auth_login_ui_offline.py` | 4 | Offline tests for Interactive Login Gateway & Session Logout (FEAT-008 / TASK-3-01 / TASK-3-03). | auth, main |
 | `tests/test_auth_rbac_offline.py` | 14 | Offline unit and integration tests for Authentication and RBAC (TASK-1-01). | auth, config, dataset, main |
 | `tests/test_backlog_sprint.py` | 3 | Tests for backlog and sprint management CLI and modules. | — |
+| `tests/test_bento_ui.py` | 25 | Offline checks for the shared bento grid and accessibility base (FEAT-026, TASK-14-02). The UI is static, so the | — |
 | `tests/test_bias_evaluation_offline.py` | 7 | Offline tests for scripts/bias_evaluation.py (the ethical evaluation behind /evaluation_bias). The fake model | config, llm |
-| `tests/test_blind_review_offline.py` | 6 | Offline tests for Blind Manual Review Shareable Links (TASK-2-05 / FEAT-003). | auth, config, dataset |
+| `tests/test_blind_page_ui.py` | 13 | Offline checks for the public blind review page (TASK-14-07, FEAT-026): contrast computed from the page's own styles | — |
+| `tests/test_blind_review_offline.py` | 12 | Offline tests for Blind Manual Review Shareable Links (TASK-2-05 / FEAT-003). | auth, config, dataset, main, pipeline |
 | `tests/test_bulk_kpis_offline.py` | 8 | Offline tests for FEAT-020 / TASK-11-03: read-only bulk job aggregate KPI evaluation in app/jobs.py | config, evaluate, ingest, jobs, llm, main, pipeline, runs |
 | `tests/test_bulk_qa_sprint8.py` | 8 | QA gap tests for sprint-8 / FEAT-018 (admin bulk runs), on top of tests/test_bulk_runs_offline.py. | jobs, main, pipeline, prompt_versions, prompts, score_only |
 | `tests/test_bulk_reconcile.py` | 5 | Offline tests for BUG-004 (sprint-10 / TASK-10-01): a stopped full-mode bulk job is reconciled with its target | config, jobs, runs |
 | `tests/test_bulk_runs_offline.py` | 15 | Offline tests for admin bulk runs (FEAT-018): the bulk job runner in app/jobs.py (TASK-8-04) and the | auth, config, fetch, ingest, jobs, llm, main, media, pipeline, prompt_versions, prompts, runs, score_only, vision |
 | `tests/test_bulk_start_key_check.py` | 4 | Offline tests for BUG-005 / TASK-10-02: POST /api/bulk runs the free key check (llm.check_key, fake Models API) | jobs, llm, main, prompt_versions |
 | `tests/test_bulk_ui.py` | 6 | Offline checks for the admin Bulk run panel (FEAT-018, TASK-8-06) on a parent's Dashboard. The UI is static JS: | — |
+| `tests/test_card_timing_split_offline.py` | 4 | TASK-14-05: decision times from before and after the review card redesign are never averaged together. | config, evaluate |
 | `tests/test_claude_code.py` | 14 | Offline tests for the Claude Code CLI provider (app/llm.py _claude_code), session collections | collection, config, dataset, ingest, jobs, llm, main, pipeline |
 | `tests/test_collection_auth.py` | 1 | Offline tests for TASK-8-01 (FEAT-018): creating a collection and adding runs to one are admin only. | auth, collection, config, main |
 | `tests/test_collection_bulk_delete_offline.py` | 5 | Offline tests for bulk-deleting selected runs of one collection (TASK-7-03 / FEAT-016): admin only, every id must | collection, config, dataset, jobs, main, trash |
