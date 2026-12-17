@@ -1,0 +1,13 @@
+# Allow-list: nothing reaches the build context unless it is named here (no .env, users, uploads, backups).
+*
+!app
+!scripts
+!docker/entrypoint.sh
+!requirements.txt
+**/__pycache__
+**/.DS_Store
+**/.env*
+**/*.env
+**/*.key
+**/*.pem
+**/users.json

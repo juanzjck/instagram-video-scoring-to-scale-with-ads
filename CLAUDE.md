@@ -64,6 +64,12 @@ cd instagram-video-downloader && .venv/bin/python ig_collect.py urls.txt --out o
 
 No linter or build step is configured.
 
+**Local Docker stack**: `scripts/run-local.sh` (`/run-local`) starts Postgres, S3 (versitygw) and the app on
+http://127.0.0.1:8080; `scripts/stop-local.sh` stops it. Files: `compose.yaml`, `Dockerfile`, `docker/`. State and secrets
+are in `~/.partgram-local/`: never delete it, print `secrets.env`, or run `docker compose down -v` / `docker system prune`.
+The variables come from `docker/local-env.sh`, so use the scripts, not bare `docker compose`. `.dockerignore` is an
+allow-list: a new top-level folder the app needs must be added there and in the `Dockerfile`.
+
 ## Codebase map
 
 `documentation/CODEBASE_MAP.md` (generated, do not edit) lists every module with its purpose, `path:line` of each

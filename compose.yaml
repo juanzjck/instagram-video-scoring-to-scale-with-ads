@@ -1,0 +1,87 @@
+# Local stack: Postgres + S3 (versitygw) + the app. Start it with scripts/run-local.sh, which creates the
+# secrets, imports the data on the first run and sets the variables below.
+name: partgram-ai
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: partgram
+      POSTGRES_DB: partgram
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/run-local.sh}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      # A Mac folder, not a Docker volume: `docker compose down -v` cannot erase it.
+      - ${PARTGRAM_STATE_DIR:?run scripts/run-local.sh}/postgres:/var/lib/postgresql/data
+    ports: ["127.0.0.1:${PARTGRAM_DB_PORT:-5434}:5432"]
+    healthcheck:
+      # -h: the temporary server of the first init listens on the socket only, so it does not count as ready
+      test: ["CMD-SHELL", "pg_isready -q -h 127.0.0.1 -U partgram -d partgram"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+      start_interval: 1s
+
+  s3:
+    # v1.12.0, pinned by digest
+    image: versity/versitygw@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158
+    # Metadata in a sidecar folder: no extended attributes needed on the Mac mount. One gateway, so local locks do.
+    command: ["--port", ":9000", "--health", "/health", "--quiet",
+              "posix", "--sidecar", "/meta", "--object-lock-mode", "local", "/data"]
+    environment:
+      ROOT_ACCESS_KEY_ID: ${S3_ACCESS_KEY:?run scripts/run-local.sh}
+      ROOT_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:?run scripts/run-local.sh}
+    volumes:
+      - ${PARTGRAM_STATE_DIR:?run scripts/run-local.sh}/s3:/data
+      - ${PARTGRAM_STATE_DIR:?run scripts/run-local.sh}/s3-meta:/meta
+    ports: ["127.0.0.1:${PARTGRAM_S3_PORT:-9000}:9000"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9000/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+      start_interval: 1s
+
+  app:
+    image: ${PARTGRAM_IMAGE:-partgram-ai-app:local}
+    build:
+      context: .
+      args:
+        APP_ROOT: ${APP_ROOT:?run scripts/run-local.sh}
+    init: true
+    depends_on:
+      db: {condition: service_healthy}
+      s3: {condition: service_healthy}
+    environment:
+      DATABASE_URL: postgresql://partgram:${POSTGRES_PASSWORD}@db:5432/partgram
+      S3_ENDPOINT: http://s3:9000
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY}
+      S3_SECRET_KEY: ${S3_SECRET_KEY}
+      S3_BUCKET: partgram
+      REQUIRE_JWT_SECRET: "1"
+      JWT_SECRET: ${JWT_SECRET:?run scripts/run-local.sh}
+      # Local model servers run on the Mac, not in this container.
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      LOCAL_LLM_BASE_URL: ${LOCAL_LLM_BASE_URL:-http://host.docker.internal:1234/v1}
+      CLAUDE_CODE_OAUTH_TOKEN:        # no value: passed through only when set in the shell
+    volumes:
+      - workdir:${APP_ROOT}/uploads
+      - model-cache:/cache
+      # API keys, read-only; /dev/null when the host has no such file
+      - ${PARTGRAM_ENV_FILE:-/dev/null}:${APP_ROOT}/.env:ro
+      - ${PARTGRAM_ENV_FALLBACK:-/dev/null}:${APP_ROOT}/old/FirstTest-prompts/.env:ro
+    ports: ["127.0.0.1:${PARTGRAM_PORT:-8080}:8000"]
+    stop_grace_period: 45s            # time for the last sync to Postgres + S3
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/healthz', timeout=5)"]
+      interval: 15s
+      timeout: 8s
+      retries: 4
+      start_period: 30m               # the first start restores the whole working folder
+      start_interval: 3s
+
+volumes:
+  workdir:
+  model-cache:

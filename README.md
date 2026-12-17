@@ -14,6 +14,28 @@ cd full-workflow-api
 
 Open http://127.0.0.1:8000 (UI) or http://127.0.0.1:8000/docs (API).
 
+### Local Docker stack (Postgres + S3)
+
+```bash
+scripts/run-local.sh      # or /run-local: start everything and print http://127.0.0.1:8080
+scripts/stop-local.sh     # or /stop-local: stop it, data stays
+```
+
+Needs Docker Desktop and the root `.venv`. Three containers, all on 127.0.0.1 only: Postgres 16 (5434), an S3 store
+(versitygw, 9000) and the app (8080). The first run creates random secrets, imports `uploads/` and the users (the
+originals are only read), compares every file with its original, and starts the app only if all match. Later runs skip
+the import.
+
+- **Data** is in `~/.partgram-local/` (`postgres/`, `s3/`, `s3-meta/`, and `secrets.env` with the passwords), a normal
+  Mac folder: `docker compose down -v` cannot erase it, deleting the folder does. The app works on a copy in a Docker
+  volume and saves changes back to Postgres and S3.
+- **API keys** come from the same `.env` files, mounted read-only; nothing secret is in the image.
+- **Local models**: the container reaches Ollama / LM Studio on the Mac at `host.docker.internal`. To use another
+  address, set `OLLAMA_BASE_URL` / `LOCAL_LLM_BASE_URL` in the shell before starting (the `.env` value is not used here).
+- **Recaps** use Liberation Sans and the `espeak-ng` voice (more robotic than the macOS voice) unless `OPENAI_API_KEY` is set.
+- **Ports**: `PARTGRAM_PORT`, `PARTGRAM_DB_PORT`, `PARTGRAM_S3_PORT` change them. `/start` (port 8000) still runs the
+  app without Docker on `uploads/`; the two do not share changes.
+
 ### Building the dataset
 
 No dataset is bundled: **every server start is clean**, with no session open.
