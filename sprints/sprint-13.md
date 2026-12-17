@@ -4,13 +4,13 @@
 - **Sprint Goal:** Back up uploads/ encrypted on the external drive, run the app locally on Postgres and S3 through /run-local, verify every imported file, and remove the Mac originals only after the user confirms.
 - **Features:** CHORE-001, FEAT-024, FEAT-025, CHORE-002, SEC-001, CHORE-003
 - **Branch:** `sprint/sprint-13` (branched from `develop`, merges to `develop` only; never merge to `main`/`master`)
-- **Last Updated:** 2026-12-17T04:24:03.030855+00:00
+- **Last Updated:** 2026-12-17T07:52:23.788369+00:00
 
 ## Tasks Breakdown
 
 | Task ID | Feature | Title | Assigned Role | Status | Files |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **TASK-13-01** | CHORE-001 | Create and verify the encrypted archive | `senior-ai-system-developer` | `in_progress` | `scripts/backup_uploads.sh` |
+| **TASK-13-01** | CHORE-001 | Create and verify the encrypted archive | `senior-ai-system-developer` | `qa_passed` | `scripts/backup_uploads.sh` |
 | **TASK-13-02** | FEAT-024 | Compose stack, image and secrets | `senior-ai-system-developer` | `qa_passed` | `compose.yaml`, `Dockerfile`, `.dockerignore`, `app/recap.py`, `app/genmedia.py` |
 | **TASK-13-03** | SEC-001 | Random JWT secret, no public default in Docker | `senior-ai-system-developer` | `qa_passed` | `app/auth.py`, `tests/test_jwt_secret_offline.py` |
 | **TASK-13-04** | FEAT-025 | Schema and storage module | `senior-ai-system-developer` | `qa_passed` | `app/store.py`, `app/main.py`, `app/media.py`, `requirements.txt`, `tests/test_store_offline.py` |
@@ -18,18 +18,18 @@
 | **TASK-13-06** | CHORE-002 | Import and independent verify commands | `senior-ai-system-developer` | `qa_passed` | `scripts/storage.py` |
 | **TASK-13-07** | FEAT-024 | /run-local command | `senior-ai-system-developer` | `qa_passed` | `scripts/run-local.sh`, `.claude/commands/run-local.md`, `README.md`, `CLAUDE.md` |
 | **TASK-13-08** | CHORE-002 | QA: full suite and live smoke test | `qa` | `qa_passed` | `tests/` |
-| **TASK-13-09** | CHORE-003 | Password document on the Desktop | `senior-ai-system-developer` | `dev_complete` | - |
+| **TASK-13-09** | CHORE-003 | Password document on the Desktop | `senior-ai-system-developer` | `qa_passed` | - |
 | **TASK-13-10** | CHORE-003 | USER CONFIRMATION REQUIRED: remove uploads/ from the Mac | `senior-ai-system-developer` | `pending` | - |
 
 ## Task Details & Acceptance Criteria
 
 ### TASK-13-01: Create and verify the encrypted archive
-- **Status:** `in_progress`
+- **Status:** `qa_passed`
 - **Description:** Hash manifest, AES-256 disk image on the external drive, read-only mount, full comparison.
 
 #### Acceptance Criteria
-- [ ] All 167,262 files match
-- [ ] Originals unchanged
+- [x] All 167,262 files match
+- [x] Originals unchanged
 
 #### Test Requirements
 - Full hash comparison
@@ -132,12 +132,12 @@
 ---
 
 ### TASK-13-09: Password document on the Desktop
-- **Status:** `dev_complete`
+- **Status:** `qa_passed`
 - **Description:** One owner-only document with the archive, Postgres and MinIO passwords, outside the repo.
 
 #### Acceptance Criteria
-- [ ] Permissions 600
-- [ ] Password opens the archive
+- [x] Permissions 600
+- [x] Password opens the archive
 
 #### Test Requirements
 - Open the archive with it
